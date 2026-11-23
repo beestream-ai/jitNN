@@ -67,7 +67,11 @@ public final class Tensor implements AutoCloseable {
         if (s.numel() != data.length) {
             throw new IllegalArgumentException(data.length + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(floats(data.length == 0 ? new float[1] : data), DType.F32, false));
+        if (data.length == 0) {
+            // zero-size tensors (an empty selection) carry no storage the shape could disagree with
+            return result(s, DType.F32);
+        }
+        return new Tensor(s, Storage.ofHost(floats(data), DType.F32, false));
     }
 
     /**
@@ -163,7 +167,11 @@ public final class Tensor implements AutoCloseable {
         if (s.numel() != data.length) {
             throw new IllegalArgumentException(data.length + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(ints(data.length == 0 ? new int[1] : data), DType.I32, false));
+        if (data.length == 0) {
+            // zero-size tensors (an empty selection) carry no storage the shape could disagree with
+            return result(s, DType.I32);
+        }
+        return new Tensor(s, Storage.ofHost(ints(data), DType.I32, false));
     }
 
     /**
