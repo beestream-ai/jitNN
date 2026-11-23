@@ -438,6 +438,12 @@ public final class Fusion {
         if (p.op == Conv2d.OP && c.op == BatchNorm2d.OP) {
             return convBatchNorm(p, c, producer, folds);
         }
+        // The fusions below give the producer the consumer's outputs. They hold only when the consumer
+        // reads the producer's output in its own shape, not a reshaped alias of the same storage (a
+        // convolution's bias add on [N, C, H*W] read as [N, C, H, W] by a ReLU).
+        if (!sameShape(c, p)) {
+            return null;
+        }
         if (p.op == Linear.OP && c.op == Unary.OP && c.iattr[0] == Unary.Kind.GELU.code && p.iattr[4] == Linear.NONE && p.out(0).dtype() == c.out(0).dtype()) {
             int[] a = p.iattr.clone();
             a[4] = Linear.GELU;
@@ -466,6 +472,18 @@ public final class Fusion {
             return new Node(Binary.OP, p.inputs, c.outputs, a, p.fattr, true);
         }
         return null;
+    }
+
+    /** Whether every input of c that is p's output has p's output shape. */
+    private static boolean sameShape(Node c, Node p) {
+        for (Tensor in : c.inputs) {
+            for (Tensor o : p.outputs) {
+                if (in.storage() == o.storage() && !java.util.Arrays.equals(in.shape().dims(), o.shape().dims())) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static Node convBatchNorm(Node conv, Node bn, IdentityHashMap<Storage, Integer> producer, List<Node> folds) {
