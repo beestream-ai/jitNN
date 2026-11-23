@@ -343,6 +343,7 @@ final class Translator {
             // ---------------------------------------------------- convolution and pooling
             case "Conv2D", "DepthwiseConv2dNative" -> conv(n, in, out);
             case "MaxPool", "AvgPool" -> pool(n, in, out);
+            case "LRN" -> lrn(n, in, out);
             case "FusedBatchNorm", "FusedBatchNormV2", "FusedBatchNormV3" -> batchNorm(n, in, out);
             // ---------------------------------------------------- reductions
             case "Mean", "Sum", "Max", "Min", "Prod" -> {
@@ -376,6 +377,11 @@ final class Translator {
                 TfGraph.Tensor perm = constOf(in.get(1));
                 // a permutation computed in the graph (Keras Tensordot) is read when the graph runs
                 emit("Transpose", out, perm != null ? List.of(in.get(0)) : List.of(in.get(0), in.get(1)), perm != null ? new Attribute[] { ais("perm", perm.longs()) } : new Attribute[0]);
+            }
+            case "Concat" -> {
+                // TensorFlow 1's Concat takes the axis as its first input (ConcatV2 takes it last)
+                long axis = constLongs(n, in.get(0), "axis")[0];
+                emit("Concat", out, in.subList(1, in.size()), ai("axis", axis));
             }
             case "ConcatV2" -> {
                 long axis = constLongs(n, in.get(in.size() - 1), "axis")[0];
@@ -605,6 +611,23 @@ final class Translator {
         } else {
             toNhwc(n, tmp(op, n.name(), List.of(x), attrs.toArray(new Attribute[0])), out);
         }
+    }
+
+    /**
+     * TensorFlow's LRN normalises NHWC input over the last axis:
+     * {@code x / (bias + alpha * sum(x^2 over [d - r, d + r]))^beta}. ONNX's LRN normalises axis 1 and
+     * divides alpha by the window size, so size = 2r + 1 and alpha' = alpha * size.
+     */
+    private void lrn(Node n, List<String> in, String out) {
+        long r = n.i("depth_radius", 5);
+        long size = 2 * r + 1;
+        Attribute[] attrs = {
+            ai("size", size),
+            af("alpha", (float) (n.f("alpha", 1.0f) * size)),
+            af("beta", n.f("beta", 0.5f)),
+            af("bias", n.f("bias", 1.0f))
+        };
+        toNhwc(n, tmp("LRN", n.name(), List.of(toNchw(n, in.get(0))), attrs), out);
     }
 
     private void batchNorm(Node n, List<String> in, String out) {
