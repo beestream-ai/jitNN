@@ -510,6 +510,9 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     @Override
     public NDArray resize(int width, int height, int interpolation) {
+        if (interpolation == 1) {
+            return resizeBilinearLikePyTorch(width, height);
+        }
         // DJL images are HWC (or NHWC): resize through NCHW
         Tensor x = t();
         boolean batched = x.rank() == 4;
@@ -665,5 +668,89 @@ final class JitnnNDArrayEx implements NDArrayEx {
     @Override
     public NDArray getArray() {
         return array;
+    }
+
+    /**
+     * DJL's bilinear resize as its PyTorch engine computes it (DJL 0.38, PyTorch 2.7.1): the image goes
+     * to float32, is interpolated with PyTorch's antialiased bilinear weights (a triangle filter
+     * stretched by the scale when downscaling; plain bilinear with half-pixel centres when upscaling),
+     * and is cast back to its own type (uint8 images truncate). Separable, rows then columns, on the
+     * host: images are resized once per request, before the model.
+     */
+    private NDArray resizeBilinearLikePyTorch(int width, int height) {
+        ai.djl.ndarray.types.Shape shape = array.getShape();
+        boolean batched = shape.dimension() == 4;
+        int n = batched ? (int) shape.get(0) : 1;
+        int h = (int) shape.get(batched ? 1 : 0), w = (int) shape.get(batched ? 2 : 1), c = (int) shape.get(batched ? 3 : 2);
+        float[] in = array.toType(DataType.FLOAT32, false).toFloatArray();
+        Object[] wy = aaWeights(h, height), wx = aaWeights(w, width);
+        int[] y0 = (int[]) wy[0], ylen = (int[]) wy[1];
+        int[] x0 = (int[]) wx[0], xlen = (int[]) wx[1];
+        double[][] yw = (double[][]) wy[2], xw = (double[][]) wx[2];
+        float[] out = new float[n * height * width * c];
+        float[] tmp = new float[h * width * c];
+        for (int b = 0; b < n; b++) {
+            int ib = b * h * w * c, ob = b * height * width * c;
+            // horizontal pass: [h, w, c] -> [h, width, c]
+            for (int r = 0; r < h; r++) {
+                for (int j = 0; j < width; j++) {
+                    for (int ch = 0; ch < c; ch++) {
+                        double acc = 0;
+                        for (int k = 0; k < xlen[j]; k++) {
+                            acc += xw[j][k] * in[ib + (r * w + x0[j] + k) * c + ch];
+                        }
+                        tmp[(r * width + j) * c + ch] = (float) acc;
+                    }
+                }
+            }
+            // vertical pass: [h, width, c] -> [height, width, c]
+            for (int i = 0; i < height; i++) {
+                for (int j = 0; j < width; j++) {
+                    for (int ch = 0; ch < c; ch++) {
+                        double acc = 0;
+                        for (int k = 0; k < ylen[i]; k++) {
+                            acc += yw[i][k] * tmp[((y0[i] + k) * width + j) * c + ch];
+                        }
+                        out[ob + (i * width + j) * c + ch] = (float) acc;
+                    }
+                }
+            }
+        }
+        DataType type = array.getDataType();
+        if (!type.isFloating()) {
+            for (int i = 0; i < out.length; i++) {
+                out[i] = (float) (long) out[i];   // the cast back to an integer type truncates
+            }
+        }
+        long[] dims = batched ? new long[] { n, height, width, c } : new long[] { height, width, c };
+        return array.getManager().create(out, new ai.djl.ndarray.types.Shape(dims)).toType(type, false);
+    }
+
+    /** PyTorch's antialiased bilinear taps (aten UpSampleKernel, _compute_indices_weights_aa) for one axis. */
+    private static Object[] aaWeights(int inSize, int outSize) {
+        double scale = (double) inSize / outSize;
+        double support = scale >= 1.0 ? scale : 1.0;
+        double invscale = scale >= 1.0 ? 1.0 / scale : 1.0;
+        int[] start = new int[outSize], len = new int[outSize];
+        double[][] w = new double[outSize][];
+        for (int i = 0; i < outSize; i++) {
+            double center = scale * (i + 0.5);
+            int xmin = Math.max((int) (center - support + 0.5), 0);
+            int xsize = Math.min((int) (center + support + 0.5), inSize) - xmin;
+            double[] ws = new double[xsize];
+            double total = 0;
+            for (int j = 0; j < xsize; j++) {
+                double x = Math.abs((j + xmin - center + 0.5) * invscale);
+                ws[j] = x < 1.0 ? 1.0 - x : 0.0;
+                total += ws[j];
+            }
+            for (int j = 0; j < xsize; j++) {
+                ws[j] = total != 0 ? ws[j] / total : 0;
+            }
+            start[i] = xmin;
+            len[i] = xsize;
+            w[i] = ws;
+        }
+        return new Object[] { start, len, w };
     }
 }
