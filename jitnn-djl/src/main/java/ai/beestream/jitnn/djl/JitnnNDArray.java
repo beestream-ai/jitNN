@@ -228,8 +228,22 @@ public final class JitnnNDArray extends NDArrayAdapter {
         return t.dtype() == DType.I32 ? t : t.to(DType.I32);
     }
 
+    /** Kept positions when this array was last used as a 1-D boolean mask (see booleanMask); cleared by in-place updates. */
+    int[] maskKept;
+
     private DataType promote(NDArray other) {
         DataType o = other.getDataType();
+        if (dataType.isFloating() && o.isFloating()) {
+            // PyTorch's promotion: the wider floating type (float32 op float64 gives float64);
+            // float16 with bfloat16 gives float32. Values stay FP32 on the device either way.
+            if (dataType == o) {
+                return dataType;
+            }
+            if (dataType.getNumOfBytes() != o.getNumOfBytes()) {
+                return dataType.getNumOfBytes() > o.getNumOfBytes() ? dataType : o;
+            }
+            return DataType.FLOAT32;
+        }
         if (dataType.isFloating()) {
             return dataType;
         }
@@ -246,6 +260,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     /** Makes this array hold {@code result} (the in-place operators); returns this array. */
     JitnnNDArray replace(JitnnNDArray result) {
+        maskKept = null;
         rebind(result.tensor, result.upload());
         dataType = result.dataType;
         shape = result.shape;
@@ -1389,10 +1404,40 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray booleanMask(NDArray index, int axis) {
-        if (axis != 0 || !index.getShape().equals(shape)) {
-            return super.booleanMask(index, axis);
+        int ax = axis < 0 ? axis + shape.dimension() : axis;
+        if (ax == 0 && index.getShape().equals(shape)) {
+            return wrap(tensor.maskedSelect(of(index)), dataType);
         }
-        return wrap(tensor.maskedSelect(of(index)), dataType);
+        if (index.getShape().dimension() == 1 && ax < shape.dimension() && index.getShape().get(0) == shape.get(ax)) {
+            // a 1-D mask over one axis (DJL's SSD translator filters [k, anchors] on axis 1 twice with the
+            // same mask): the result size depends on the data, so the mask is read to the host once and
+            // the kept positions go back as an INT32 index for one indexSelect
+            JitnnNDArray mask = index instanceof JitnnNDArray j ? j : null;
+            int[] kept = mask != null ? mask.maskKept : null;
+            if (kept == null) {
+                float[] m = of(index).toFloatArray();
+                int[] k = new int[m.length];
+                int c = 0;
+                for (int i = 0; i < m.length; i++) {
+                    if (m[i] != 0f) {
+                        k[c++] = i;
+                    }
+                }
+                kept = Arrays.copyOf(k, c);
+                if (mask != null) {
+                    // the same mask is often applied to several arrays: read it from the device once
+                    mask.maskKept = kept;
+                }
+            }
+            int count = kept.length;
+            if (count == 0) {
+                long[] empty = shape.getShape().clone();
+                empty[ax] = 0;
+                return getManager().zeros(new Shape(empty), dataType);
+            }
+            return wrap(tensor.indexSelect(ax, Tensor.of(kept, count)), dataType);
+        }
+        return super.booleanMask(index, axis);
     }
 
     @Override
