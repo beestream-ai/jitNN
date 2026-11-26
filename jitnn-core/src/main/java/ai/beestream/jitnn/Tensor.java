@@ -349,6 +349,11 @@ public final class Tensor implements AutoCloseable {
 
     /** An output tensor for an operator; its storage is allocated when the operator runs. */
     public static Tensor result(Shape shape, DType dtype) {
+        if (shape.numel() == 0) {
+            // nothing to compute: a zero-size tensor is valid on the host from the start, so reading
+            // it, or passing it to a later plan, never waits for a plan that would produce it
+            return new Tensor(shape, Storage.ofHost(Storage.newArray(dtype, 0), dtype, 0, false));
+        }
         return new Tensor(shape, new Storage(dtype, shape.numel(), false));
     }
 
