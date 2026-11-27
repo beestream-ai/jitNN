@@ -71,6 +71,9 @@ final class TornadoExecutor {
 
 
     static final int CACHE_SIZE = JitnnConfig.current().get(JitnnConfig.PLAN_CACHE);
+    /** Small plans kept apart from CACHE_SIZE ({@code jitnn.plan.cache.small}), and the intermediate bytes that make a plan small. */
+    static final int CACHE_SMALL = JitnnConfig.current().get(JitnnConfig.PLAN_CACHE_SMALL);
+    static final long CACHE_SMALL_BYTES = JitnnConfig.current().get(JitnnConfig.PLAN_CACHE_SMALL_BYTES);
     static final boolean VERBOSE = JitnnConfig.current().get(JitnnConfig.VERBOSE);
     /** Host inputs at least this large that are read again become persistent device storage. */
     static final long PROMOTE_BYTES = JitnnConfig.current().get(JitnnConfig.PROMOTE_INPUT_BYTES);

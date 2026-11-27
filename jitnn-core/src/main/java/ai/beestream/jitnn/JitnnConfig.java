@@ -286,7 +286,13 @@ public final class JitnnConfig {
     public static final Option<Boolean> CPU_STATS_SHAPES = bool("jitnn.cpu.stats.shapes", false, RUNTIME, "`false`", "with `jitnn.cpu.stats`: one row per operator and shape");
 
     /** {@code jitnn.plan.cache}. */
-    public static final Option<Integer> PLAN_CACHE = integer("jitnn.plan.cache", 16, RUNTIME, "`16` (`64` under `jitnn-djl` when not set)", "compiled plans kept; the least recently used is closed, saving parameters first");
+    public static final Option<Integer> PLAN_CACHE = integer("jitnn.plan.cache", 16, RUNTIME, "`16` (`64` under `jitnn-djl` when not set)", "compiled plans kept (plans with at most `jitnn.plan.cache.smallBytes` of intermediates count against `jitnn.plan.cache.small` instead); the least recently used is closed, saving parameters first");
+
+    /** {@code jitnn.plan.cache.small}. */
+    public static final Option<Integer> PLAN_CACHE_SMALL = integer("jitnn.plan.cache.small", 1024, RUNTIME, "`1024`", "small compiled plans kept (at most `jitnn.plan.cache.smallBytes` of intermediates, such as the data-dependent steps of a detector's post-processing), apart from `jitnn.plan.cache`: recompiling them costs more than keeping them");
+
+    /** {@code jitnn.plan.cache.smallBytes}. */
+    public static final Option<Long> PLAN_CACHE_SMALL_BYTES = longValue("jitnn.plan.cache.smallBytes", 1L << 20, RUNTIME, "`1048576` (1 MB)", "intermediate bytes up to which a plan counts as small for `jitnn.plan.cache.small`");
 
     /** {@code jitnn.plan.idleBytes}. */
     public static final Option<Long> PLAN_IDLE_BYTES = longValue("jitnn.plan.idleBytes", 64L << 20, RUNTIME, "`67108864` (64 MiB)", "a plan holding at least this much intermediate memory is closed after `jitnn.plan.idleExecutions` executions without it, and recompiled if needed again");
