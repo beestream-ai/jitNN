@@ -113,4 +113,21 @@ class DjlEngineAccelTest {
             return null;
         });
     }
+
+    @Test
+    void resizeLikePyTorch() {
+        List<Float> expected = JitnnRuntime.with(Backend.REFERENCE, DjlWorkloads::resizeImages);
+        List<Float> actual = JitnnRuntime.with(Backend.TORNADO, DjlWorkloads::resizeImages);
+        assertEquals(expected.size(), actual.size());
+        int flips = 0;
+        for (int i = 0; i < expected.size(); i++) {
+            double d = Math.abs(expected.get(i) - actual.get(i));
+            // uint8 outputs truncate, so FP32 rounding near an integer may move a value by one
+            if (d > 1e-4 * Math.max(1, Math.abs(expected.get(i)))) {
+                assertEquals(1.0, d, 1e-6, "resize value " + i);
+                flips++;
+            }
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(flips <= expected.size() / 100, flips + " values off by one");
+    }
 }

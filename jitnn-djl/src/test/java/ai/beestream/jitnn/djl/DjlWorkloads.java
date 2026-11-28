@@ -60,6 +60,43 @@ final class DjlWorkloads {
         return new float[][] { x, y };
     }
 
+    /**
+     * DJL's bilinear resize of HWC images (one float32 [h, w, 3] image down and one up, a uint8 batch [2, h, w, 3] down) as
+     * PyTorch computes it; returns every output value. The values are fixed and the same on every backend.
+     */
+    static List<Float> resizeImages() {
+        List<Float> out = new ArrayList<>();
+        try (NDManager m = NDManager.newBaseManager()) {
+            int[][] cases = { { 37, 53, 11, 17 }, { 5, 7, 13, 9 } };
+            for (int[] c : cases) {
+                NDArray x = m.create(resizeInput(c[0] * c[1] * 3, 1f), new Shape(c[0], c[1], 3));
+                for (float v : ai.djl.modality.cv.util.NDImageUtils.resize(x, c[3], c[2], ai.djl.modality.cv.Image.Interpolation.BILINEAR).toFloatArray()) {
+                    out.add(v);
+                }
+            }
+            byte[] px = new byte[2 * 41 * 29 * 3];
+            float[] v = resizeInput(px.length, 255f);
+            for (int i = 0; i < px.length; i++) {
+                px[i] = (byte) (int) v[i];
+            }
+            NDArray b = m.create(java.nio.ByteBuffer.wrap(px), new Shape(2, 41, 29, 3), ai.djl.ndarray.types.DataType.UINT8);
+            for (float f : ai.djl.modality.cv.util.NDImageUtils.resize(b, 8, 12, ai.djl.modality.cv.Image.Interpolation.BILINEAR).toType(ai.djl.ndarray.types.DataType.FLOAT32, false).toFloatArray()) {
+                out.add(f);
+            }
+        }
+        return out;
+    }
+
+    /** n values in [0, scale), deterministic. */
+    static float[] resizeInput(int n, float scale) {
+        float[] v = new float[n];
+        java.util.Random r = new java.util.Random(7);
+        for (int i = 0; i < n; i++) {
+            v[i] = r.nextFloat() * scale;
+        }
+        return v;
+    }
+
     /** Trains a two-layer MLP with DJL's Trainer and Adam; returns the loss of every step. */
     static List<Float> trainMlp(int steps, Optimizer optimizer) {
         SequentialBlock net = new SequentialBlock().add(Linear.builder().setUnits(32).build()).add(Activation::relu).add(Linear.builder().setUnits(3).build());

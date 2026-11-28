@@ -674,56 +674,55 @@ final class JitnnNDArrayEx implements NDArrayEx {
      * DJL's bilinear resize as its PyTorch engine computes it (DJL 0.38, PyTorch 2.7.1): the image goes
      * to float32, is interpolated with PyTorch's antialiased bilinear weights (a triangle filter
      * stretched by the scale when downscaling; plain bilinear with half-pixel centres when upscaling),
-     * and is cast back to its own type (uint8 images truncate). Separable, rows then columns, on the
-     * host: images are resized once per request, before the model.
+     * and is cast back to its own type (uint8 images truncate). Separable, recorded on the device as two
+     * matrix products with dense tap matrices: the image as NCHW times the column taps transposed, then
+     * the row taps times that. The tap matrices are persistent and cached per (input size, output size).
      */
     private NDArray resizeBilinearLikePyTorch(int width, int height) {
-        ai.djl.ndarray.types.Shape shape = array.getShape();
-        boolean batched = shape.dimension() == 4;
-        int n = batched ? (int) shape.get(0) : 1;
-        int h = (int) shape.get(batched ? 1 : 0), w = (int) shape.get(batched ? 2 : 1), c = (int) shape.get(batched ? 3 : 2);
-        float[] in = array.toType(DataType.FLOAT32, false).toFloatArray();
-        Object[] wy = aaWeights(h, height), wx = aaWeights(w, width);
-        int[] y0 = (int[]) wy[0], ylen = (int[]) wy[1];
-        int[] x0 = (int[]) wx[0], xlen = (int[]) wx[1];
-        double[][] yw = (double[][]) wy[2], xw = (double[][]) wx[2];
-        float[] out = new float[n * height * width * c];
-        float[] tmp = new float[h * width * c];
-        for (int b = 0; b < n; b++) {
-            int ib = b * h * w * c, ob = b * height * width * c;
-            // horizontal pass: [h, w, c] -> [h, width, c]
-            for (int r = 0; r < h; r++) {
-                for (int j = 0; j < width; j++) {
-                    for (int ch = 0; ch < c; ch++) {
-                        double acc = 0;
-                        for (int k = 0; k < xlen[j]; k++) {
-                            acc += xw[j][k] * in[ib + (r * w + x0[j] + k) * c + ch];
-                        }
-                        tmp[(r * width + j) * c + ch] = (float) acc;
-                    }
-                }
-            }
-            // vertical pass: [h, width, c] -> [height, width, c]
-            for (int i = 0; i < height; i++) {
-                for (int j = 0; j < width; j++) {
-                    for (int ch = 0; ch < c; ch++) {
-                        double acc = 0;
-                        for (int k = 0; k < ylen[i]; k++) {
-                            acc += yw[i][k] * tmp[((y0[i] + k) * width + j) * c + ch];
-                        }
-                        out[ob + (i * width + j) * c + ch] = (float) acc;
-                    }
-                }
-            }
+        Tensor x = t();
+        boolean batched = x.rank() == 4;
+        int[] d = x.shape().dims();
+        int n = batched ? d[0] : 1;
+        int h = d[batched ? 1 : 0], w = d[batched ? 2 : 1], c = d[batched ? 3 : 2];
+        Tensor nchw = (batched ? x : x.reshape(1, h, w, c)).permute(0, 3, 1, 2);
+        // columns: [n*c*h, w] x [width, w]^T -> [n*c*h, width]
+        Tensor cols = nchw.reshape(n * c * h, w).matmul(aaMatrix(w, width), false, true);
+        // rows: [height, h] x [n*c, h, width] -> [n*c, height, width]
+        Tensor rows = aaMatrix(h, height).matmul(cols.reshape(n * c, h, width));
+        Tensor y = rows.reshape(n, c, height, width).permute(0, 2, 3, 1);
+        if (!batched) {
+            y = y.reshape(height, width, c);
         }
         DataType type = array.getDataType();
+        // the cast back to an integer type truncates
         if (!type.isFloating()) {
-            for (int i = 0; i < out.length; i++) {
-                out[i] = (float) (long) out[i];   // the cast back to an integer type truncates
-            }
+            y = y.trunc();
         }
-        long[] dims = batched ? new long[] { n, height, width, c } : new long[] { height, width, c };
-        return array.getManager().create(out, new ai.djl.ndarray.types.Shape(dims)).toType(type, false);
+        // run the resize now, so the trace that follows (the model) starts from a tensor of the target
+        // shape: the source size varies per image and would otherwise give every size its own model plan
+        ai.beestream.jitnn.engine.Engine.sync();
+        return array.wrap(y, type);
+    }
+
+    private static final Map<Long, Tensor> AA_MATRICES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The dense [outSize, inSize] matrix of {@link #aaWeights} taps, persistent on the device, cached. */
+    private static Tensor aaMatrix(int inSize, int outSize) {
+        if (AA_MATRICES.size() > 256) {
+            AA_MATRICES.clear();
+        }
+        return AA_MATRICES.computeIfAbsent(((long) inSize << 32) | outSize, k -> {
+            Object[] taps = aaWeights(inSize, outSize);
+            int[] start = (int[]) taps[0], len = (int[]) taps[1];
+            double[][] ws = (double[][]) taps[2];
+            float[] m = new float[outSize * inSize];
+            for (int i = 0; i < outSize; i++) {
+                for (int j = 0; j < len[i]; j++) {
+                    m[i * inSize + start[i] + j] = (float) ws[i][j];
+                }
+            }
+            return Tensor.persistent(Tensor.of(m, outSize, inSize));
+        });
     }
 
     /** PyTorch's antialiased bilinear taps (aten UpSampleKernel, _compute_indices_weights_aa) for one axis. */
