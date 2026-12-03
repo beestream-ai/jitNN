@@ -15,11 +15,19 @@
  */
 package ai.beestream.jitnn.djl;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.function.Supplier;
 
+import ai.djl.ndarray.NDArray;
+import ai.djl.ndarray.NDArrays;
+import ai.djl.ndarray.NDList;
+import ai.djl.ndarray.NDManager;
+import ai.djl.ndarray.types.DataType;
+import ai.djl.ndarray.types.Shape;
 import ai.djl.training.optimizer.Optimizer;
 import ai.djl.training.tracker.Tracker;
 
@@ -67,4 +75,19 @@ class DjlEngineAccelTest {
     void lstm() {
         same("LSTM", () -> DjlWorkloads.trainLstm(20), 2e-3);
     }
+
+    @Test
+    void joinsHostDataOnTheHost() {
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                NDArray padded = m.create(new long[] { 4 }).concat(m.zeros(new Shape(2), DataType.INT64));
+                NDArray s = NDArrays.stack(new NDList(m.create(new long[] { 1, 2, 3 }), padded));
+                // traced, the plan's key would hold both lengths: a new plan for every batch of new lengths
+                assertTrue(((JitnnNDArray) s).tensor().storage().isHostValid());
+                assertArrayEquals(new long[] { 1, 2, 3, 4, 0, 0 }, s.toLongArray());
+            }
+            return null;
+        });
+    }
+
 }
