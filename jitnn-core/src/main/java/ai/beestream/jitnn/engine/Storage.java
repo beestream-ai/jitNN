@@ -254,6 +254,11 @@ public final class Storage {
         RELEASE_HOOKS.add(hook);
     }
 
+    /** Stops calling {@code hook} ({@link #onRelease}): a hook holds what it captures for as long as it is registered. */
+    public static void removeOnRelease(java.util.function.Consumer<Storage> hook) {
+        RELEASE_HOOKS.remove(hook);
+    }
+
     /**
      * Declares that the storage is no longer used. A persistent storage (its model was closed): a
      * compiled plan that binds it can then be reused for another model of the same structure without
