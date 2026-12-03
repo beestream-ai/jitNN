@@ -66,10 +66,13 @@ public final class JitnnSymbolBlock extends AbstractSymbolBlock {
             throw new IllegalArgumentException("the model takes " + names.size() + " inputs " + names + ", got " + inputs.size());
         }
         boolean byName = inputs.stream().allMatch(a -> a.getName() != null && names.contains(a.getName()));
+        // outputs belong to the inputs' manager (the predictor's per-call manager), as in DJL's engines: on the
+        // block's own manager (the model's) they, and every array derived from them, stayed open until the model closed
+        JitnnNDManager calls = !inputs.isEmpty() && inputs.head().getManager() instanceof JitnnNDManager m ? m : manager;
         Map<String, Tensor> feed = new HashMap<>();
         for (int i = 0; i < inputs.size(); i++) {
             NDArray a = inputs.get(i);
-            JitnnNDArray j = manager.from(a);
+            JitnnNDArray j = calls.from(a);
             Tensor t = a.getDataType().isInteger() ? JitnnNDArray.ints(j.tensor()) : j.tensor();
             feed.put(byName ? a.getName() : names.get(i), t);
         }
@@ -77,7 +80,7 @@ public final class JitnnSymbolBlock extends AbstractSymbolBlock {
         NDList result = new NDList();
         for (String name : session.outputNames()) {
             Tensor t = out.get(name);
-            JitnnNDArray r = t.dtype() == DType.I32 ? manager.wrap(t.to(DType.F32), DataType.INT64) : manager.wrap(t, DataType.FLOAT32);
+            JitnnNDArray r = t.dtype() == DType.I32 ? calls.wrap(t.to(DType.F32), DataType.INT64) : calls.wrap(t, DataType.FLOAT32);
             r.setName(name);
             result.add(r);
         }

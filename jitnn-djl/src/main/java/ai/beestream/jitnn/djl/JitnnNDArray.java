@@ -47,6 +47,24 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     private Tensor tensor;
 
+    /**
+     * Host data that {@link JitnnNDManager} uploaded into persistent device storage (a large input such as an
+     * image): released when the last open array over that storage closes. A compiled plan binds persistent
+     * storages by identity, so without the release every upload (one per predict call) compiled and cached a plan
+     * of its own; released, the plan is rebound to the next upload of the same shape.
+     */
+    static final class Upload {
+        final Tensor tensor;
+        final java.util.concurrent.atomic.AtomicInteger open = new java.util.concurrent.atomic.AtomicInteger();
+
+        Upload(Tensor tensor) {
+            this.tensor = tensor;
+        }
+    }
+
+    /** The upload this array's tensor reads (shares its storage), or null. */
+    private Upload upload;
+
     JitnnNDArray(JitnnNDManager manager, Tensor tensor, DataType dataType) {
         super(manager, manager.alternative(), shapeOf(tensor), dataType, UUID.randomUUID().toString());
         this.tensor = tensor;
@@ -81,7 +99,35 @@ public final class JitnnNDArray extends NDArrayAdapter {
     }
 
     JitnnNDArray wrap(Tensor t, DataType type) {
-        return jm().wrap(t, type);
+        JitnnNDArray r = jm().wrap(t, type);
+        r.join(upload);
+        return r;
+    }
+
+    /** Counts this array as open over {@code u} if its tensor shares the upload's storage. */
+    void join(Upload u) {
+        if (u != null && upload == null && tensor.storage() == u.tensor.storage() && !isReleased()) {
+            u.open.incrementAndGet();
+            upload = u;
+        }
+    }
+
+    /** Stops counting this array as open over its upload; the last one releases the upload's storage. */
+    private void leave() {
+        Upload u = upload;
+        upload = null;
+        if (u != null && u.open.decrementAndGet() == 0) {
+            u.tensor.release();
+        }
+    }
+
+    @Override
+    public void close() {
+        boolean open = !isReleased();
+        super.close();
+        if (open) {
+            leave();
+        }
     }
 
     /** A result of the same DJL type as this array (integer types truncate). */
@@ -142,7 +188,12 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     /** Makes this array hold {@code result} (the in-place operators); returns this array. */
     JitnnNDArray replace(JitnnNDArray result) {
+        Upload previous = upload;
         tensor = result.tensor;
+        if (previous != result.upload) {
+            leave();
+            join(result.upload);
+        }
         dataType = result.dataType;
         shape = result.shape;
         return this;
@@ -173,7 +224,12 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public void intern(NDArray replaced) {
         JitnnNDArray r = jm().from(replaced);
+        Upload previous = upload;
         tensor = r.tensor;
+        if (previous != r.upload) {
+            leave();
+            join(r.upload);
+        }
         dataType = r.dataType;
         shape = r.shape;
     }
@@ -1246,7 +1302,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     public NDArray take(NDManager m, NDArray index) {
         Tensor idx = ints(of(index));
         Tensor flat = tensor.reshape(-1).indexSelect(0, idx.reshape(-1));
-        return jm().wrap(flat.reshape(idx.shape().dims()), dataType);
+        return wrap(flat.reshape(idx.shape().dims()), dataType);
     }
 
     @Override

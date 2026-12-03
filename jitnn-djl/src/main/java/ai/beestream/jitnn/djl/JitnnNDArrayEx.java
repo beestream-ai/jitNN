@@ -564,7 +564,8 @@ final class JitnnNDArrayEx implements NDArrayEx {
             parts[i + 1] = of(arrays.get(i));
         }
         int ax = axis < 0 ? axis + t().rank() + 1 : axis;
-        return array.wrap(Tensor.stack(ax, parts), array.getDataType());
+        Tensor host = joinOnHost(ax, parts, true);
+        return array.wrap(host != null ? host : Tensor.stack(ax, parts), array.getDataType());
     }
 
     @Override
@@ -575,7 +576,75 @@ final class JitnnNDArrayEx implements NDArrayEx {
             parts[i + 1] = of(arrays.get(i));
         }
         int ax = axis < 0 ? axis + t().rank() : axis;
-        return array.wrap(Tensor.cat(ax, parts), array.getDataType());
+        Tensor host = joinOnHost(ax, parts, false);
+        return array.wrap(host != null ? host : Tensor.cat(ax, parts), array.getDataType());
+    }
+
+    /** Joins of host data up to this many elements are done on the host ({@link #joinOnHost}). */
+    static final int HOST_JOIN_MAX = 1 << 16;
+
+    /**
+     * {@code parts} stacked or concatenated along {@code ax} on the host, or null (trace it) when a part is not plain
+     * host data (pending, on a device, persistent, a view, tracking gradients), the shapes do not fit, or the result
+     * is large. DJL's batchifiers pad and stack a translator's host inputs (token ids of different lengths) with
+     * these operators; traced, the plan's key held every part's length, so each batch compiled and cached a plan of
+     * its own (with its TornadoVM task graphs and device buffers), and the model's plan when the trace reached it.
+     * On the host the result is host data of one shape: the same values, copied.
+     */
+    static Tensor joinOnHost(int ax, Tensor[] parts, boolean stack) {
+        int[] first = parts[0].shape().dims();
+        long total = 0;
+        for (Tensor p : parts) {
+            ai.beestream.jitnn.engine.Storage s = p.storage();
+            if (!s.isHostValid() || s.isPersistent() || s.dtype() != ai.beestream.jitnn.DType.F32 || s.numel() != p.numel() || p.requiresGrad()) {
+                return null;
+            }
+            int[] d = p.shape().dims();
+            if (d.length != first.length) {
+                return null;
+            }
+            for (int i = 0; i < d.length; i++) {
+                if (d[i] != first[i] && (stack || i != ax)) {
+                    return null;
+                }
+            }
+            total += p.numel();
+        }
+        if (total > HOST_JOIN_MAX || ax < 0 || ax > first.length - (stack ? 0 : 1)) {
+            return null;
+        }
+        int[] dims;
+        if (stack) {
+            dims = new int[first.length + 1];
+            for (int i = 0, j = 0; i < dims.length; i++) {
+                dims[i] = i == ax ? parts.length : first[j++];
+            }
+        } else {
+            dims = first.clone();
+            dims[ax] = 0;
+            for (Tensor p : parts) {
+                dims[ax] += p.shape().dims()[ax];
+            }
+        }
+        int outer = 1;
+        for (int i = 0; i < ax; i++) {
+            outer *= first[i];
+        }
+        float[][] data = new float[parts.length][];
+        for (int k = 0; k < parts.length; k++) {
+            int n = parts[k].numel();
+            data[k] = n == 0 ? new float[0] : java.util.Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) parts[k].storage().host()).toHeapArray(), n);
+        }
+        float[] out = new float[(int) total];
+        int pos = 0;
+        for (int o = 0; o < outer; o++) {
+            for (int k = 0; k < parts.length; k++) {
+                int inner = outer == 0 ? 0 : data[k].length / outer;
+                System.arraycopy(data[k], o * inner, out, pos, inner);
+                pos += inner;
+            }
+        }
+        return Tensor.of(out, dims);
     }
 
     @Override
