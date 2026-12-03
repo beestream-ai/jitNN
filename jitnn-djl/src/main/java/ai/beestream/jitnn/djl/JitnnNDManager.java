@@ -90,6 +90,18 @@ public class JitnnNDManager extends BaseNDManager {
         return new JitnnNDArray(this, tensor, dataType);
     }
 
+    /**
+     * Wraps a tensor created from host data; a persistent one (an upload) is released when the last open array
+     * over its storage closes ({@link JitnnNDArray.Upload}).
+     */
+    private JitnnNDArray created(Tensor tensor, DataType dataType) {
+        JitnnNDArray r = wrap(tensor, dataType);
+        if (tensor.isPersistent()) {
+            r.join(new JitnnNDArray.Upload(tensor));
+        }
+        return r;
+    }
+
     // ---------------------------------------------------------------- creation
 
     @Override
@@ -137,7 +149,7 @@ public class JitnnNDManager extends BaseNDManager {
         Tensor t = Tensor.of(values, JitnnNDArray.dims(shape));
         // large arrays (datasets) stay on the device: an ordinary host tensor is uploaded by every
         // step that reads it, a persistent one once
-        return wrap((long) size * 4 >= PERSISTENT_BYTES ? Tensor.persistent(t) : t, dataType);
+        return created((long) size * 4 >= PERSISTENT_BYTES ? Tensor.persistent(t) : t, dataType);
     }
 
     /** Arrays created from host data at least this large are kept in persistent device storage. */
@@ -150,7 +162,7 @@ public class JitnnNDManager extends BaseNDManager {
 
     @Override
     public JitnnNDArray zeros(Shape shape, DataType dataType) {
-        return wrap(host(new float[Math.toIntExact(shape.size())], shape), dataType);
+        return created(host(new float[Math.toIntExact(shape.size())], shape), dataType);
     }
 
     @Override
@@ -162,7 +174,7 @@ public class JitnnNDManager extends BaseNDManager {
     public JitnnNDArray full(Shape shape, float value, DataType dataType) {
         float[] v = new float[Math.toIntExact(shape.size())];
         java.util.Arrays.fill(v, value);
-        return wrap(host(v, shape), dataType);
+        return created(host(v, shape), dataType);
     }
 
     @Override
@@ -177,7 +189,7 @@ public class JitnnNDManager extends BaseNDManager {
 
     @Override
     public JitnnNDArray eye(int rows, int cols, int k, DataType dataType) {
-        return wrap(onHost(() -> Tensor.eye(rows, cols, k)), dataType);
+        return created(onHost(() -> Tensor.eye(rows, cols, k)), dataType);
     }
 
     @Override
@@ -221,13 +233,13 @@ public class JitnnNDManager extends BaseNDManager {
     @Override
     public JitnnNDArray randomUniform(float low, float high, Shape shape, DataType dataType) {
         long seed = seed();
-        return wrap(onHost(() -> Tensor.uniform(seed, low, high, JitnnNDArray.dims(shape))), dataType);
+        return created(onHost(() -> Tensor.uniform(seed, low, high, JitnnNDArray.dims(shape))), dataType);
     }
 
     @Override
     public JitnnNDArray randomNormal(float loc, float scale, Shape shape, DataType dataType) {
         long seed = seed();
-        return wrap(onHost(() -> Tensor.normal(seed, loc, scale, JitnnNDArray.dims(shape))), dataType);
+        return created(onHost(() -> Tensor.normal(seed, loc, scale, JitnnNDArray.dims(shape))), dataType);
     }
 
     @Override
@@ -236,7 +248,7 @@ public class JitnnNDManager extends BaseNDManager {
         double lo = 0.5 * (1 + erf(-2 / Math.sqrt(2)));
         double hi = 0.5 * (1 + erf(2 / Math.sqrt(2)));
         long seed = seed();
-        return wrap(onHost(() -> {
+        return created(onHost(() -> {
             Tensor u = Tensor.uniform(seed, (float) lo, (float) hi, JitnnNDArray.dims(shape));
             return JitnnNDArray.erfinv(u.mul(2).add(-1)).mul((float) Math.sqrt(2)).mul(scale).add(loc);
         }), dataType);
@@ -252,13 +264,13 @@ public class JitnnNDManager extends BaseNDManager {
     @Override
     public JitnnNDArray randomInteger(long low, long high, Shape shape, DataType dataType) {
         long seed = seed();
-        return wrap(onHost(() -> Tensor.uniform(seed, low, high, JitnnNDArray.dims(shape)).floor().clamp(low, high - 1)), dataType);
+        return created(onHost(() -> Tensor.uniform(seed, low, high, JitnnNDArray.dims(shape)).floor().clamp(low, high - 1)), dataType);
     }
 
     @Override
     public JitnnNDArray randomPermutation(long n) {
         long seed = seed();
-        return wrap(onHost(() -> Tensor.uniform(seed, 0, 1, Math.toIntExact(n)).argsort(0, false).to(ai.beestream.jitnn.DType.F32)), DataType.INT64);
+        return created(onHost(() -> Tensor.uniform(seed, 0, 1, Math.toIntExact(n)).argsort(0, false).to(ai.beestream.jitnn.DType.F32)), DataType.INT64);
     }
 
     /** The root manager: never closed, holds detached arrays. */
