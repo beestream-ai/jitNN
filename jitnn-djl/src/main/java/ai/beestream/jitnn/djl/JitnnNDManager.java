@@ -97,7 +97,7 @@ public class JitnnNDManager extends BaseNDManager {
     private JitnnNDArray created(Tensor tensor, DataType dataType) {
         JitnnNDArray r = wrap(tensor, dataType);
         if (tensor.isPersistent()) {
-            r.join(new JitnnNDArray.Upload(tensor));
+            r.own(new JitnnNDArray.Upload(tensor));
         }
         return r;
     }

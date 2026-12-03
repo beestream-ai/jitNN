@@ -55,14 +55,36 @@ public final class JitnnNDArray extends NDArrayAdapter {
      */
     static final class Upload {
         final Tensor tensor;
-        final java.util.concurrent.atomic.AtomicInteger open = new java.util.concurrent.atomic.AtomicInteger();
+        /** Open arrays over the upload; the creating array counts from the start, and 0 means released. */
+        private final java.util.concurrent.atomic.AtomicInteger open = new java.util.concurrent.atomic.AtomicInteger(1);
 
         Upload(Tensor tensor) {
             this.tensor = tensor;
         }
+
+        /** Counts one more open array, unless the upload was already released. */
+        boolean retain() {
+            for (int n = open.get(); n > 0; n = open.get()) {
+                if (open.compareAndSet(n, n + 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Counts one array fewer; the last one releases the storage. */
+        void drop() {
+            if (open.decrementAndGet() == 0) {
+                tensor.release();
+            }
+        }
     }
 
-    /** The upload this array's tensor reads (shares its storage), or null. */
+    /**
+     * The upload this array's tensor reads (shares its storage), or null. Guarded by this array's monitor, so that
+     * closing (from any thread) and handing the array another tensor ({@link #replace}, {@link #intern}) take the
+     * array's count off the upload exactly once.
+     */
     private Upload upload;
 
     JitnnNDArray(JitnnNDManager manager, Tensor tensor, DataType dataType) {
@@ -100,34 +122,70 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     JitnnNDArray wrap(Tensor t, DataType type) {
         JitnnNDArray r = jm().wrap(t, type);
-        r.join(upload);
+        r.join(upload());
         return r;
     }
 
-    /** Counts this array as open over {@code u} if its tensor shares the upload's storage. */
+    /** The upload this array counts as open over, or null. */
+    synchronized Upload upload() {
+        return upload;
+    }
+
+    /** Makes this new array the creator of {@code u} (counted from the start). */
+    synchronized void own(Upload u) {
+        upload = u;
+    }
+
+    /**
+     * Counts this array as open over {@code u} if its tensor shares the upload's storage (the same storage object:
+     * a view, or a model output that is its input, as ONNX Identity returns).
+     */
     void join(Upload u) {
-        if (u != null && upload == null && tensor.storage() == u.tensor.storage() && !isReleased()) {
-            u.open.incrementAndGet();
-            upload = u;
+        if (u == null) {
+            return;
+        }
+        synchronized (this) {
+            if (upload == null && tensor.storage() == u.tensor.storage() && !isReleased() && u.retain()) {
+                upload = u;
+            }
         }
     }
 
-    /** Stops counting this array as open over its upload; the last one releases the upload's storage. */
+    /** Takes this array's count off its upload, once; the last count releases the upload's storage. */
     private void leave() {
-        Upload u = upload;
-        upload = null;
-        if (u != null && u.open.decrementAndGet() == 0) {
-            u.tensor.release();
+        Upload u;
+        synchronized (this) {
+            u = upload;
+            upload = null;
+        }
+        if (u != null) {
+            u.drop();
+        }
+    }
+
+    /** Makes this array read {@code t}, counted over {@code joined} instead of its current upload if they differ. */
+    private void rebind(Tensor t, Upload joined) {
+        Upload left;
+        synchronized (this) {
+            tensor = t;
+            left = upload;
+            if (left == joined) {
+                return;
+            }
+            upload = null;
+            if (joined != null && !isReleased() && t.storage() == joined.tensor.storage() && joined.retain()) {
+                upload = joined;
+            }
+        }
+        if (left != null) {
+            left.drop();
         }
     }
 
     @Override
     public void close() {
-        boolean open = !isReleased();
         super.close();
-        if (open) {
-            leave();
-        }
+        leave();
     }
 
     /** A result of the same DJL type as this array (integer types truncate). */
@@ -188,12 +246,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     /** Makes this array hold {@code result} (the in-place operators); returns this array. */
     JitnnNDArray replace(JitnnNDArray result) {
-        Upload previous = upload;
-        tensor = result.tensor;
-        if (previous != result.upload) {
-            leave();
-            join(result.upload);
-        }
+        rebind(result.tensor, result.upload());
         dataType = result.dataType;
         shape = result.shape;
         return this;
@@ -224,12 +277,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public void intern(NDArray replaced) {
         JitnnNDArray r = jm().from(replaced);
-        Upload previous = upload;
-        tensor = r.tensor;
-        if (previous != r.upload) {
-            leave();
-            join(r.upload);
-        }
+        rebind(r.tensor, r.upload());
         dataType = r.dataType;
         shape = r.shape;
     }

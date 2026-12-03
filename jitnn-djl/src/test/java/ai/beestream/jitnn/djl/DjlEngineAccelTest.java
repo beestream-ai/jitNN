@@ -90,4 +90,27 @@ class DjlEngineAccelTest {
         });
     }
 
+    @Test
+    void identityOutputOutlivesItsInput(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = DjlEngineTest.identityModel(dir, 1024, 1024);
+        float[] image = ai.beestream.jitnn.Tensor.uniform(7, -1, 1, 1024, 1024).toFloatArray();
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            try (ai.djl.Model model = ai.djl.Model.newInstance("identity")) {
+                model.load(file);
+                try (NDManager call = model.getNDManager().newSubManager()) {
+                    NDArray in = call.create(image, new Shape(1024, 1024));
+                    NDArray out = model.getBlock().forward(new ai.djl.training.ParameterStore(call, false), new NDList(in), false).head();
+                    in.close();
+                    // a device operation on the output: it read a released persistent storage when the input closed first
+                    float[] plusOne = out.add(1f).toFloatArray();
+                    for (int i = 0; i < image.length; i++) {
+                        assertEquals(image[i] + 1f, plusOne[i], 0f);
+                    }
+                }
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+            return null;
+        });
+    }
 }
