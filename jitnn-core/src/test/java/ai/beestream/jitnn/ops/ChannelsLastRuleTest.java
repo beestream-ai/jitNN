@@ -123,8 +123,19 @@ class ChannelsLastRuleTest {
         nodes.add(node(ChannelsLast.TO_LAST, residual, act(DType.F32, 256, 1444)));
         nodes.add(node(ChannelsLast.TO_FIRST, yl, act(DType.F32, 256, 1444)));
         assertFalse(ChannelsLast.cudnnPays(nodes));
+        // a pinned output that is persistent is written back to NCHW on every call: 3 against 2
+        List<Node> pinned = new ArrayList<>();
+        Tensor out = Tensor.persistent(Tensor.of(new float[256 * 1444], 1, 256, 1444, 1));
+        Tensor xl2 = act(DType.F32, 256, 1444);
+        pinned.add(node(ChannelsLast.TO_LAST, act(DType.F32, 256, 1444), xl2));
+        Tensor yl2 = act(DType.F32, 256, 1444);
+        pinned.add(node(ChannelsLast.CONV, xl2, yl2));
+        pinned.add(node(ChannelsLast.TO_LAST, act(DType.F32, 256, 1444), act(DType.F32, 256, 1444)));
+        pinned.add(node(ChannelsLast.TO_FIRST, yl2, out));
+        assertFalse(ChannelsLast.cudnnPays(pinned));
         image.release();
         residual.release();
+        out.release();
     }
 
     // finding 3: Winograd convolutions the rewrite emits move data too; sums do not overflow

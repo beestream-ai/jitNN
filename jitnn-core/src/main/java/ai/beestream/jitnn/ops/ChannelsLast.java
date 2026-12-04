@@ -186,8 +186,9 @@ public final class ChannelsLast {
      * Whether a channels-last rewrite on cuDNN pays for its layout conversions: kept with an FP16
      * convolution, else only when its conversions of activations (persistent ones too: they are
      * converted on every call) write no more elements than its library and Winograd convolutions
-     * read and write. Conversions into a persistent tensor (a weight's kept copy, written once) do
-     * not count. Otherwise the FP32
+     * read and write. Every conversion back to NCHW counts (also into a persistent pinned output);
+     * only a conversion to channels-last into a persistent tensor (a weight's kept copy, written
+     * once) does not. Otherwise the FP32
      * convolutions run channels-first on cuDNN with no conversion at all. Scattered convolutions,
      * each converted in and out, cost more than they save: SSD300 ResNet-50 at batch 1 with TF32 on
      * an RTX 5090 Laptop GPU took 17 conversions each way and 4,830 against 4,557 us per call
@@ -202,7 +203,7 @@ public final class ChannelsLast {
             }
             if (n.op == CONV || n.op == WINOGRAD) {
                 convolved += (long) n.in(0).numel() + n.out(0).numel();
-            } else if ((n.op == TO_LAST || n.op == TO_FIRST) && !n.out(0).storage().isPersistent()) {
+            } else if (n.op == TO_FIRST || n.op == TO_LAST && !n.out(0).storage().isPersistent()) {
                 converted += n.out(0).numel();
             }
         }
