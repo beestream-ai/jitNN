@@ -698,9 +698,19 @@ final class JitnnNDArrayEx implements NDArrayEx {
         if (!type.isFloating()) {
             y = y.trunc();
         }
+        // Packed unsigned bytes in (an image): the output, a weighted average of them with non-negative taps,
+        // truncated, is an integer in [0, 255] too. The plan that reads it (the model) is another plan, which reads it
+        // through the host, so the resize packs it four to a word on the device and the output is packed bytes again:
+        // a quarter of the bytes each way, the same values.
+        JitnnNDArray.Packed in = array.packed();
+        boolean pack = in != null && !in.signed() && type == DataType.UINT8 && y.numel() % 4 == 0;
+        Tensor words = pack ? JitnnNDArray.pack(y) : null;
         // run the resize now, so the trace that follows (the model) starts from a tensor of the target
         // shape: the source size varies per image and would otherwise give every size its own model plan
         ai.beestream.jitnn.engine.Engine.sync();
+        if (pack) {
+            return new JitnnNDArray(array.jm(), new JitnnNDArray.Packed(words, y.numel(), false), JitnnNDArray.shapeOf(y), type);
+        }
         return array.wrap(y, type);
     }
 

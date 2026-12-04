@@ -45,7 +45,20 @@ import ai.beestream.jitnn.Tensor;
  */
 public final class JitnnNDArray extends NDArrayAdapter {
 
+    /** The tensor behind this array; null while the array holds {@link #packed} bytes. */
     private Tensor tensor;
+
+    /**
+     * 8-bit host data (an image an image translator decoded) packed four values to an INT32 word, or null: the
+     * array's tensor is unpacked from it on the device by each plan that reads the array, as an FP32 host array is
+     * uploaded by each, so a plan uploads one byte per value instead of four. Created arrays stay host data this way
+     * (never a plan's intermediate, see {@link JitnnNDManager#create}); giving the array another tensor clears it.
+     */
+    private Packed packed;
+
+    /** Bytes of {@link #packed}: words on the host, how many values, sign-extended (INT8) or not. */
+    record Packed(Tensor words, int count, boolean signed) {
+    }
 
     /**
      * Host data that {@link JitnnNDManager} uploaded into persistent device storage (a large input such as an
@@ -93,9 +106,179 @@ public final class JitnnNDArray extends NDArrayAdapter {
         manager.attachInternal(uid, this);
     }
 
-    /** The jitNN tensor behind this array (FP32). */
+    /** Wraps packed bytes as an array of {@code manager} (see {@link #packed}). */
+    JitnnNDArray(JitnnNDManager manager, Packed packed, Shape shape, DataType dataType) {
+        super(manager, manager.alternative(), shape, dataType, UUID.randomUUID().toString());
+        this.packed = packed;
+        manager.attachInternal(uid, this);
+    }
+
+    /** The jitNN tensor behind this array (FP32); for packed bytes a new unpacking of them, recorded now. */
     public Tensor tensor() {
-        return tensor;
+        Packed p = packed;
+        return p != null ? unpack(p.words, p.count, p.signed, dims(shape)) : tensor;
+    }
+
+    /** This array's packed bytes, or null. */
+    Packed packed() {
+        return packed;
+    }
+
+    /**
+     * An array of the same packed bytes in another shape or type tag (reshape, toType, duplicate), so that it stays
+     * host data; null when this array does not hold packed bytes.
+     */
+    private JitnnNDArray repacked(Shape newShape, DataType type) {
+        Packed p = packed;
+        return p == null ? null : new JitnnNDArray(jm(), p, newShape, type);
+    }
+
+    /**
+     * Values packed four to an INT32 word (value i in bits 8 (i % 4) to 8 (i % 4) + 7 of word i / 4), unpacked on the
+     * device as FP32 in the shape {@code dims}. The shift and mask amounts are made on the device from the first word
+     * (0 * w + c, one element, broadcast): host constants would be one more upload in every plan.
+     */
+    static Tensor unpack(Tensor words, int count, boolean signed, int[] dims) {
+        Tensor zero = words.to(DType.F32).narrow(0, 0, 1).mul(0f);
+        Tensor[] bytes = new Tensor[4];
+        for (int k = 0; k < 4; k++) {
+            Tensor b;
+            if (signed) {
+                // the byte moved to the top and shifted back down, which extends its sign
+                b = (k == 3 ? words : words.shiftLeft(intConstant(zero, 24 - 8 * k))).shiftRight(intConstant(zero, 24));
+            } else {
+                b = (k == 0 ? words : words.shiftRight(intConstant(zero, 8 * k))).bitwiseAnd(intConstant(zero, 255));
+            }
+            bytes[k] = b.to(DType.F32).unsqueeze(1);
+        }
+        Tensor v = Tensor.cat(1, bytes).reshape(-1);
+        if (v.numel() != count) {
+            v = v.narrow(0, 0, count);
+        }
+        return v.reshape(dims);
+    }
+
+    /**
+     * Integer values in [0, 255] (an FP32 tensor, {@code numel} a multiple of 4) packed four to an INT32 word on the
+     * device, for {@link #unpack}.
+     */
+    static Tensor pack(Tensor v) {
+        int m = v.numel() / 4;
+        Tensor q = v.reshape(m, 4);
+        Tensor zero = q.narrow(0, 0, 1).narrow(1, 0, 1).reshape(1).mul(0f);
+        Tensor w = q.narrow(1, 0, 1).reshape(m).to(DType.I32);
+        for (int k = 1; k < 4; k++) {
+            w = w.bitwiseOr(q.narrow(1, k, 1).reshape(m).to(DType.I32).shiftLeft(intConstant(zero, 8 * k)));
+        }
+        return w;
+    }
+
+    /** An INT32 tensor of {@code zero}'s shape (one element) holding {@code c}, computed on the device from {@code zero} (FP32 zeros). */
+    private static Tensor intConstant(Tensor zero, int c) {
+        return zero.add((float) c).to(DType.I32);
+    }
+
+    /** The values of packed bytes, decoded on the host. */
+    private static float[] unpackOnHost(Packed p) {
+        int[] w = p.words.toIntArray();
+        float[] v = new float[p.count];
+        for (int i = 0; i < v.length; i++) {
+            int b = w[i >> 2] >> ((i & 3) * 8);
+            v[i] = p.signed ? (byte) b : b & 0xFF;
+        }
+        return v;
+    }
+
+    /** This array's values on the host (a sync point, except for packed bytes, which are decoded on the host). */
+    float[] hostValues() {
+        Packed p = packed;
+        return p != null ? unpackOnHost(p) : tensor().toFloatArray();
+    }
+
+    /** Slices, transposes and mask selections of host data up to this many elements run on the host ({@link #onHost}). */
+    static final int HOST_OP_MAX = JitnnNDArrayEx.HOST_JOIN_MAX;
+
+    /**
+     * Slices and transposes of host data run on the host only when their result has at most this many elements: a
+     * row or a few to read. A larger result is likely an operand of device work (a translator's constant anchors
+     * sliced into halves), which every plan would then upload once per slice instead of the source once.
+     */
+    static final int HOST_RESULT_MAX = 1 << 12;
+
+    /**
+     * The values of {@code t} when it is plain host data of at most {@link #HOST_OP_MAX} elements (FP32, the whole of
+     * a storage whose host copy is current, not persistent, no gradient: the guard of {@link JitnnNDArrayEx#joinOnHost}),
+     * or null. With {@code computed}, also a tensor that is not on the host yet but that nothing recorded on this thread
+     * is waiting to compute (a plan output after a sync): it is copied to the host now, as a plan that read it would.
+     * Small operators on such data (DJL's SSD translator slices, transposes and masks the model's filtered outputs,
+     * then reads them row by row) otherwise each run a plan that uploads the whole operand and reads the result back:
+     * on the host the result is host data, the same values copied, and reading it needs no transfer.
+     */
+    static float[] onHost(Tensor t, boolean computed) {
+        if (t == null) {
+            return null;
+        }
+        ai.beestream.jitnn.engine.Storage s = t.storage();
+        int n = t.numel();
+        if (n == 0 || n > HOST_OP_MAX || s.isPersistent() || s.dtype() != DType.F32 || s.numel() != n || t.requiresGrad()) {
+            return null;
+        }
+        if (!s.isHostValid() && !(computed && ai.beestream.jitnn.JitnnRuntime.pending() == 0)) {
+            return null;
+        }
+        return Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) s.host()).toHeapArray(), n);
+    }
+
+    /** {@code v} (row-major, {@code dims}) with its axes reordered: axis i of the result is axis {@code order[i]}. */
+    static float[] permuteOnHost(float[] v, int[] dims, int[] order) {
+        int r = dims.length;
+        int[] strides = new int[r];
+        for (int d = r - 1, st = 1; d >= 0; d--) {
+            strides[d] = st;
+            st *= dims[d];
+        }
+        int[] outDims = new int[r];
+        int[] inStride = new int[r];
+        for (int i = 0; i < r; i++) {
+            outDims[i] = dims[order[i]];
+            inStride[i] = strides[order[i]];
+        }
+        float[] out = new float[v.length];
+        int[] coord = new int[r];
+        int src = 0;
+        for (int i = 0; i < out.length; i++) {
+            out[i] = v[src];
+            for (int d = r - 1; d >= 0; d--) {
+                src += inStride[d];
+                if (++coord[d] < outDims[d]) {
+                    break;
+                }
+                src -= inStride[d] * outDims[d];
+                coord[d] = 0;
+            }
+        }
+        return out;
+    }
+
+    /** {@code v} (row-major, {@code dims}) at positions {@code kept} along axis {@code ax}. */
+    static float[] selectOnHost(float[] v, int[] dims, int ax, int[] kept) {
+        int outer = 1;
+        for (int i = 0; i < ax; i++) {
+            outer *= dims[i];
+        }
+        int inner = 1;
+        for (int i = ax + 1; i < dims.length; i++) {
+            inner *= dims[i];
+        }
+        float[] out = new float[outer * kept.length * inner];
+        int pos = 0;
+        for (int o = 0; o < outer; o++) {
+            for (int k : kept) {
+                System.arraycopy(v, (o * dims[ax] + k) * inner, out, pos, inner);
+                pos += inner;
+            }
+        }
+        return out;
     }
 
     // ---------------------------------------------------------------- conversions
@@ -145,7 +328,8 @@ public final class JitnnNDArray extends NDArrayAdapter {
             return;
         }
         synchronized (this) {
-            if (upload == null && tensor.storage() == u.tensor.storage() && !isReleased() && u.retain()) {
+            // packed bytes are never an upload's storage
+            if (upload == null && packed == null && tensor.storage() == u.tensor.storage() && !isReleased() && u.retain()) {
                 upload = u;
             }
         }
@@ -168,6 +352,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
         Upload left;
         synchronized (this) {
             tensor = t;
+            packed = null;
             left = upload;
             if (left == joined) {
                 return;
@@ -216,7 +401,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     /** The jitNN tensor of any NDArray, copying arrays of other engines. */
     Tensor of(NDArray other) {
-        return jm().from(other).tensor;
+        return jm().from(other).tensor();
     }
 
     static Tensor scalar(Number n) {
@@ -261,7 +446,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     /** Makes this array hold {@code result} (the in-place operators); returns this array. */
     JitnnNDArray replace(JitnnNDArray result) {
         maskKept = null;
-        rebind(result.tensor, result.upload());
+        rebind(result.tensor(), result.upload());
         dataType = result.dataType;
         shape = result.shape;
         return this;
@@ -272,8 +457,10 @@ public final class JitnnNDArray extends NDArrayAdapter {
      * place): for optimiser states, running statistics and parameters.
      */
     Tensor makePersistent() {
-        if (!tensor.isPersistent()) {
-            tensor = tensor.requiresGrad() && tensor.isLeaf() ? Tensor.parameter(tensor) : Tensor.persistent(tensor);
+        Tensor t = tensor();
+        if (!t.isPersistent()) {
+            tensor = t.requiresGrad() && t.isLeaf() ? Tensor.parameter(t) : Tensor.persistent(t);
+            packed = null;
         }
         return tensor;
     }
@@ -292,7 +479,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public void intern(NDArray replaced) {
         JitnnNDArray r = jm().from(replaced);
-        rebind(r.tensor, r.upload());
+        rebind(r.tensor(), r.upload());
         dataType = r.dataType;
         shape = r.shape;
     }
@@ -313,7 +500,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (dataType == DataType.STRING) {
             throw new UnsupportedOperationException("jitNN arrays hold numbers");
         }
-        float[] v = tensor.toFloatArray();
+        float[] v = hostValues();
         int n = Math.toIntExact(shape.size());
         ByteBuffer bb = jm().allocateDirect(n * dataType.getNumOfBytes());
         for (int i = 0; i < n; i++) {
@@ -338,7 +525,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public float[] toFloatArray() {
         if (dataType == DataType.FLOAT32) {
-            return tensor.toFloatArray();
+            return hostValues();
         }
         return super.toFloatArray();
     }
@@ -349,17 +536,23 @@ public final class JitnnNDArray extends NDArrayAdapter {
             return this;
         }
         if (type.isInteger() || type.isBoolean()) {
-            return wrap(type.isBoolean() ? tensor.ne(Tensor.scalar(0)) : tensor.trunc(), type);
+            return wrap(type.isBoolean() ? tensor().ne(Tensor.scalar(0)) : tensor().trunc(), type);
         }
         if (type == DataType.FLOAT16) {
-            return wrap(tensor.half().toFloat(), type);
+            return wrap(tensor().half().toFloat(), type);
         }
-        return wrap(tensor, type);
+        JitnnNDArray r = repacked(shape, type);
+        return r != null ? r : wrap(tensor(), type);
     }
 
     @Override
     public NDArray duplicate() {
-        return wrap(tensor.isPersistent() ? tensor.mul(1f) : tensor, dataType);
+        JitnnNDArray r = repacked(shape, dataType);
+        if (r != null) {
+            return r;
+        }
+        Tensor t = tensor;
+        return wrap(t.isPersistent() ? t.mul(1f) : t, dataType);
     }
 
     @Override
@@ -380,13 +573,14 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public void setRequiresGradient(boolean requiresGrad) {
         if (requiresGrad) {
-            if (!tensor.isPersistent()) {
-                tensor = Tensor.parameter(tensor);
+            if (packed != null || !tensor.isPersistent()) {
+                tensor = Tensor.parameter(tensor());
+                packed = null;
             } else {
-                tensor.requiresGrad(true);
+                tensor().requiresGrad(true);
             }
             JitnnEngine.getInstance().track(this);
-        } else if (tensor.isLeaf()) {
+        } else if (packed == null && tensor.isLeaf()) {
             tensor.requiresGrad(false);
         }
     }
@@ -401,7 +595,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     /** Copies the gradient of the last backward pass into the persistent buffer. */
     void storeGradient() {
-        Tensor g = tensor.grad();
+        Tensor g = packed != null ? null : tensor.grad();
         if (g == null || isReleased()) {
             return;
         }
@@ -416,23 +610,25 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (gradBuffer != null) {
             return wrap(gradBuffer, DataType.FLOAT32);
         }
-        Tensor g = tensor.grad();
+        Tensor g = packed != null ? null : tensor.grad();
         return wrap(g == null ? Tensor.zeros(dims(shape)) : g, DataType.FLOAT32);
     }
 
     @Override
     public boolean hasGradient() {
-        return tensor.requiresGrad();
+        return packed == null && tensor.requiresGrad();
     }
 
     @Override
     public NDArray stopGradient() {
-        return wrap(tensor.detach(), dataType);
+        return wrap(tensor().detach(), dataType);
     }
 
     void clearGradient() {
         if (!isReleased()) {
-            tensor.zeroGrad();
+            if (packed == null) {
+                tensor.zeroGrad();
+            }
         }
     }
 
@@ -440,92 +636,92 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray eq(Number n) {
-        return bool(tensor.eq(scalar(n)));
+        return bool(tensor().eq(scalar(n)));
     }
 
     @Override
     public NDArray eq(NDArray other) {
-        return bool(tensor.eq(of(other)));
+        return bool(tensor().eq(of(other)));
     }
 
     @Override
     public NDArray neq(Number n) {
-        return bool(tensor.ne(scalar(n)));
+        return bool(tensor().ne(scalar(n)));
     }
 
     @Override
     public NDArray neq(NDArray other) {
-        return bool(tensor.ne(of(other)));
+        return bool(tensor().ne(of(other)));
     }
 
     @Override
     public NDArray gt(Number n) {
-        return bool(tensor.gt(scalar(n)));
+        return bool(tensor().gt(scalar(n)));
     }
 
     @Override
     public NDArray gt(NDArray other) {
-        return bool(tensor.gt(of(other)));
+        return bool(tensor().gt(of(other)));
     }
 
     @Override
     public NDArray gte(Number n) {
-        return bool(tensor.ge(scalar(n)));
+        return bool(tensor().ge(scalar(n)));
     }
 
     @Override
     public NDArray gte(NDArray other) {
-        return bool(tensor.ge(of(other)));
+        return bool(tensor().ge(of(other)));
     }
 
     @Override
     public NDArray lt(Number n) {
-        return bool(tensor.lt(scalar(n)));
+        return bool(tensor().lt(scalar(n)));
     }
 
     @Override
     public NDArray lt(NDArray other) {
-        return bool(tensor.lt(of(other)));
+        return bool(tensor().lt(of(other)));
     }
 
     @Override
     public NDArray lte(Number n) {
-        return bool(tensor.le(scalar(n)));
+        return bool(tensor().le(scalar(n)));
     }
 
     @Override
     public NDArray lte(NDArray other) {
-        return bool(tensor.le(of(other)));
+        return bool(tensor().le(of(other)));
     }
 
     @Override
     public NDArray logicalAnd(NDArray other) {
-        return bool(tensor.logicalAnd(of(other)));
+        return bool(tensor().logicalAnd(of(other)));
     }
 
     @Override
     public NDArray logicalOr(NDArray other) {
-        return bool(tensor.logicalOr(of(other)));
+        return bool(tensor().logicalOr(of(other)));
     }
 
     @Override
     public NDArray logicalXor(NDArray other) {
-        return bool(tensor.logicalXor(of(other)));
+        return bool(tensor().logicalXor(of(other)));
     }
 
     @Override
     public NDArray logicalNot() {
-        return bool(tensor.logicalNot());
+        return bool(tensor().logicalNot());
     }
 
     @Override
     public NDArray isNaN() {
-        return bool(tensor.isNaN());
+        return bool(tensor().isNaN());
     }
 
     @Override
     public NDArray isInfinite() {
-        return bool(tensor.isInf());
+        return bool(tensor().isInf());
     }
 
     @Override
@@ -537,94 +733,94 @@ public final class JitnnNDArray extends NDArrayAdapter {
     }
 
     private static float[] toFloatArrayAny(NDArray a) {
-        return a instanceof JitnnNDArray j ? j.tensor.toFloatArray() : a.toType(DataType.FLOAT32, false).toFloatArray();
+        return a instanceof JitnnNDArray j ? j.hostValues() : a.toType(DataType.FLOAT32, false).toFloatArray();
     }
 
     // ---------------------------------------------------------------- arithmetic
 
     @Override
     public NDArray add(Number n) {
-        return withScalar(n, tensor.add(n.floatValue()));
+        return withScalar(n, tensor().add(n.floatValue()));
     }
 
     @Override
     public NDArray add(NDArray other) {
-        return arith(other, tensor.add(of(other)));
+        return arith(other, tensor().add(of(other)));
     }
 
     @Override
     public NDArray sub(Number n) {
-        return withScalar(n, tensor.add(-n.floatValue()));
+        return withScalar(n, tensor().add(-n.floatValue()));
     }
 
     @Override
     public NDArray sub(NDArray other) {
-        return arith(other, tensor.sub(of(other)));
+        return arith(other, tensor().sub(of(other)));
     }
 
     @Override
     public NDArray mul(Number n) {
-        return withScalar(n, tensor.mul(n.floatValue()));
+        return withScalar(n, tensor().mul(n.floatValue()));
     }
 
     @Override
     public NDArray mul(NDArray other) {
-        return arith(other, tensor.mul(of(other)));
+        return arith(other, tensor().mul(of(other)));
     }
 
     @Override
     public NDArray div(Number n) {
-        return withScalar(n, tensor.div(scalar(n)));
+        return withScalar(n, tensor().div(scalar(n)));
     }
 
     @Override
     public NDArray div(NDArray other) {
-        return arith(other, tensor.div(of(other)));
+        return arith(other, tensor().div(of(other)));
     }
 
     @Override
     public NDArray mod(Number n) {
-        return withScalar(n, tensor.remainder(scalar(n)));
+        return withScalar(n, tensor().remainder(scalar(n)));
     }
 
     @Override
     public NDArray mod(NDArray other) {
-        return arith(other, tensor.remainder(of(other)));
+        return arith(other, tensor().remainder(of(other)));
     }
 
     @Override
     public NDArray pow(Number n) {
-        return withScalar(n, tensor.pow(n.floatValue()));
+        return withScalar(n, tensor().pow(n.floatValue()));
     }
 
     @Override
     public NDArray pow(NDArray other) {
-        return arith(other, tensor.pow(of(other)));
+        return arith(other, tensor().pow(of(other)));
     }
 
     @Override
     public NDArray maximum(Number n) {
-        return withScalar(n, tensor.maximum(scalar(n)));
+        return withScalar(n, tensor().maximum(scalar(n)));
     }
 
     @Override
     public NDArray maximum(NDArray other) {
-        return arith(other, tensor.maximum(of(other)));
+        return arith(other, tensor().maximum(of(other)));
     }
 
     @Override
     public NDArray minimum(Number n) {
-        return withScalar(n, tensor.minimum(scalar(n)));
+        return withScalar(n, tensor().minimum(scalar(n)));
     }
 
     @Override
     public NDArray minimum(NDArray other) {
-        return arith(other, tensor.minimum(of(other)));
+        return arith(other, tensor().minimum(of(other)));
     }
 
     @Override
     public NDArray atan2(NDArray other) {
-        return floating(tensor.atan2(of(other)));
+        return floating(tensor().atan2(of(other)));
     }
 
     @Override
@@ -701,152 +897,152 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray sign() {
-        return same(tensor.sign());
+        return same(tensor().sign());
     }
 
     @Override
     public NDArray neg() {
-        return same(tensor.neg());
+        return same(tensor().neg());
     }
 
     @Override
     public NDArray abs() {
-        return same(tensor.abs());
+        return same(tensor().abs());
     }
 
     @Override
     public NDArray square() {
-        return same(tensor.square());
+        return same(tensor().square());
     }
 
     @Override
     public NDArray sqrt() {
-        return floating(tensor.sqrt());
+        return floating(tensor().sqrt());
     }
 
     @Override
     public NDArray cbrt() {
-        return floating(tensor.sign().mul(tensor.abs().pow(1f / 3)));
+        return floating(tensor().sign().mul(tensor().abs().pow(1f / 3)));
     }
 
     @Override
     public NDArray floor() {
-        return same(tensor.floor());
+        return same(tensor().floor());
     }
 
     @Override
     public NDArray ceil() {
-        return same(tensor.ceil());
+        return same(tensor().ceil());
     }
 
     @Override
     public NDArray round() {
-        return same(tensor.round());
+        return same(tensor().round());
     }
 
     @Override
     public NDArray trunc() {
-        return same(tensor.trunc());
+        return same(tensor().trunc());
     }
 
     @Override
     public NDArray exp() {
-        return floating(tensor.exp());
+        return floating(tensor().exp());
     }
 
     @Override
     public NDArray log() {
-        return floating(tensor.log());
+        return floating(tensor().log());
     }
 
     @Override
     public NDArray log10() {
-        return floating(tensor.log().mul((float) (1 / Math.log(10))));
+        return floating(tensor().log().mul((float) (1 / Math.log(10))));
     }
 
     @Override
     public NDArray log2() {
-        return floating(tensor.log().mul((float) (1 / Math.log(2))));
+        return floating(tensor().log().mul((float) (1 / Math.log(2))));
     }
 
     @Override
     public NDArray sin() {
-        return floating(tensor.sin());
+        return floating(tensor().sin());
     }
 
     @Override
     public NDArray cos() {
-        return floating(tensor.cos());
+        return floating(tensor().cos());
     }
 
     @Override
     public NDArray tan() {
-        return floating(tensor.tan());
+        return floating(tensor().tan());
     }
 
     @Override
     public NDArray asin() {
-        return floating(tensor.asin());
+        return floating(tensor().asin());
     }
 
     @Override
     public NDArray acos() {
-        return floating(tensor.acos());
+        return floating(tensor().acos());
     }
 
     @Override
     public NDArray atan() {
-        return floating(tensor.atan());
+        return floating(tensor().atan());
     }
 
     @Override
     public NDArray sinh() {
-        return floating(tensor.sinh());
+        return floating(tensor().sinh());
     }
 
     @Override
     public NDArray cosh() {
-        return floating(tensor.cosh());
+        return floating(tensor().cosh());
     }
 
     @Override
     public NDArray tanh() {
-        return floating(tensor.tanh());
+        return floating(tensor().tanh());
     }
 
     @Override
     public NDArray asinh() {
-        return floating(tensor.asinh());
+        return floating(tensor().asinh());
     }
 
     @Override
     public NDArray acosh() {
-        return floating(tensor.acosh());
+        return floating(tensor().acosh());
     }
 
     @Override
     public NDArray atanh() {
-        return floating(tensor.atanh());
+        return floating(tensor().atanh());
     }
 
     @Override
     public NDArray toDegrees() {
-        return floating(tensor.mul((float) (180 / Math.PI)));
+        return floating(tensor().mul((float) (180 / Math.PI)));
     }
 
     @Override
     public NDArray toRadians() {
-        return floating(tensor.mul((float) (Math.PI / 180)));
+        return floating(tensor().mul((float) (Math.PI / 180)));
     }
 
     @Override
     public NDArray erf() {
-        return floating(tensor.erf());
+        return floating(tensor().erf());
     }
 
     @Override
     public NDArray erfinv() {
-        return floating(erfinv(tensor));
+        return floating(erfinv(tensor()));
     }
 
     /** Inverse error function (Giles' single-precision approximation), from jitNN operators. */
@@ -869,7 +1065,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray clip(Number min, Number max) {
-        return same(tensor.clamp(min.floatValue(), max.floatValue()));
+        return same(tensor().clamp(min.floatValue(), max.floatValue()));
     }
 
     // ---------------------------------------------------------------- reductions
@@ -892,7 +1088,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
             sorted[i] = axis(sorted[i]);
         }
         Arrays.sort(sorted);
-        Tensor t = tensor;
+        Tensor t = tensor();
         for (int i = sorted.length - 1; i >= 0; i--) {
             t = r.apply(t, sorted[i], keepDims);
         }
@@ -901,7 +1097,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray max() {
-        return same(tensor.reshape(-1).max(0, false));
+        return same(tensor().reshape(-1).max(0, false));
     }
 
     @Override
@@ -911,7 +1107,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray min() {
-        return same(tensor.reshape(-1).min(0, false));
+        return same(tensor().reshape(-1).min(0, false));
     }
 
     @Override
@@ -921,7 +1117,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray sum() {
-        return wrap(tensor.sum(), sumType());
+        return wrap(tensor().sum(), sumType());
     }
 
     @Override
@@ -935,7 +1131,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray prod() {
-        return wrap(tensor.prod(), sumType());
+        return wrap(tensor().prod(), sumType());
     }
 
     @Override
@@ -945,7 +1141,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray mean() {
-        return floating(tensor.mean());
+        return floating(tensor().mean());
     }
 
     @Override
@@ -955,47 +1151,47 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray cumSum() {
-        return wrap(tensor.reshape(-1).cumsum(0), sumType());
+        return wrap(tensor().reshape(-1).cumsum(0), sumType());
     }
 
     @Override
     public NDArray cumSum(int axis) {
-        return wrap(tensor.cumsum(axis(axis)), sumType());
+        return wrap(tensor().cumsum(axis(axis)), sumType());
     }
 
     @Override
     public NDArray cumProd(int axis) {
-        return wrap(tensor.cumprod(axis(axis)), sumType());
+        return wrap(tensor().cumprod(axis(axis)), sumType());
     }
 
     @Override
     public NDArray cumProd(int axis, DataType type) {
-        return wrap(tensor.cumprod(axis(axis)), type);
+        return wrap(tensor().cumprod(axis(axis)), type);
     }
 
     @Override
     public NDArray argMax() {
-        return index(tensor.reshape(-1).argmax(0));
+        return index(tensor().reshape(-1).argmax(0));
     }
 
     @Override
     public NDArray argMax(int axis) {
-        return index(tensor.argmax(axis(axis)));
+        return index(tensor().argmax(axis(axis)));
     }
 
     @Override
     public NDArray argMin() {
-        return index(tensor.reshape(-1).argmin(0));
+        return index(tensor().reshape(-1).argmin(0));
     }
 
     @Override
     public NDArray argMin(int axis) {
-        return index(tensor.argmin(axis(axis)));
+        return index(tensor().argmin(axis(axis)));
     }
 
     @Override
     public NDArray norm(boolean keepDims) {
-        Tensor n = tensor.reshape(-1).norm(2, 0, false);
+        Tensor n = tensor().reshape(-1).norm(2, 0, false);
         return floating(keepDims ? n.reshape(ones(shape.dimension())) : n);
     }
 
@@ -1004,13 +1200,13 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (axes.length != 1) {
             return super.norm(ord, axes, keepDims);
         }
-        return floating(tensor.norm(ord, axis(axes[0]), keepDims));
+        return floating(tensor().norm(ord, axis(axes[0]), keepDims));
     }
 
     @Override
     public NDArray normalize(double p, long dim, double eps) {
-        Tensor n = tensor.norm((int) p, axis((int) dim), true).maximum(Tensor.scalar((float) eps));
-        return floating(tensor.div(n));
+        Tensor n = tensor().norm((int) p, axis((int) dim), true).maximum(Tensor.scalar((float) eps));
+        return floating(tensor().div(n));
     }
 
     private static int[] ones(int n) {
@@ -1023,12 +1219,36 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray reshape(Shape newShape) {
-        return wrap(tensor.reshape(dims(newShape)), dataType);
+        if (packed != null) {
+            return repacked(resolved(newShape), dataType);
+        }
+        return wrap(tensor().reshape(dims(newShape)), dataType);
+    }
+
+    /** {@code s} with its -1 axis (if any) resolved against this array's size. */
+    private Shape resolved(Shape s) {
+        long[] d = s.getShape().clone();
+        long known = 1;
+        int free = -1;
+        for (int i = 0; i < d.length; i++) {
+            if (d[i] == -1) {
+                free = i;
+            } else {
+                known *= d[i];
+            }
+        }
+        if (free >= 0) {
+            d[free] = known == 0 ? 0 : shape.size() / known;
+        }
+        if (new Shape(d).size() != shape.size()) {
+            throw new IllegalArgumentException("cannot reshape " + shape + " to " + s);
+        }
+        return new Shape(d);
     }
 
     @Override
     public NDArray flatten() {
-        return wrap(tensor.reshape(-1), dataType);
+        return wrap(tensor().reshape(-1), dataType);
     }
 
     @Override
@@ -1048,12 +1268,12 @@ public final class JitnnNDArray extends NDArrayAdapter {
         for (int i = e + 1; i < shape.dimension(); i++) {
             d[k++] = (int) shape.get(i);
         }
-        return wrap(tensor.reshape(d), dataType);
+        return wrap(tensor().reshape(d), dataType);
     }
 
     @Override
     public NDArray expandDims(int axis) {
-        return wrap(tensor.unsqueeze(axis < 0 ? axis + shape.dimension() + 1 : axis), dataType);
+        return wrap(tensor().unsqueeze(axis < 0 ? axis + shape.dimension() + 1 : axis), dataType);
     }
 
     @Override
@@ -1063,7 +1283,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
             sorted[i] = axis(sorted[i]);
         }
         Arrays.sort(sorted);
-        Tensor t = tensor;
+        Tensor t = tensor();
         for (int i = sorted.length - 1; i >= 0; i--) {
             t = t.squeeze(sorted[i]);
         }
@@ -1073,7 +1293,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public NDArray squeeze() {
         int[] d = Arrays.stream(dims(shape)).filter(x -> x != 1).toArray();
-        return wrap(tensor.reshape(d), dataType);
+        return wrap(tensor().reshape(d), dataType);
     }
 
     @Override
@@ -1092,12 +1312,22 @@ public final class JitnnNDArray extends NDArrayAdapter {
         for (int i = 0; i < order.length; i++) {
             order[i] = axis(order[i]);
         }
-        return wrap(tensor.permute(order), dataType);
+        Tensor t = tensor();
+        float[] v = t.numel() <= HOST_RESULT_MAX ? onHost(t, false) : null;
+        if (v != null) {
+            int[] d = t.shape().dims();
+            int[] out = new int[d.length];
+            for (int i = 0; i < out.length; i++) {
+                out[i] = d[order[i]];
+            }
+            return wrap(Tensor.of(permuteOnHost(v, d, order), out), dataType);
+        }
+        return wrap(t.permute(order), dataType);
     }
 
     @Override
     public NDArray broadcast(Shape target) {
-        return wrap(tensor.expand(ai.beestream.jitnn.Shape.of(dims(target))), dataType);
+        return wrap(tensor().expand(ai.beestream.jitnn.Shape.of(dims(target))), dataType);
     }
 
     @Override
@@ -1109,7 +1339,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
         }
         int[] sizes = new int[(int) sections];
         Arrays.fill(sizes, (int) (size / sections));
-        return list(tensor.split(ax, sizes));
+        return list(tensor().split(ax, sizes));
     }
 
     @Override
@@ -1122,7 +1352,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
             long end = i + 1 < bounds.length ? bounds[i + 1] : size;
             sizes[i] = (int) Math.max(0, Math.min(end, size) - Math.min(bounds[i], size));
         }
-        return list(tensor.split(ax, sizes));
+        return list(tensor().split(ax, sizes));
     }
 
     private static long[] prepend0(long[] a) {
@@ -1143,19 +1373,19 @@ public final class JitnnNDArray extends NDArrayAdapter {
     public NDArray tile(long repeats) {
         int[] r = ones(shape.dimension());
         Arrays.fill(r, (int) repeats);
-        return wrap(tensor.tile(r), dataType);
+        return wrap(tensor().tile(r), dataType);
     }
 
     @Override
     public NDArray tile(int axis, long repeats) {
         int[] r = ones(shape.dimension());
         r[axis(axis)] = (int) repeats;
-        return wrap(tensor.tile(r), dataType);
+        return wrap(tensor().tile(r), dataType);
     }
 
     @Override
     public NDArray tile(long[] repeats) {
-        return wrap(tensor.tile(Arrays.stream(repeats).mapToInt(Math::toIntExact).toArray()), dataType);
+        return wrap(tensor().tile(Arrays.stream(repeats).mapToInt(Math::toIntExact).toArray()), dataType);
     }
 
     @Override
@@ -1173,7 +1403,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     public NDArray repeat(int axis, long repeats) {
         int ax = axis(axis);
         int[] d = dims(shape);
-        Tensor t = tensor.unsqueeze(ax + 1);
+        Tensor t = tensor().unsqueeze(ax + 1);
         int[] target = new int[d.length + 1];
         for (int i = 0, k = 0; i < target.length; i++) {
             target[i] = i == ax + 1 ? (int) repeats : d[k++];
@@ -1207,7 +1437,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
         for (int i = 0; i < a.length; i++) {
             a[i] = axis(a[i]);
         }
-        return wrap(F.flip(tensor, a), dataType);
+        return wrap(F.flip(tensor(), a), dataType);
     }
 
     // ---------------------------------------------------------------- linear algebra
@@ -1215,7 +1445,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public NDArray matMul(NDArray other) {
         Tensor b = of(other);
-        Tensor a = tensor;
+        Tensor a = tensor();
         boolean vecA = a.rank() == 1;
         boolean vecB = b.rank() == 1;
         if (vecA) {
@@ -1237,7 +1467,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public NDArray dot(NDArray other) {
         if (shape.dimension() == 1 && other.getShape().dimension() == 1) {
-            return arith(other, tensor.mul(of(other)).sum());
+            return arith(other, tensor().mul(of(other)).sum());
         }
         if (shape.isScalar() || other.getShape().isScalar()) {
             return mul(other);
@@ -1261,9 +1491,9 @@ public final class JitnnNDArray extends NDArrayAdapter {
         int ax = axis(axis);
         int last = shape.dimension() - 1;
         if (ax == last) {
-            return f.apply(tensor);
+            return f.apply(tensor());
         }
-        return f.apply(tensor.transpose(ax, last)).transpose(ax, last);
+        return f.apply(tensor().transpose(ax, last)).transpose(ax, last);
     }
 
     @Override
@@ -1278,12 +1508,12 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray argSort(int axis, boolean ascending) {
-        return index(tensor.argsort(axis(axis), !ascending));
+        return index(tensor().argsort(axis(axis), !ascending));
     }
 
     @Override
     public NDArray sort(int axis) {
-        return wrap(tensor.sort(axis(axis), false)[0], dataType);
+        return wrap(tensor().sort(axis(axis), false)[0], dataType);
     }
 
     @Override
@@ -1295,7 +1525,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     public NDList topK(int k, int axis, boolean largest, boolean sorted) {
         int ax = axis(axis);
         int last = shape.dimension() - 1;
-        Tensor t = ax == last ? tensor : tensor.transpose(ax, last);
+        Tensor t = ax == last ? tensor() : tensor().transpose(ax, last);
         Tensor[] r = (largest ? t : t.neg()).topk(k);
         Tensor values = largest ? r[0] : r[0].neg();
         Tensor indices = r[1];
@@ -1335,7 +1565,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public void set(NDArray index, Number value) {
         Tensor mask = of(index);
-        replace(wrap(F.where(mask.ne(Tensor.scalar(0)), Tensor.full(value.floatValue(), dims(shape)), tensor), dataType));
+        replace(wrap(F.where(mask.ne(Tensor.scalar(0)), Tensor.full(value.floatValue(), dims(shape)), tensor()), dataType));
     }
 
     @Override
@@ -1345,7 +1575,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray gather(NDArray index, int axis) {
-        return wrap(tensor.gather(axis(axis), ints(of(index))), dataType);
+        return wrap(tensor().gather(axis(axis), ints(of(index))), dataType);
     }
 
     @Override
@@ -1358,13 +1588,13 @@ public final class JitnnNDArray extends NDArrayAdapter {
             order[i] = i + 1;
         }
         order[r - 1] = 0;
-        return wrap(F.gatherND(tensor, r == 1 ? idx.reshape(1, (int) idx.dim(0)) : idx.permute(order)), dataType);
+        return wrap(F.gatherND(tensor(), r == 1 ? idx.reshape(1, (int) idx.dim(0)) : idx.permute(order)), dataType);
     }
 
     @Override
     public NDArray take(NDManager m, NDArray index) {
         Tensor idx = ints(of(index));
-        Tensor flat = tensor.reshape(-1).indexSelect(0, idx.reshape(-1));
+        Tensor flat = tensor().reshape(-1).indexSelect(0, idx.reshape(-1));
         return wrap(flat.reshape(idx.shape().dims()), dataType);
     }
 
@@ -1372,17 +1602,17 @@ public final class JitnnNDArray extends NDArrayAdapter {
     public NDArray put(NDArray index, NDArray value) {
         Tensor idx = ints(of(index)).reshape(-1);
         Tensor v = of(value).reshape(-1);
-        return wrap(tensor.reshape(-1).scatter(0, idx, v).reshape(dims(shape)), dataType);
+        return wrap(tensor().reshape(-1).scatter(0, idx, v).reshape(dims(shape)), dataType);
     }
 
     @Override
     public NDArray scatter(NDArray index, NDArray value, int axis) {
-        return wrap(tensor.scatter(axis(axis), ints(of(index)), of(value)), dataType);
+        return wrap(tensor().scatter(axis(axis), ints(of(index)), of(value)), dataType);
     }
 
     @Override
     public NDArray oneHot(int depth, float onValue, float offValue, DataType type) {
-        Tensor oh = F.oneHot(ints(tensor), depth);
+        Tensor oh = F.oneHot(ints(tensor()), depth);
         if (onValue != 1 || offValue != 0) {
             oh = oh.mul(onValue - offValue).add(offValue);
         }
@@ -1399,14 +1629,15 @@ public final class JitnnNDArray extends NDArrayAdapter {
         ld[0] = (int) shape.get(0);
         Tensor keep = positions.lt(of(sequenceLength).reshape(ld));
         Tensor full = Tensor.full(value, dims(shape));
-        return wrap(F.where(keep.expand(tensor.shape()), tensor, full), dataType);
+        Tensor x = tensor();
+        return wrap(F.where(keep.expand(x.shape()), x, full), dataType);
     }
 
     @Override
     public NDArray booleanMask(NDArray index, int axis) {
         int ax = axis < 0 ? axis + shape.dimension() : axis;
         if (ax == 0 && index.getShape().equals(shape)) {
-            return wrap(tensor.maskedSelect(of(index)), dataType);
+            return wrap(tensor().maskedSelect(of(index)), dataType);
         }
         if (index.getShape().dimension() == 1 && ax < shape.dimension() && index.getShape().get(0) == shape.get(ax)) {
             // a 1-D mask over one axis (DJL's SSD translator filters [k, anchors] on axis 1 twice with the
@@ -1435,14 +1666,24 @@ public final class JitnnNDArray extends NDArrayAdapter {
                 empty[ax] = 0;
                 return getManager().zeros(new Shape(empty), dataType);
             }
-            return wrap(tensor.indexSelect(ax, Tensor.of(kept, count)), dataType);
+            // the mask's read ran the plan that computed this array: select on the host rather than upload the array,
+            // and the kept positions, to another plan and read the selection back
+            Tensor t = tensor();
+            float[] v = onHost(t, true);
+            if (v != null) {
+                int[] d = t.shape().dims();
+                int[] out = d.clone();
+                out[ax] = count;
+                return wrap(Tensor.of(selectOnHost(v, d, ax, kept), out), dataType);
+            }
+            return wrap(t.indexSelect(ax, Tensor.of(kept, count)), dataType);
         }
         return super.booleanMask(index, axis);
     }
 
     @Override
     public NDArray nonzero() {
-        return index(tensor.nonzero());
+        return index(tensor().nonzero());
     }
 
     @Override
@@ -1459,6 +1700,6 @@ public final class JitnnNDArray extends NDArrayAdapter {
             before[r - 3 - i] = (int) padding.get(2 * i);
             after[r - 3 - i] = (int) padding.get(2 * i + 1);
         }
-        return wrap(F.pad(tensor, before, after, F.PadMode.CONSTANT, (float) value), dataType);
+        return wrap(F.pad(tensor(), before, after, F.PadMode.CONSTANT, (float) value), dataType);
     }
 }

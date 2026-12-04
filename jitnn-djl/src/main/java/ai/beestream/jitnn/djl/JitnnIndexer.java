@@ -38,7 +38,7 @@ final class JitnnIndexer extends NDArrayIndexer {
         JitnnNDArray a = manager.from(array);
         int axis = fullPick.getAxis();
         Tensor idx = JitnnNDArray.ints(a.of(fullPick.getIndices()));
-        if (idx.rank() < a.tensor().rank()) {
+        if (idx.rank() < a.getShape().dimension()) {
             idx = idx.unsqueeze(axis);
         }
         return a.wrap(a.tensor().gather(axis, idx), a.getDataType());
@@ -71,6 +71,16 @@ final class JitnnIndexer extends NDArrayIndexer {
     public NDArray get(NDArray array, NDIndexFullSlice fullSlice) {
         JitnnNDArray a = manager.from(array);
         Tensor t = a.tensor();
+        float[] v = fullSlice.getShape().size() <= JitnnNDArray.HOST_RESULT_MAX ? JitnnNDArray.onHost(t, false) : null;
+        if (v != null) {
+            // host data (a read result, a row of it read next): sliced on the host, see JitnnNDArray.onHost
+            int[] pos = positions(fullSlice, array.getShape());
+            float[] out = new float[pos.length];
+            for (int i = 0; i < pos.length; i++) {
+                out[i] = v[pos[i]];
+            }
+            return a.wrap(Tensor.of(out, JitnnNDArray.dims(fullSlice.getSqueezedShape())), a.getDataType());
+        }
         long[] min = fullSlice.getMin();
         long[] step = fullSlice.getStep();
         Shape region = fullSlice.getShape();

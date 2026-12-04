@@ -92,6 +92,96 @@ class DjlEngineTest {
     }
 
     @Test
+    void createsBytesPacked() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            byte[] px = new byte[19];
+            for (int i = 0; i < px.length; i++) {
+                px[i] = (byte) (i * 37 - 100);
+            }
+            for (DataType type : new DataType[] { DataType.UINT8, DataType.INT8 }) {
+                float[] expected = new float[px.length];
+                for (int i = 0; i < px.length; i++) {
+                    expected[i] = type == DataType.INT8 ? px[i] : px[i] & 0xFF;
+                }
+                JitnnNDArray a = (JitnnNDArray) m.create(java.nio.ByteBuffer.wrap(px), new Shape(19), type);
+                // one byte per value through the upload: four values to an INT32 word, the last word partly filled
+                assertTrue(a.packed() != null, type + " not packed");
+                assertEquals(5, a.packed().words().numel());
+                assertEquals(type, a.getDataType());
+                assertArrayEquals(expected, a.toType(DataType.FLOAT32, false).toFloatArray());
+                assertArrayEquals(expected, a.tensor().toFloatArray());
+                assertArrayEquals(px, a.toByteArray());
+                // reshape, retagging and duplicates stay packed (host data); arithmetic reads the unpacked values
+                assertTrue(((JitnnNDArray) a.reshape(1, 19)).packed() != null);
+                assertTrue(((JitnnNDArray) a.duplicate()).packed() != null);
+                float[] plus = a.add(0.5f).toFloatArray();
+                for (int i = 0; i < px.length; i++) {
+                    assertEquals(expected[i] + 0.5f, plus[i]);
+                }
+                // in place: the array then holds an ordinary tensor
+                a.addi(1);
+                assertTrue(a.packed() == null);
+                assertEquals(expected[3] + 1, a.toType(DataType.FLOAT32, false).toFloatArray()[3]);
+            }
+            // fewer than 16 values: plain FP32 host data, as before
+            assertTrue(((JitnnNDArray) m.create(java.nio.ByteBuffer.wrap(new byte[] { 1, 2, 3 }), new Shape(3), DataType.UINT8)).packed() == null);
+        }
+    }
+
+    @Test
+    void resizesPackedBytesExactly() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            int h = 23, w = 31;
+            byte[] px = new byte[h * w * 3];
+            float[] f = new float[px.length];
+            float[] v = DjlWorkloads.resizeInput(px.length, 256f);
+            for (int i = 0; i < px.length; i++) {
+                px[i] = (byte) (int) v[i];
+                f[i] = px[i] & 0xFF;
+            }
+            NDArray packed = m.create(java.nio.ByteBuffer.wrap(px), new Shape(h, w, 3), DataType.UINT8);
+            NDArray plain = m.create(f, new Shape(h, w, 3)).toType(DataType.UINT8, false);
+            assertTrue(((JitnnNDArray) plain).packed() == null);
+            for (int[] size : new int[][] { { 12, 8 }, { 40, 20 } }) {
+                NDArray a = ai.djl.modality.cv.util.NDImageUtils.resize(packed, size[0], size[1], ai.djl.modality.cv.Image.Interpolation.BILINEAR);
+                NDArray b = ai.djl.modality.cv.util.NDImageUtils.resize(plain, size[0], size[1], ai.djl.modality.cv.Image.Interpolation.BILINEAR);
+                // the output of packed bytes is packed bytes again, with the same values as the FP32 path
+                assertTrue(((JitnnNDArray) a).packed() != null);
+                assertEquals(b.getShape(), a.getShape());
+                assertEquals(DataType.UINT8, a.getDataType());
+                assertArrayEquals(b.toType(DataType.FLOAT32, false).toFloatArray(), a.toType(DataType.FLOAT32, false).toFloatArray());
+                assertArrayEquals(b.toType(DataType.FLOAT32, false).div(255.0).toFloatArray(), a.div(255.0).toFloatArray());
+            }
+        }
+    }
+
+    @Test
+    void slicesTransposesAndMasksHostDataOnTheHost() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray a = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3));
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            for (NDArray r : new NDArray[] { a.get(1), a.get(":, 1:"), a.transpose(), a.booleanMask(mask, 1), a.transpose().get(2) }) {
+                assertTrue(((JitnnNDArray) r).tensor().storage().isHostValid(), "not host data");
+            }
+            assertArrayEquals(new float[] { 4, 5, 6 }, a.get(1).toFloatArray());
+            assertArrayEquals(new float[] { 2, 3, 5, 6 }, a.get(":, 1:").toFloatArray());
+            assertArrayEquals(new float[] { 1, 4, 2, 5, 3, 6 }, a.transpose().toFloatArray());
+            assertArrayEquals(new float[] { 3, 6 }, a.transpose().get(2).toFloatArray());
+            assertArrayEquals(new float[] { 1, 3, 4, 6 }, a.booleanMask(mask, 1).toFloatArray());
+            assertArrayEquals(new float[] { 1, 3, 4, 6 }, a.transpose().booleanMask(mask, 0).transpose().toFloatArray());
+            NDArray c = m.create(DjlWorkloads.resizeInput(24, 1f), new Shape(2, 3, 4));
+            assertArrayEquals(c.toFloatArray(), c.transpose(2, 0, 1).transpose(1, 2, 0).toFloatArray());
+            assertEquals(c.get(1, 2, 3).getFloat(), c.transpose(2, 0, 1).get(3, 1, 2).getFloat());
+            assertEquals(new Shape(4, 2, 3), c.transpose(2, 0, 1).getShape());
+            // results above HOST_RESULT_MAX values stay on the device path (operands of device work), same values
+            NDArray big = m.create(DjlWorkloads.resizeInput(2 * JitnnNDArray.HOST_RESULT_MAX, 1f), new Shape(2, JitnnNDArray.HOST_RESULT_MAX));
+            assertArrayEquals(java.util.Arrays.copyOfRange(big.toFloatArray(), JitnnNDArray.HOST_RESULT_MAX, 2 * JitnnNDArray.HOST_RESULT_MAX), big.get(1).toFloatArray());
+            List<Float> reads = DjlWorkloads.ssdReads(null);
+            assertTrue(reads.size() > 0 && reads.size() % 6 == 0);
+        }
+    }
+
+    @Test
     void trainsAnMlp() {
         List<Float> losses = DjlWorkloads.trainMlp(60, Optimizer.adam().optLearningRateTracker(Tracker.fixed(0.02f)).build());
         assertTrue(losses.get(losses.size() - 1) < 0.1f * losses.get(0), "loss " + losses.get(0) + " -> " + losses.get(losses.size() - 1));

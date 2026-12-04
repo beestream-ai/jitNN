@@ -115,6 +115,60 @@ class DjlEngineAccelTest {
     }
 
     @Test
+    void ssdOutputReadsWithoutRoundTrips() {
+        List<Float> expected = JitnnRuntime.with(Backend.REFERENCE, () -> DjlWorkloads.ssdReads(null));
+        long[] transfers = new long[6];
+        List<Float> actual = JitnnRuntime.with(Backend.TORNADO, () -> DjlWorkloads.ssdReads(transfers));
+        assertEquals(expected, actual);
+        assertTrue(actual.size() >= 6 * 10, actual.size() + " values read");
+        // the second filter, the transpose and every row read work on data the mask's read already brought to the
+        // host: nothing goes back to the device and nothing more is read from it, save the filtered array's one fetch
+        assertEquals(0, transfers[2] + transfers[4], "uploads " + java.util.Arrays.toString(transfers));
+        assertTrue(transfers[0] <= 1, "fetches " + java.util.Arrays.toString(transfers));
+    }
+
+    @Test
+    void packedBytesUploadOneBytePerValue() {
+        byte[] px = new byte[48 * 64 * 3];
+        float[] v = DjlWorkloads.resizeInput(px.length, 256f);
+        for (int i = 0; i < px.length; i++) {
+            px[i] = (byte) (int) v[i];
+        }
+        Supplier<List<Float>> program = () -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                NDArray img = m.create(java.nio.ByteBuffer.wrap(px), new Shape(48, 64, 3), DataType.UINT8);
+                List<Float> out = new java.util.ArrayList<>();
+                for (float f : img.div(255.0).sum(new int[] { 2 }).toFloatArray()) {
+                    out.add(f);
+                }
+                for (float f : ai.djl.modality.cv.util.NDImageUtils.resize(img, 30, 20, ai.djl.modality.cv.Image.Interpolation.BILINEAR)
+                        .toType(DataType.FLOAT32, false).div(255.0).toFloatArray()) {
+                    out.add(f);
+                }
+                return out;
+            }
+        };
+        List<Float> expected = JitnnRuntime.with(Backend.REFERENCE, program);
+        long[] before = JitnnRuntime.transferStats();
+        List<Float> actual = JitnnRuntime.with(Backend.TORNADO, program);
+        long[] after = JitnnRuntime.transferStats();
+        assertEquals(expected.size(), actual.size());
+        int flips = 0;
+        for (int i = 0; i < expected.size(); i++) {
+            double d = Math.abs(expected.get(i) - actual.get(i));
+            if (d > 1e-5 * Math.max(1, Math.abs(expected.get(i)))) {
+                // uint8 resize outputs truncate: FP32 rounding near an integer may move one by 1/255
+                assertEquals(1 / 255.0, d, 1e-6, "value " + i);
+                flips++;
+            }
+        }
+        assertTrue(flips <= 30 * 20 * 3 / 100, flips + " resize values off by one");
+        // the image goes up twice (two plans) as 48 * 64 * 3 / 4 words, never as one FP32 per value
+        long elements = after[5] - before[5];
+        assertTrue(elements < px.length, elements + " input elements uploaded for " + px.length + " bytes");
+    }
+
+    @Test
     void resizeLikePyTorch() {
         List<Float> expected = JitnnRuntime.with(Backend.REFERENCE, DjlWorkloads::resizeImages);
         List<Float> actual = JitnnRuntime.with(Backend.TORNADO, DjlWorkloads::resizeImages);
