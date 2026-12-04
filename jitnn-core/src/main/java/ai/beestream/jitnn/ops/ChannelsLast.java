@@ -159,9 +159,10 @@ public final class ChannelsLast {
         return layout(nodes, wanted, true);
     }
 
-    /** Whether every convolution the rewrite would take is an FP32 one on cuDNN. */
+    /** Whether every convolution the rewrite would take is an FP32 one on cuDNN in TF32. */
     private static boolean cudnnFp32(List<Node> nodes) {
-        if (!ai.beestream.jitnn.engine.Native.use("convNhwc", ai.beestream.jitnn.engine.Native.Lib.CUDNN)) {
+        if (!cudnnRule(JitnnConfig.current().get(JitnnConfig.NATIVE_TF32),
+                () -> ai.beestream.jitnn.engine.Native.use("convNhwc", ai.beestream.jitnn.engine.Native.Lib.CUDNN))) {
             return false;
         }
         for (Node n : nodes) {
@@ -173,9 +174,20 @@ public final class ChannelsLast {
     }
 
     /**
+     * Whether FP32 convolutions are decided by {@link #cudnnPays}: when cuDNN takes them channels-last
+     * in TF32, where the rule was measured. Strict FP32 on cuDNN (named in {@code -Djitnn.native},
+     * TF32 off) keeps the rewrite.
+     */
+    static boolean cudnnRule(boolean tf32, java.util.function.BooleanSupplier cudnnNhwc) {
+        return tf32 && cudnnNhwc.getAsBoolean();
+    }
+
+    /**
      * Whether a channels-last rewrite on cuDNN pays for its layout conversions: kept with an FP16
-     * convolution, else only when its conversions of activations (weights are converted once and
-     * kept) write no more elements than its convolutions read and write. Otherwise the FP32
+     * convolution, else only when its conversions of activations (persistent ones too: they are
+     * converted on every call) write no more elements than its library and Winograd convolutions
+     * read and write. Conversions into a persistent tensor (a weight's kept copy, written once) do
+     * not count. Otherwise the FP32
      * convolutions run channels-first on cuDNN with no conversion at all. Scattered convolutions,
      * each converted in and out, cost more than they save: SSD300 ResNet-50 at batch 1 with TF32 on
      * an RTX 5090 Laptop GPU took 17 conversions each way and 4,830 against 4,557 us per call
@@ -185,12 +197,12 @@ public final class ChannelsLast {
         long converted = 0;
         long convolved = 0;
         for (Node n : rewritten) {
-            if (n.op == CONV) {
-                if (n.out(0).dtype() != DType.F32) {
-                    return true;
-                }
-                convolved += n.in(0).numel() + n.out(0).numel();
-            } else if ((n.op == TO_LAST || n.op == TO_FIRST) && !n.in(0).storage().isPersistent()) {
+            if (n.op == CONV && n.out(0).dtype() != DType.F32) {
+                return true;
+            }
+            if (n.op == CONV || n.op == WINOGRAD) {
+                convolved += (long) n.in(0).numel() + n.out(0).numel();
+            } else if ((n.op == TO_LAST || n.op == TO_FIRST) && !n.out(0).storage().isPersistent()) {
                 converted += n.out(0).numel();
             }
         }
