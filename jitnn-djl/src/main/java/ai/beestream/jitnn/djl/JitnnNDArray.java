@@ -47,6 +47,46 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     private Tensor tensor;
 
+    /**
+     * Host data that {@link JitnnNDManager} uploaded into persistent device storage (a large input such as an
+     * image): released when the last open array over that storage closes. A compiled plan binds persistent
+     * storages by identity, so without the release every upload (one per predict call) compiled and cached a plan
+     * of its own; released, the plan is rebound to the next upload of the same shape.
+     */
+    static final class Upload {
+        final Tensor tensor;
+        /** Open arrays over the upload; the creating array counts from the start, and 0 means released. */
+        private final java.util.concurrent.atomic.AtomicInteger open = new java.util.concurrent.atomic.AtomicInteger(1);
+
+        Upload(Tensor tensor) {
+            this.tensor = tensor;
+        }
+
+        /** Counts one more open array, unless the upload was already released. */
+        boolean retain() {
+            for (int n = open.get(); n > 0; n = open.get()) {
+                if (open.compareAndSet(n, n + 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Counts one array fewer; the last one releases the storage. */
+        void drop() {
+            if (open.decrementAndGet() == 0) {
+                tensor.release();
+            }
+        }
+    }
+
+    /**
+     * The upload this array's tensor reads (shares its storage), or null. Guarded by this array's monitor, so that
+     * closing (from any thread) and handing the array another tensor ({@link #replace}, {@link #intern}) take the
+     * array's count off the upload exactly once.
+     */
+    private Upload upload;
+
     JitnnNDArray(JitnnNDManager manager, Tensor tensor, DataType dataType) {
         super(manager, manager.alternative(), shapeOf(tensor), dataType, UUID.randomUUID().toString());
         this.tensor = tensor;
@@ -81,7 +121,71 @@ public final class JitnnNDArray extends NDArrayAdapter {
     }
 
     JitnnNDArray wrap(Tensor t, DataType type) {
-        return jm().wrap(t, type);
+        JitnnNDArray r = jm().wrap(t, type);
+        r.join(upload());
+        return r;
+    }
+
+    /** The upload this array counts as open over, or null. */
+    synchronized Upload upload() {
+        return upload;
+    }
+
+    /** Makes this new array the creator of {@code u} (counted from the start). */
+    synchronized void own(Upload u) {
+        upload = u;
+    }
+
+    /**
+     * Counts this array as open over {@code u} if its tensor shares the upload's storage (the same storage object:
+     * a view, or a model output that is its input, as ONNX Identity returns).
+     */
+    void join(Upload u) {
+        if (u == null) {
+            return;
+        }
+        synchronized (this) {
+            if (upload == null && tensor.storage() == u.tensor.storage() && !isReleased() && u.retain()) {
+                upload = u;
+            }
+        }
+    }
+
+    /** Takes this array's count off its upload, once; the last count releases the upload's storage. */
+    private void leave() {
+        Upload u;
+        synchronized (this) {
+            u = upload;
+            upload = null;
+        }
+        if (u != null) {
+            u.drop();
+        }
+    }
+
+    /** Makes this array read {@code t}, counted over {@code joined} instead of its current upload if they differ. */
+    private void rebind(Tensor t, Upload joined) {
+        Upload left;
+        synchronized (this) {
+            tensor = t;
+            left = upload;
+            if (left == joined) {
+                return;
+            }
+            upload = null;
+            if (joined != null && !isReleased() && t.storage() == joined.tensor.storage() && joined.retain()) {
+                upload = joined;
+            }
+        }
+        if (left != null) {
+            left.drop();
+        }
+    }
+
+    @Override
+    public void close() {
+        super.close();
+        leave();
     }
 
     /** A result of the same DJL type as this array (integer types truncate). */
@@ -142,7 +246,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     /** Makes this array hold {@code result} (the in-place operators); returns this array. */
     JitnnNDArray replace(JitnnNDArray result) {
-        tensor = result.tensor;
+        rebind(result.tensor, result.upload());
         dataType = result.dataType;
         shape = result.shape;
         return this;
@@ -173,7 +277,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public void intern(NDArray replaced) {
         JitnnNDArray r = jm().from(replaced);
-        tensor = r.tensor;
+        rebind(r.tensor, r.upload());
         dataType = r.dataType;
         shape = r.shape;
     }
@@ -1246,7 +1350,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     public NDArray take(NDManager m, NDArray index) {
         Tensor idx = ints(of(index));
         Tensor flat = tensor.reshape(-1).indexSelect(0, idx.reshape(-1));
-        return jm().wrap(flat.reshape(idx.shape().dims()), dataType);
+        return wrap(flat.reshape(idx.shape().dims()), dataType);
     }
 
     @Override

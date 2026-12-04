@@ -15,11 +15,19 @@
  */
 package ai.beestream.jitnn.djl;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.function.Supplier;
 
+import ai.djl.ndarray.NDArray;
+import ai.djl.ndarray.NDArrays;
+import ai.djl.ndarray.NDList;
+import ai.djl.ndarray.NDManager;
+import ai.djl.ndarray.types.DataType;
+import ai.djl.ndarray.types.Shape;
 import ai.djl.training.optimizer.Optimizer;
 import ai.djl.training.tracker.Tracker;
 
@@ -66,5 +74,43 @@ class DjlEngineAccelTest {
     @Test
     void lstm() {
         same("LSTM", () -> DjlWorkloads.trainLstm(20), 2e-3);
+    }
+
+    @Test
+    void joinsHostDataOnTheHost() {
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                NDArray padded = m.create(new long[] { 4 }).concat(m.zeros(new Shape(2), DataType.INT64));
+                NDArray s = NDArrays.stack(new NDList(m.create(new long[] { 1, 2, 3 }), padded));
+                // traced, the plan's key would hold both lengths: a new plan for every batch of new lengths
+                assertTrue(((JitnnNDArray) s).tensor().storage().isHostValid());
+                assertArrayEquals(new long[] { 1, 2, 3, 4, 0, 0 }, s.toLongArray());
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void identityOutputOutlivesItsInput(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path file = DjlEngineTest.identityModel(dir, 1024, 1024);
+        float[] image = ai.beestream.jitnn.Tensor.uniform(7, -1, 1, 1024, 1024).toFloatArray();
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            try (ai.djl.Model model = ai.djl.Model.newInstance("identity")) {
+                model.load(file);
+                try (NDManager call = model.getNDManager().newSubManager()) {
+                    NDArray in = call.create(image, new Shape(1024, 1024));
+                    NDArray out = model.getBlock().forward(new ai.djl.training.ParameterStore(call, false), new NDList(in), false).head();
+                    in.close();
+                    // a device operation on the output: it read a released persistent storage when the input closed first
+                    float[] plusOne = out.add(1f).toFloatArray();
+                    for (int i = 0; i < image.length; i++) {
+                        assertEquals(image[i] + 1f, plusOne[i], 0f);
+                    }
+                }
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+            return null;
+        });
     }
 }
