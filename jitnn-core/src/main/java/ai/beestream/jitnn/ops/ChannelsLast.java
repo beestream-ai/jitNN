@@ -163,6 +163,8 @@ public final class ChannelsLast {
                 read.add(t.storage());
             }
         }
+        // channels-last weight copies made or refreshed by this rewrite, kept only if the rewrite is
+        IdentityHashMap<Storage, LastWeight> weights = new IdentityHashMap<>();
         // storages holding [N, H, W, C] data, and the converted copies made so far
         Set<Storage> last = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         IdentityHashMap<Storage, Tensor> asLast = new IdentityHashMap<>();
@@ -190,7 +192,7 @@ public final class ChannelsLast {
                 Tensor[] ins = n.inputs.clone();
                 ins[0] = xl;
                 int[] attr = java.util.Arrays.copyOf(n.iattr, WEIGHT_LAST + 1);
-                Tensor wl = lastWeight(n.in(1), a, written, out);
+                Tensor wl = lastWeight(n.in(1), a, written, weights, out);
                 if (wl != null) {
                     ins[1] = wl;
                     attr[WEIGHT_LAST] = 1;
@@ -266,7 +268,52 @@ public final class ChannelsLast {
             }
             out.add(new Node(n.op, ins, n.outputs, n.iattr, n.fattr, true));
         }
-        return deferEpilogues(biasIntoAdd(castsIntoWinograd(out, wanted), wanted), wanted);
+        List<Node> rewritten = deferEpilogues(biasIntoAdd(castsIntoWinograd(out, wanted), wanted), wanted);
+        if (!pays(rewritten)) {
+            // the FP32 cuDNN convolutions run channels-first instead: no layout conversion at all
+            for (java.util.Map.Entry<Storage, LastWeight> c : weights.entrySet()) {
+                LastWeight old = WEIGHTS.get(c.getKey());
+                if (old == null || old.w() != c.getValue().w()) {
+                    c.getValue().w().release();
+                }
+            }
+            if (VERBOSE) {
+                System.err.printf("[jitnn] channels-last: off for this trace (layout conversions move more data than its convolutions)%n");
+            }
+            return nodes;
+        }
+        WEIGHTS.putAll(weights);
+        return rewritten;
+    }
+
+    /**
+     * Whether a rewrite pays for its layout conversions. A rewrite whose library convolutions are all
+     * FP32 cuDNN ones is kept only when its conversions of activations (weights are converted once and
+     * kept) write no more elements than those convolutions read and write: otherwise the convolutions
+     * run channels-first on cuDNN with no conversion. Scattered convolutions each converted in and out
+     * cost more than they save (SSD300 ResNet-50 at batch 1 with TF32 on an RTX 5090 Laptop GPU: 17 conversions
+     * each way of 2.7x the convolutions' elements; 4,830 against 4,557 us per call without them).
+     * FP16 and MLX rewrites are always kept: without the rewrite those convolutions transpose anyway.
+     */
+    private static boolean pays(List<Node> rewritten) {
+        return !ai.beestream.jitnn.engine.Native.use("convNhwc", ai.beestream.jitnn.engine.Native.Lib.CUDNN) || cudnnPays(rewritten);
+    }
+
+    /** {@link #pays(List)} for a rewrite on cuDNN: kept with an FP16 convolution, else when conversions write no more than the convolutions move. */
+    static boolean cudnnPays(List<Node> rewritten) {
+        long converted = 0;
+        long convolved = 0;
+        for (Node n : rewritten) {
+            if (n.op == CONV) {
+                if (n.out(0).dtype() != DType.F32) {
+                    return true;
+                }
+                convolved += n.in(0).numel() + n.out(0).numel();
+            } else if ((n.op == TO_LAST || n.op == TO_FIRST) && !n.in(0).storage().isPersistent()) {
+                converted += n.out(0).numel();
+            }
+        }
+        return converted <= convolved;
     }
 
     /**
@@ -379,14 +426,15 @@ public final class ChannelsLast {
     /**
      * The persistent channels-last copy [Cout, K, K, Cin] of a persistent convolution weight, with a
      * conversion node when it is new, stale (the weight's version moved) or the weight is written in
-     * this trace; null for weights that are not persistent (converted on every call instead).
+     * this trace; null for weights that are not persistent (converted on every call instead). New and
+     * refreshed copies go to {@code made}, recorded in WEIGHTS only when the rewrite is kept.
      */
-    private static Tensor lastWeight(Tensor w, int[] a, Set<Storage> written, List<Node> out) {
+    private static Tensor lastWeight(Tensor w, int[] a, Set<Storage> written, IdentityHashMap<Storage, LastWeight> made, List<Node> out) {
         Storage s = w.storage();
         if (!s.isPersistent() || w.rank() != 4) {
             return null;
         }
-        LastWeight c = WEIGHTS.get(s);
+        LastWeight c = made.containsKey(s) ? made.get(s) : WEIGHTS.get(s);
         boolean stale = c == null || c.version() != s.version() || written.contains(s);
         if (c == null) {
             int[] dims = { a[COUT], a[K], a[K], a[CIN] };
@@ -396,7 +444,7 @@ public final class ChannelsLast {
         }
         if (stale) {
             out.add(new Node(TO_LAST, new Tensor[] { w }, new Tensor[] { c.w() }, new int[] { a[COUT], a[CIN], a[K] * a[K] }, null, true));
-            WEIGHTS.put(s, new LastWeight(c.w(), s.version()));
+            made.put(s, new LastWeight(c.w(), s.version()));
         }
         return c.w();
     }
