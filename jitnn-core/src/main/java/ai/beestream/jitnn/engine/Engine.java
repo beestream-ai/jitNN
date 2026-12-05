@@ -168,6 +168,13 @@ public final class Engine {
             } catch (RuntimeException e) {
                 throw JitnnException.wrap("running " + nodes.size() + " operators on " + (backend() == Backend.CPU ? "the CPU backend" : Devices.name()), e);
             }
+            // the run finished without error: this thread computed these outputs (Storage.isSyncedHere)
+            Thread self = Thread.currentThread();
+            for (Node n : nodes) {
+                for (Tensor o : n.outputs) {
+                    o.storage().syncedBy = self;
+                }
+            }
         }
         for (Tensor t : wanted) {
             ensureHost(t.storage());

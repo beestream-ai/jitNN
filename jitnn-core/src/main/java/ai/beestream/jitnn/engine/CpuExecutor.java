@@ -209,53 +209,33 @@ final class CpuExecutor {
             Engine.ensureHost(t.storage());
         }
         pooled.clear();
-        // the outputs are marked as being written while the kernel runs (Storage.copyIfComputed does not copy them
-        // from another thread until it has finished), together with their host copy being marked current
-        boolean kernel;
-        try {
-            Storage.LOCK.lock();
-            try {
-                for (Tensor t : n.outputs) {
-                    Storage s = t.storage();
-                    if (s.array == null && s.heap == null && !s.persistent) {
-                        // a pooled or reused array holds old contents: CPU kernels write every element;
-                        // the reference gets zeros
-                        if (!steal(previous, slotOf, s)) {
-                            TornadoNativeArray a = HostPool.take(s.dtype, s.numel);
-                            s.array = a;
-                            s.lease = HostPool.lease(s, a);
-                        }
-                        pooled.add(s.array);
-                    } else {
-                        s.allocate();
-                    }
-                    s.hostWritten();
-                    s.writing = true;
+        for (Tensor t : n.outputs) {
+            Storage s = t.storage();
+            if (s.array == null && s.heap == null && !s.persistent) {
+                // a pooled or reused array holds old contents: CPU kernels write every element;
+                // the reference gets zeros
+                if (!steal(previous, slotOf, s)) {
+                    TornadoNativeArray a = HostPool.take(s.dtype, s.numel);
+                    s.array = a;
+                    s.lease = HostPool.lease(s, a);
                 }
-            } finally {
-                Storage.LOCK.unlock();
+                pooled.add(s.array);
+            } else {
+                s.allocate();
             }
-            if (STATS) {
-                long now = System.nanoTime();
-                count("(outputs)", now - start, false);
-                start = now;
+            s.hostWritten();
+        }
+        if (STATS) {
+            long now = System.nanoTime();
+            count("(outputs)", now - start, false);
+            start = now;
+        }
+        boolean kernel = n.op.cpu(n);
+        if (!kernel) {
+            for (TornadoNativeArray a : pooled) {
+                zero(a.getSegment());
             }
-            kernel = n.op.cpu(n);
-            if (!kernel) {
-                for (TornadoNativeArray a : pooled) {
-                    zero(a.getSegment());
-                }
-                n.op.reference(n);
-            }
-        } finally {
-            Storage.LOCK.lock();
-            try {
-                for (Tensor t : n.outputs) {
-                    t.storage().writing = false;
-                }
-            } finally {
-                Storage.LOCK.unlock();
-            }
+            n.op.reference(n);
         }
         count(key(n), STATS ? System.nanoTime() - start : 0, !kernel);
         n.executed = true;
@@ -432,7 +412,6 @@ final class CpuExecutor {
                 || prev.dtype != s.dtype || prev.numel != s.numel) {
             return false;
         }
-        // called under Storage.LOCK (host()): the previous storage goes stale before its array is written again
         HostPool.Lease lease = prev.lease.transfer(s);
         if (lease == null) {
             return false;
@@ -479,20 +458,14 @@ final class CpuExecutor {
 
     /** Gives an internal intermediate's buffer back to the pool; reading the storage afterwards is an error. */
     private static void recycle(Storage s) {
-        // under the lock: Storage.copyIfComputed copies only while the array is the storage's own
-        Storage.LOCK.lock();
-        try {
-            if (s.lease == null) {
-                return;
-            }
-            s.lease.run();
-            s.lease = null;
-            s.array = null;
-            s.hostValid = false;
-            s.stale = true;
-        } finally {
-            Storage.LOCK.unlock();
+        if (s.lease == null) {
+            return;
         }
+        s.lease.run();
+        s.lease = null;
+        s.array = null;
+        s.hostValid = false;
+        s.stale = true;
     }
 
     /**

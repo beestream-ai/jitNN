@@ -208,9 +208,11 @@ public final class JitnnNDArray extends NDArrayAdapter {
     /**
      * The values of {@code t} when it is plain host data of at most {@link #HOST_OP_MAX} elements (FP32, the whole of
      * a storage whose host copy is current, not persistent, no gradient: the guard of {@link JitnnNDArrayEx#joinOnHost}),
-     * or null. With {@code computed}, also a tensor that is not on the host yet but whose plan already ran and that
-     * nothing recorded on this thread is waiting for (a plan output after a sync): {@code Storage.copyIfComputed}
-     * fetches and copies it in one guarded step, as a plan that read it would, or gives null (the caller stays lazy).
+     * or null. With {@code computed}, instead only a tensor this thread computed itself: a sync on this thread ran
+     * the plan that wrote it and finished without error ({@code Storage.isSyncedHere}), and nothing is recorded on
+     * this thread since; it is read to the host as reading it would. Any other tensor (host data, a result of another
+     * thread, of a failed run, persistent storage) gives null, and the caller stays lazy, so this path needs no
+     * reasoning about other threads.
      * Small operators on such data (DJL's SSD translator slices, transposes and masks the model's filtered outputs,
      * then reads them row by row) otherwise each run a plan that uploads the whole operand and reads the result back:
      * on the host the result is host data, the same values copied, and reading it needs no transfer.
@@ -225,10 +227,18 @@ public final class JitnnNDArray extends NDArrayAdapter {
             return null;
         }
         if (computed) {
-            // nothing recorded on this thread may still write it; then one storage operation checks that the contents
-            // exist and nothing writes them (not queued on another thread's trace, not being written by the CPU
-            // backend, not rebound or released) and copies them, fetching them if needed; null: stay lazy
-            return ai.beestream.jitnn.JitnnRuntime.pending() == 0 ? s.copyIfComputed() : null;
+            // only what this thread's own finished sync wrote; nothing pending here, so reading it runs no sync
+            if (ai.beestream.jitnn.JitnnRuntime.pending() != 0 || !s.isSyncedHere()) {
+                return null;
+            }
+            uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray a;
+            try {
+                a = s.host();
+            } catch (IllegalStateException gone) {
+                // the data is gone (reused by a later execution of the plan, released): the lazy path reports it
+                return null;
+            }
+            return Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) a).toHeapArray(), n);
         }
         if (!s.isHostValid()) {
             return null;

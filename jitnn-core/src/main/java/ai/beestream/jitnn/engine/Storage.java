@@ -66,11 +66,6 @@ public final class Storage {
     Object heap;
     boolean hostValid;
     /**
-     * The CPU backend is writing the contents right now (set with the host copy marked current, under {@link #LOCK},
-     * cleared under it once the kernel has finished): {@link #copyIfComputed} does not copy them meanwhile.
-     */
-    boolean writing;
-    /**
      * Created inside autograd's backward pass and not handed to the user as a leaf gradient: no
      * user code can hold it, so its buffer may be reused once the trace no longer needs it.
      */
@@ -190,46 +185,19 @@ public final class Storage {
     }
 
     /**
-     * A copy of the current contents of a non-persistent FP32 storage when they exist and nothing writes them now:
-     * the host copy is current, or the plan execution that computed them already ran and still holds them (then
-     * they are fetched now, as a read would). Null otherwise, without waiting for work that has not run: a result of
-     * work recorded but not run yet (on this thread or another), contents being written by the CPU backend, contents
-     * that are gone (released, reused by a later execution, or rebound while being fetched), persistent storages
-     * (weights, whose release and writers this does not track) and other element types.
-     *
-     * <p>The checks, the fetch and the copy happen under {@link #LOCK}, which every change of where the contents
-     * live or who owns them takes (the CPU backend publishes complete outputs under it), so the copy is of complete,
-     * current contents. For callers that can fall back to lazy work when the contents are not ready.
+     * The thread whose {@link Engine#sync} ran the operator that wrote this storage and returned without error, or
+     * null. Set by that thread after the run; a non-persistent storage is written by one operator only, recorded on
+     * one thread, so no other thread sets it.
      */
-    public float[] copyIfComputed() {
-        if (persistent || dtype != DType.F32) {
-            return null;
-        }
-        LOCK.lock();
-        try {
-            if (!readable()) {
-                return null;
-            }
-            if (!hostValid && (!PlanRunner.fetchIfBound(this) || !readable() || !hostValid)) {
-                return null;
-            }
-            float[] out = new float[numel];
-            if (heap instanceof float[] f) {
-                System.arraycopy(f, 0, out, 0, numel);
-            } else if (array instanceof FloatArray a) {
-                java.lang.foreign.MemorySegment.copy(a.getSegment(), java.lang.foreign.ValueLayout.JAVA_FLOAT, 0, out, 0, numel);
-            } else {
-                return null;
-            }
-            return out;
-        } finally {
-            LOCK.unlock();
-        }
-    }
+    volatile Thread syncedBy;
 
-    /** Contents that exist and nothing writes now (under {@link #LOCK}); see {@link #copyIfComputed}. */
-    private boolean readable() {
-        return !dropped && !stale && !writing;
+    /**
+     * True when the calling thread computed the contents itself: a sync on this thread ran the operator that wrote
+     * this non-persistent storage and finished without error. False for host data, for results of other threads
+     * (queued, running or finished) and for persistent storage.
+     */
+    public boolean isSyncedHere() {
+        return syncedBy == Thread.currentThread() && !persistent;
     }
 
     /** The element type. */

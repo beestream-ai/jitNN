@@ -128,37 +128,54 @@ class DjlEngineAccelTest {
     }
 
     @Test
-    void maskOfAnOutputRebuiltWhileFetchedStaysLazy() throws Exception {
-        // a later execution of the plan rebinds its output while a selection on another thread waits to fetch it:
-        // the selection stays lazy (no exception inside booleanMask); reading it then reports the data as gone
+    void masksOnTheHostOnlyThisThreadsResult() throws Exception {
+        // a plan output synced on another thread stays lazy here and reads the right values; the same output masked
+        // on the thread that synced it is selected on the host
         java.util.concurrent.ExecutorService other = java.util.concurrent.Executors.newSingleThreadExecutor();
         try (NDManager m = NDManager.newBaseManager()) {
-            JitnnNDArray y = JitnnRuntime.with(Backend.TORNADO, () -> {
-                JitnnNDArray v = (JitnnNDArray) m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3)).mul(2f);
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            other.submit(() -> JitnnRuntime.setBackend(Backend.TORNADO)).get();
+            JitnnNDArray y = (JitnnNDArray) other.submit(() -> {
+                NDArray v = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3)).mul(2f);
                 assertEquals(42f, v.sum().getFloat());
                 return v;
+            }).get();
+            assertTrue(!y.tensor().storage().isHostValid(), "computed by the plan, not fetched");
+            float[] read = JitnnRuntime.with(Backend.TORNADO, () -> {
+                NDArray r = y.booleanMask(mask, 1);
+                assertTrue(!((JitnnNDArray) r).tensor().storage().isHostValid(), "another thread's result: lazy");
+                return r.toFloatArray();
             });
-            ai.beestream.jitnn.Tensor t = y.tensor();
-            assertTrue(!t.storage().isHostValid(), "computed by the plan, not fetched");
-            NDArray mask = m.create(new boolean[] { true, false, true });
-            ai.beestream.jitnn.engine.StorageRaceHooks.setBusy(t, true);
-            // the other thread stays on TornadoVM without JitnnRuntime.with, which would run the lazy selection when it ends
-            other.submit(() -> JitnnRuntime.setBackend(Backend.TORNADO)).get();
-            java.util.concurrent.Future<NDArray> f = other.submit(() -> y.booleanMask(mask, 1));
-            ai.beestream.jitnn.engine.StorageRaceHooks.awaitWaiter();
-            ai.beestream.jitnn.engine.StorageRaceHooks.rebind(t);
-            NDArray r = f.get();
-            assertTrue(!((JitnnNDArray) r).tensor().storage().isHostValid(), "lazy");
-            java.util.concurrent.ExecutionException gone = org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
-                    () -> other.submit(r::toFloatArray).get());
-            StringBuilder causes = new StringBuilder();
-            for (Throwable c = gone.getCause(); c != null; c = c.getCause()) {
-                causes.append(c).append(" / ");
-            }
-            assertTrue(causes.toString().contains("tensor data is gone"), causes.toString());
+            assertArrayEquals(new float[] { 2, 6, 8, 12 }, read);
+            NDArray own = other.submit(() -> y.booleanMask(mask, 1)).get();
+            assertTrue(((JitnnNDArray) own).tensor().storage().isHostValid(), "the syncing thread's result: on the host");
+            assertArrayEquals(new float[] { 2, 6, 8, 12 }, own.toFloatArray());
         } finally {
             other.shutdown();
         }
+    }
+
+    @Test
+    void maskOfAnOutputReusedMeanwhileStaysLazy() {
+        // this thread's result, whose plan buffer a later execution then reused (as another thread running the same
+        // plan does): the host path does not throw but stays lazy, and reading the selection reports the data as gone
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                JitnnNDArray y = (JitnnNDArray) m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3)).mul(2f);
+                assertEquals(42f, y.sum().getFloat());
+                assertTrue(y.tensor().storage().isSyncedHere() && !y.tensor().storage().isHostValid(), "synced here, not fetched");
+                ai.beestream.jitnn.engine.StorageRaceHooks.rebind(y.tensor());
+                NDArray r = y.booleanMask(m.create(new boolean[] { true, false, true }), 1);
+                assertTrue(!((JitnnNDArray) r).tensor().storage().isHostValid(), "lazy");
+                RuntimeException gone = org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, r::toFloatArray);
+                StringBuilder causes = new StringBuilder();
+                for (Throwable c = gone; c != null; c = c.getCause()) {
+                    causes.append(c).append(" / ");
+                }
+                assertTrue(causes.toString().contains("gone") || causes.toString().contains("reused"), causes.toString());
+            }
+            return null;
+        });
     }
 
     @Test

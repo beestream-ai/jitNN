@@ -160,9 +160,10 @@ class DjlEngineTest {
         try (NDManager m = NDManager.newBaseManager()) {
             NDArray a = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3));
             NDArray mask = m.create(new boolean[] { true, false, true });
-            for (NDArray r : new NDArray[] { a.get(1), a.get(":, 1:"), a.transpose(), a.booleanMask(mask, 1), a.transpose().get(2) }) {
+            for (NDArray r : new NDArray[] { a.get(1), a.get(":, 1:"), a.transpose(), a.transpose().get(2) }) {
                 assertTrue(((JitnnNDArray) r).tensor().storage().isHostValid(), "not host data");
             }
+            // a mask selects on the host only a result this thread's sync computed (masksOnTheHostOnlyWhatThisThreadComputed)
             assertArrayEquals(new float[] { 4, 5, 6 }, a.get(1).toFloatArray());
             assertArrayEquals(new float[] { 2, 3, 5, 6 }, a.get(":, 1:").toFloatArray());
             assertArrayEquals(new float[] { 1, 4, 2, 5, 3, 6 }, a.transpose().toFloatArray());
@@ -245,34 +246,119 @@ class DjlEngineTest {
     }
 
     @Test
-    void masksWaitForTheCpuBackendToFinishWriting() throws Exception {
-        // the CPU backend marks an output's host copy current before its kernel writes it: a selection on another
-        // thread meanwhile must not copy the old contents but stay lazy, and read the finished values later
-        BlockingCopy op = new BlockingCopy();
+    void masksOnTheHostOnlyWhatThisThreadComputed() {
+        // the host path takes only an output whose plan a sync on this thread ran to completion: host data the user
+        // created, and a result still pending on this thread, stay lazy; the values are the same either way
+        ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                NDArray mask = m.create(new boolean[] { true, false, true });
+                NDArray host = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3));
+                NDArray r = host.booleanMask(mask, 1);
+                assertTrue(!onHost(r), "host data the user created: lazy");
+                assertArrayEquals(new float[] { 1, 3, 4, 6 }, r.toFloatArray());
+                NDArray y = host.mul(2f);
+                // a computed mask: its read syncs this thread, which runs y's plan too, so y is this thread's own result
+                NDArray cut = m.create(new float[] { 1, 0, 1 }).gt(0.5f);
+                NDArray s = y.booleanMask(cut, 1);
+                assertTrue(onHost(s), "this thread's synced result: on the host");
+                assertEquals(0, ai.beestream.jitnn.JitnnRuntime.pending());
+                assertArrayEquals(new float[] { 2, 6, 8, 12 }, s.toFloatArray());
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void masksAnotherThreadsResultLazily() throws Exception {
+        // a CPU-backend result computed on another thread, finished or still being written, never takes the host path:
+        // the selection stays lazy and reads the finished values
         java.util.concurrent.ExecutorService other = java.util.concurrent.Executors.newSingleThreadExecutor();
         try (NDManager m = NDManager.newBaseManager()) {
+            NDArray mask = m.create(new boolean[] { true, false, true });
             Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);
+            Tensor done = other.submit(() -> ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+                Tensor y = x.mul(3f);
+                y.toFloatArray();
+                return y;
+            })).get();
+            float[] read = ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+                NDArray r = new JitnnNDArray((JitnnNDManager) m, done, DataType.FLOAT32).booleanMask(mask, 1);
+                assertTrue(!onHost(r), "another thread's finished result: lazy");
+                return r.toFloatArray();
+            });
+            assertArrayEquals(new float[] { 3, 9, 12, 18 }, read);
+
+            BlockingCopy op = new BlockingCopy();
             Tensor y = Tensor.result(x.shape(), ai.beestream.jitnn.DType.F32);
             java.util.concurrent.Future<float[]> run = other.submit(() -> ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
                 Tensor.record(op, new Tensor[] { x }, new Tensor[] { y }, null, null, true);
                 return y.toFloatArray();
             }));
-            assertTrue(op.started.await(10, java.util.concurrent.TimeUnit.SECONDS), "kernel started");
-            // one block: JitnnRuntime.with runs what is pending when it ends, so the read stays after the kernel
-            float[] read = ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
-                NDArray r = new JitnnNDArray((JitnnNDManager) m, y, DataType.FLOAT32).booleanMask(m.create(new boolean[] { true, false, true }), 1);
+            try {
+                assertTrue(op.started.await(10, java.util.concurrent.TimeUnit.SECONDS), "kernel started");
+                // one block: JitnnRuntime.with runs what is pending when it ends, so the read stays after the kernel
+                float[] late = ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+                    NDArray r = new JitnnNDArray((JitnnNDManager) m, y, DataType.FLOAT32).booleanMask(mask, 1);
+                    assertTrue(!onHost(r), "another thread's result being written: lazy");
+                    op.release.countDown();
+                    try {
+                        assertArrayEquals(new float[] { 101, 102, 103, 104, 105, 106 }, run.get());
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                    return r.toFloatArray();
+                });
+                assertArrayEquals(new float[] { 101, 103, 104, 106 }, late);
+            } finally {
                 op.release.countDown();
-                try {
-                    assertArrayEquals(new float[] { 101, 102, 103, 104, 105, 106 }, run.get());
-                } catch (Exception e) {
-                    throw new IllegalStateException(e);
-                }
-                return r.toFloatArray();
-            });
-            assertArrayEquals(new float[] { 101, 103, 104, 106 }, read);
+            }
         } finally {
-            op.release.countDown();
             other.shutdown();
+        }
+    }
+
+    @Test
+    void aFailedKernelLeavesNoHostMask() {
+        // the CPU backend's kernel throws after writing part of its output: the sync fails, so the output is not this
+        // thread's finished result, and a selection of it stays lazy instead of copying the partial values
+        Failing op = new Failing();
+        ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);
+                Tensor y = Tensor.result(x.shape(), ai.beestream.jitnn.DType.F32);
+                Tensor.record(op, new Tensor[] { x }, new Tensor[] { y }, null, null, true);
+                org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> ai.beestream.jitnn.JitnnRuntime.sync());
+                assertTrue(!y.storage().isSyncedHere(), "a failed run marks nothing");
+                NDArray r = new JitnnNDArray((JitnnNDManager) m, y, DataType.FLOAT32).booleanMask(m.create(new boolean[] { true, false, true }), 1);
+                assertTrue(!onHost(r), "lazy");
+                assertTrue(ai.beestream.jitnn.JitnnRuntime.pending() > 0, "the selection is recorded, not run");
+                r.close();
+            }
+            return null;
+        });
+    }
+
+    /** Writes its output's first value, then throws, on the CPU backend. */
+    private static final class Failing implements ai.beestream.jitnn.engine.Op {
+        @Override
+        public String name() {
+            return "testFailing";
+        }
+
+        @Override
+        public void emit(ai.beestream.jitnn.engine.Emitter e, ai.beestream.jitnn.engine.Node node) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void reference(ai.beestream.jitnn.engine.Node node) {
+            cpu(node);
+        }
+
+        @Override
+        public boolean cpu(ai.beestream.jitnn.engine.Node node) {
+            ((uk.ac.manchester.tornado.api.types.arrays.FloatArray) node.out(0).storage().host()).set(0, 42f);
+            throw new IllegalStateException("kernel failed");
         }
     }
 
