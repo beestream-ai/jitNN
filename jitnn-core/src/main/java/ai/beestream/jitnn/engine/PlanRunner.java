@@ -352,12 +352,25 @@ final class PlanRunner {
      * again.
      */
     static void fetch(Storage s) {
+        fetch(s, false);
+    }
+
+    /**
+     * Fetches a non-persistent storage the way {@link #fetch} does, but returns false instead of throwing when the
+     * plan execution that computed it no longer holds it (rebound by a later execution, before or while fetching).
+     * True when the host copy is current.
+     */
+    static boolean fetchIfBound(Storage s) {
+        return !s.persistent && fetch(s, true);
+    }
+
+    private static boolean fetch(Storage s, boolean orFalse) {
         LOCK.lock();
         try {
             while (true) {
                 awaitWritten(s, null);
                 if (s.hostValid) {
-                    return;
+                    return true;
                 }
                 CompiledTrace ct;
                 if (s.persistent) {
@@ -369,6 +382,9 @@ final class PlanRunner {
                 } else {
                     ct = s.boundTrace;
                     if (ct == null || s.stale || ct.bound[indexOf(ct, s)] != s || s.boundExec != ct.executions) {
+                        if (orFalse) {
+                            return false;
+                        }
                         throw new IllegalStateException("tensor data was reused by a later execution of the same trace; "
                                 + "copy what you need (toFloatArray) before the next step");
                     }
@@ -400,10 +416,10 @@ final class PlanRunner {
                 }
                 if (s.version == version && s.writer == null && s.array == to && !s.hostValid) {
                     s.hostValid = true;
-                    return;
+                    return true;
                 }
                 if (s.hostValid) {
-                    return;
+                    return true;
                 }
             }
         } finally {

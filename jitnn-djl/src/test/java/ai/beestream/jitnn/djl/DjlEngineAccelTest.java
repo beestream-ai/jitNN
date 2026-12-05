@@ -128,6 +128,40 @@ class DjlEngineAccelTest {
     }
 
     @Test
+    void maskOfAnOutputRebuiltWhileFetchedStaysLazy() throws Exception {
+        // a later execution of the plan rebinds its output while a selection on another thread waits to fetch it:
+        // the selection stays lazy (no exception inside booleanMask); reading it then reports the data as gone
+        java.util.concurrent.ExecutorService other = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (NDManager m = NDManager.newBaseManager()) {
+            JitnnNDArray y = JitnnRuntime.with(Backend.TORNADO, () -> {
+                JitnnNDArray v = (JitnnNDArray) m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3)).mul(2f);
+                assertEquals(42f, v.sum().getFloat());
+                return v;
+            });
+            ai.beestream.jitnn.Tensor t = y.tensor();
+            assertTrue(!t.storage().isHostValid(), "computed by the plan, not fetched");
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            ai.beestream.jitnn.engine.StorageRaceHooks.setBusy(t, true);
+            // the other thread stays on TornadoVM without JitnnRuntime.with, which would run the lazy selection when it ends
+            other.submit(() -> JitnnRuntime.setBackend(Backend.TORNADO)).get();
+            java.util.concurrent.Future<NDArray> f = other.submit(() -> y.booleanMask(mask, 1));
+            ai.beestream.jitnn.engine.StorageRaceHooks.awaitWaiter();
+            ai.beestream.jitnn.engine.StorageRaceHooks.rebind(t);
+            NDArray r = f.get();
+            assertTrue(!((JitnnNDArray) r).tensor().storage().isHostValid(), "lazy");
+            java.util.concurrent.ExecutionException gone = org.junit.jupiter.api.Assertions.assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> other.submit(r::toFloatArray).get());
+            StringBuilder causes = new StringBuilder();
+            for (Throwable c = gone.getCause(); c != null; c = c.getCause()) {
+                causes.append(c).append(" / ");
+            }
+            assertTrue(causes.toString().contains("tensor data is gone"), causes.toString());
+        } finally {
+            other.shutdown();
+        }
+    }
+
+    @Test
     void packedBytesUploadOneBytePerValue() {
         byte[] px = new byte[48 * 64 * 3];
         float[] f = new float[px.length];

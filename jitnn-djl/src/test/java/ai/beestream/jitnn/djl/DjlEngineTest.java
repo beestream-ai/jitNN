@@ -245,6 +245,75 @@ class DjlEngineTest {
     }
 
     @Test
+    void masksWaitForTheCpuBackendToFinishWriting() throws Exception {
+        // the CPU backend marks an output's host copy current before its kernel writes it: a selection on another
+        // thread meanwhile must not copy the old contents but stay lazy, and read the finished values later
+        BlockingCopy op = new BlockingCopy();
+        java.util.concurrent.ExecutorService other = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (NDManager m = NDManager.newBaseManager()) {
+            Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);
+            Tensor y = Tensor.result(x.shape(), ai.beestream.jitnn.DType.F32);
+            java.util.concurrent.Future<float[]> run = other.submit(() -> ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+                Tensor.record(op, new Tensor[] { x }, new Tensor[] { y }, null, null, true);
+                return y.toFloatArray();
+            }));
+            assertTrue(op.started.await(10, java.util.concurrent.TimeUnit.SECONDS), "kernel started");
+            // one block: JitnnRuntime.with runs what is pending when it ends, so the read stays after the kernel
+            float[] read = ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+                NDArray r = new JitnnNDArray((JitnnNDManager) m, y, DataType.FLOAT32).booleanMask(m.create(new boolean[] { true, false, true }), 1);
+                op.release.countDown();
+                try {
+                    assertArrayEquals(new float[] { 101, 102, 103, 104, 105, 106 }, run.get());
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+                return r.toFloatArray();
+            });
+            assertArrayEquals(new float[] { 101, 103, 104, 106 }, read);
+        } finally {
+            op.release.countDown();
+            other.shutdown();
+        }
+    }
+
+    /** Copies its input plus 100, on the CPU backend once {@link #release} opens. */
+    private static final class BlockingCopy implements ai.beestream.jitnn.engine.Op {
+        final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+
+        @Override
+        public String name() {
+            return "testBlockingCopy";
+        }
+
+        @Override
+        public void emit(ai.beestream.jitnn.engine.Emitter e, ai.beestream.jitnn.engine.Node node) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void reference(ai.beestream.jitnn.engine.Node node) {
+            cpu(node);
+        }
+
+        @Override
+        public boolean cpu(ai.beestream.jitnn.engine.Node node) {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            var in = (uk.ac.manchester.tornado.api.types.arrays.FloatArray) node.in(0).storage().host();
+            var out = (uk.ac.manchester.tornado.api.types.arrays.FloatArray) node.out(0).storage().host();
+            for (int i = 0; i < node.out(0).numel(); i++) {
+                out.set(i, in.get(i) + 100);
+            }
+            return true;
+        }
+    }
+
+    @Test
     void trainsAnMlp() {
         List<Float> losses = DjlWorkloads.trainMlp(60, Optimizer.adam().optLearningRateTracker(Tracker.fixed(0.02f)).build());
         assertTrue(losses.get(losses.size() - 1) < 0.1f * losses.get(0), "loss " + losses.get(0) + " -> " + losses.get(losses.size() - 1));

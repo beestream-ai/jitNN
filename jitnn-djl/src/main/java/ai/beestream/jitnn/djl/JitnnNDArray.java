@@ -209,8 +209,8 @@ public final class JitnnNDArray extends NDArrayAdapter {
      * The values of {@code t} when it is plain host data of at most {@link #HOST_OP_MAX} elements (FP32, the whole of
      * a storage whose host copy is current, not persistent, no gradient: the guard of {@link JitnnNDArrayEx#joinOnHost}),
      * or null. With {@code computed}, also a tensor that is not on the host yet but whose plan already ran and that
-     * nothing recorded on this thread is waiting for (a plan output after a sync): it is copied to the host now, as a
-     * plan that read it would.
+     * nothing recorded on this thread is waiting for (a plan output after a sync): {@code Storage.copyIfComputed}
+     * fetches and copies it in one guarded step, as a plan that read it would, or gives null (the caller stays lazy).
      * Small operators on such data (DJL's SSD translator slices, transposes and masks the model's filtered outputs,
      * then reads them row by row) otherwise each run a plan that uploads the whole operand and reads the result back:
      * on the host the result is host data, the same values copied, and reading it needs no transfer.
@@ -224,9 +224,13 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (n == 0 || n > HOST_OP_MAX || s.isPersistent() || s.dtype() != DType.F32 || s.numel() != n || t.requiresGrad()) {
             return null;
         }
-        // computed: nothing recorded on this thread waits, and a plan already ran that holds the contents (a tensor
-        // still queued on another thread's trace has no contents yet, and reading it here would fail)
-        if (!s.isHostValid() && !(computed && ai.beestream.jitnn.JitnnRuntime.pending() == 0 && s.isComputed())) {
+        if (computed) {
+            // nothing recorded on this thread may still write it; then one storage operation checks that the contents
+            // exist and nothing writes them (not queued on another thread's trace, not being written by the CPU
+            // backend, not rebound or released) and copies them, fetching them if needed; null: stay lazy
+            return ai.beestream.jitnn.JitnnRuntime.pending() == 0 ? s.copyIfComputed() : null;
+        }
+        if (!s.isHostValid()) {
             return null;
         }
         return Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) s.host()).toHeapArray(), n);
