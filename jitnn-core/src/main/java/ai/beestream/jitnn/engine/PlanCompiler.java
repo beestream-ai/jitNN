@@ -252,8 +252,10 @@ final class PlanCompiler {
         // high-level bytecode), so long traces are cut at node boundaries into a chain of graphs
         // in one plan. Each array belongs to the first graph that uses it, which uploads and
         // persists it; later graphs consume it from the device.
-        List<int[]> ranges = split(e.tasks, nodes.size(), maxTasks(), CUDA_GRAPH);
-        int[] tasksPerNode = new int[nodes.size()];
+        // the plan's nodes, then one per carried value (Emitter.carry)
+        int allNodes = e.uses.size();
+        List<int[]> ranges = split(e.tasks, allNodes, maxTasks(), CUDA_GRAPH);
+        int[] tasksPerNode = new int[allNodes];
         for (Emitter.Spec spec : e.tasks) {
             tasksPerNode[spec.node()]++;
         }
@@ -263,7 +265,7 @@ final class PlanCompiler {
         GridScheduler scheduler = new GridScheduler();
         int specIndex = 0;
         java.util.Map<String, String> labels = PROFILE ? new java.util.HashMap<>() : null;
-        int[] perNode = PROFILE ? new int[nodes.size()] : null;
+        int[] perNode = PROFILE ? new int[allNodes] : null;
         for (int gi = 0; gi < ranges.size(); gi++) {
             String gname = ranges.size() == 1 ? name : name + "_" + gi;
             Devices.pin(gname);
@@ -312,6 +314,10 @@ final class PlanCompiler {
                 spec.adder().add(graph, spec.id());
                 e.registerGrid(scheduler, gname, spec);
                 if (labels != null) {
+                    if (spec.node() >= nodes.size()) {
+                        labels.put(gname + "." + spec.id(), "carry#" + perNode[spec.node()]++);
+                        continue;
+                    }
                     Node nd = nodes.get(spec.node());
                     String shape = nd.op.name().equals("matmul") || nd.op.name().equals("linear") || nd.op.name().startsWith("conv2d") ? java.util.Arrays.toString(nd.iattr) : "";
                     labels.put(gname + "." + spec.id(), nd.op.name() + shape + "#" + perNode[spec.node()]++);

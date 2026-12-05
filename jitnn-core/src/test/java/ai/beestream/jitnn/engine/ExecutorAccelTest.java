@@ -247,4 +247,105 @@ class ExecutorAccelTest {
             return null;
         });
     }
+
+    /**
+     * A replay of the plan waits for another thread's fetch of the previous execution's output before
+     * it rebinds the output's slot: the fetched output is then detached from the plan's buffer, and
+     * the replay's data never reaches it. The fetch is held in its copy by a latch.
+     */
+    @Test
+    void aReplayWaitsForAFetchOfThePreviousOutput() throws Exception {
+        int n = 4096;
+        float[] x1 = ramp(n);
+        float[] x2 = new float[n];
+        for (int i = 0; i < n; i++) {
+            x2[i] = 1000 + i;
+        }
+        java.util.concurrent.CountDownLatch inFetch = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean once = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        Tensor y1 = JitnnRuntime.with(Backend.TORNADO, () -> {
+            Tensor y = Tensor.of(x1, n).mul(2);
+            JitnnRuntime.sync(); // the plan runs; y stays on the device
+            return y;
+        });
+        Storage s1 = y1.storage();
+        assertTrue(!s1.hostValid, "the output is on the device only");
+        Tensor[] y2 = new Tensor[1];
+        PlanRunner.FETCH_HOOK = () -> {
+            if (once.compareAndSet(false, true)) {
+                inFetch.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        try {
+            Thread reader = new Thread(() -> {
+                try {
+                    PlanRunner.fetch(s1);
+                } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                }
+            });
+            reader.start();
+            assertTrue(inFetch.await(30, java.util.concurrent.TimeUnit.SECONDS), "the fetch started");
+            Thread replay = new Thread(() -> {
+                try {
+                    JitnnRuntime.with(Backend.TORNADO, () -> {
+                        y2[0] = Tensor.of(x2, n).mul(2);
+                        JitnnRuntime.sync(); // the same plan again
+                        return null;
+                    });
+                } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                }
+            });
+            replay.start();
+            // the replay waits for the fetch to finish
+            long deadline = System.nanoTime() + 30_000_000_000L;
+            while (true) {
+                Storage.LOCK.lock();
+                try {
+                    if (Storage.LOCK.hasWaiters(Storage.WRITTEN)) {
+                        break;
+                    }
+                } finally {
+                    Storage.LOCK.unlock();
+                }
+                assertTrue(System.nanoTime() < deadline && replay.isAlive(), "the replay waits for the fetch");
+                Thread.sleep(1);
+            }
+            release.countDown();
+            reader.join();
+            replay.join();
+        } finally {
+            release.countDown();
+            PlanRunner.FETCH_HOOK = null;
+        }
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            // the replay's output reaches the host through the plan's buffer
+            float[] got2 = y2[0].toFloatArray();
+            for (int i = 0; i < n; i++) {
+                assertEquals(2 * x2[i], got2[i], 0f, "second output " + i);
+            }
+            // the first output's host copy still holds the first execution's data
+            assertTrue(s1.hostValid, "the fetched output is host-valid");
+            uk.ac.manchester.tornado.api.types.arrays.FloatArray host = (uk.ac.manchester.tornado.api.types.arrays.FloatArray) s1.array;
+            for (int i = 0; i < n; i++) {
+                assertEquals(2 * x1[i], host.get(i), 0f, "first output's host copy " + i);
+            }
+            float[] got1 = y1.toFloatArray();
+            for (int i = 0; i < n; i++) {
+                assertEquals(2 * x1[i], got1[i], 0f, "first output " + i);
+            }
+            return null;
+        });
+    }
 }

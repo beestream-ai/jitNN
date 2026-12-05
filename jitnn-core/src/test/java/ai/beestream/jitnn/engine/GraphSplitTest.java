@@ -189,4 +189,34 @@ class GraphSplitTest {
         // 4 tasks per node with its join at the end: 60 nodes = 240
         assertEquals(MAX, sizes[0]);
     }
+
+    @Test
+    void carryCopiesAreNodesOfTheirOwn() {
+        // the review's case: a last node of one task and 256 carried values; with the copies in that
+        // node it was one node of 257 tasks, a graph TornadoVM rejects at jitnn.graph.maxTasks=256
+        Emitter e = new Emitter("carry", new java.util.IdentityHashMap<>(), java.util.Set.of());
+        e.beginNode(null);
+        e.task(Emitter.grid1D(1), (g, id) -> {
+        });
+        int carries = 256;
+        for (int i = 0; i < carries; i++) {
+            e.carry(new uk.ac.manchester.tornado.api.types.arrays.FloatArray(4), new uk.ac.manchester.tornado.api.types.arrays.FloatArray(4), 4);
+        }
+        assertEquals(1 + carries, e.uses.size(), "one node per carry copy");
+        for (int i = 1; i <= carries; i++) {
+            assertEquals(2, e.uses.get(i).size(), "copy " + i + " uses its source and destination");
+        }
+        for (boolean joinsAtEnd : new boolean[] { true, false }) {
+            List<int[]> ranges = PlanCompiler.split(e.tasks, e.uses.size(), PlanCompiler.GRAPH_TASK_LIMIT, joinsAtEnd);
+            assertEquals(2, ranges.size());
+            int at = 0;
+            for (int[] r : ranges) {
+                long tasks = e.tasks.stream().filter(t -> t.node() >= r[0] && t.node() < r[1]).count();
+                assertTrue(tasks <= PlanCompiler.GRAPH_TASK_LIMIT, "graph [" + r[0] + ", " + r[1] + ") holds " + tasks + " tasks");
+                assertEquals(at, r[0]);
+                at = r[1];
+            }
+            assertEquals(e.uses.size(), at);
+        }
+    }
 }
