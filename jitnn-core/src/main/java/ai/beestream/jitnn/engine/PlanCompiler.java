@@ -51,6 +51,30 @@ final class PlanCompiler {
     }
 
     static final AtomicInteger GRAPHS = new AtomicInteger();
+
+    /**
+     * Tasks per task graph on CUDA with CUDA graphs when {@code jitnn.graph.maxTasks} is not set.
+     * Each task graph of a plan is captured and launched as its own CUDA graph, and TornadoVM waits
+     * for it before the next one starts, so a chain of graphs costs a launch and a wait per link
+     * (batch-one DistilBERT: 235 tasks were 6 graphs). A graph holds at most 256 tasks; the rest is
+     * left for the joins added at a graph's end. TornadoVM (8.1.0, 8.2.0) sizes each graph's bytecode
+     * buffer from its task and object counts, so a long graph needs no larger
+     * {@code tornado.tvm.maxbytecodesize}.
+     */
+    static final int CUDA_GRAPH_TASKS = 240;
+
+    /**
+     * Tasks per task graph: {@code jitnn.graph.maxTasks} when set; otherwise {@link #CUDA_GRAPH_TASKS}
+     * on CUDA with CUDA graphs (one launch and one wait per plan instead of one per 40 tasks), else
+     * the option's default.
+     */
+    static int maxTasks() {
+        if (!MAX_TASKS_SET && CUDA_GRAPH && Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA) {
+            return CUDA_GRAPH_TASKS;
+        }
+        return MAX_TASKS;
+    }
+
     static CompiledTrace compile(String key, TraceLayout l, int[] carry) {
         return compile(key, l.nodes(), l.slots(), l.slotOf(), l.kinds(), l.written(), l.recyclable(), l.lastUse(), l.unread(), carry);
     }
@@ -156,8 +180,9 @@ final class PlanCompiler {
         for (Emitter.Spec spec : e.tasks) {
             tasksPerNode[spec.node()]++;
         }
+        int maxTasks = maxTasks();
         for (int i = 0; i < nodes.size(); i++) {
-            if (count > 0 && count + tasksPerNode[i] > MAX_TASKS) {
+            if (count > 0 && count + tasksPerNode[i] > maxTasks) {
                 ranges.add(new int[] { startNode, i });
                 startNode = i;
                 count = 0;
@@ -248,6 +273,7 @@ final class PlanCompiler {
         ct.recyclable = recyclable;
         ct.carry = carry;
         ct.libraries = e.libraries;
+        ct.graphs = graphs.size();
         for (Emitter.Spec spec : e.tasks) {
             if (spec.grid() == null) {
                 ct.libraryCalls++;

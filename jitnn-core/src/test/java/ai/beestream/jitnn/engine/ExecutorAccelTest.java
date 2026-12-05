@@ -184,4 +184,67 @@ class ExecutorAccelTest {
             return null;
         });
     }
+
+    /** The compiled plan with the most tasks (the long trace a test just ran). */
+    private static CompiledTrace longest() {
+        Storage.LOCK.lock();
+        try {
+            return PlanCache.CACHE.values().stream().max(java.util.Comparator.comparingInt(c -> c.tasks)).orElseThrow();
+        } finally {
+            Storage.LOCK.unlock();
+        }
+    }
+
+    /** {@code steps} products with a cyclic shift matrix (one task each or more): exact in FP32. */
+    private static void shiftChain(int steps) {
+        int n = 8;
+        float[] shift = new float[n * n];
+        for (int i = 0; i < n; i++) {
+            shift[i * n + (i + 1) % n] = 1;
+        }
+        float[] x = ramp(n * n);
+        Tensor w = Tensor.of(shift, n, n);
+        Tensor y = Tensor.of(x, n, n);
+        for (int k = 0; k < steps; k++) {
+            y = y.matmul(w);
+        }
+        float[] got = y.toFloatArray();
+        // (x S^k)[r][c] = x[r][(c - k) mod n]
+        for (int r = 0; r < n; r++) {
+            for (int c = 0; c < n; c++) {
+                assertEquals(x[r * n + Math.floorMod(c - steps, n)], got[r * n + c], 0f, "row " + r + " column " + c);
+            }
+        }
+    }
+
+    private static boolean cudaGraphs() {
+        return !TornadoExecutor.MAX_TASKS_SET && TornadoExecutor.CUDA_GRAPH
+                && Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA;
+    }
+
+    @Test
+    void traceOverFortyTasksIsOneGraphOnCuda() {
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            shiftChain(60);
+            CompiledTrace ct = longest();
+            assertTrue(ct.tasks > TornadoExecutor.MAX_TASKS && ct.tasks <= PlanCompiler.CUDA_GRAPH_TASKS, "tasks " + ct.tasks);
+            if (cudaGraphs()) {
+                assertEquals(1, ct.graphs, "one CUDA graph launch for " + ct.tasks + " tasks");
+            } else {
+                assertTrue(ct.graphs >= 2, "a chain of " + TornadoExecutor.MAX_TASKS + "-task graphs: " + ct.graphs);
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void traceOverTheGraphLimitIsAChainAndStaysCorrect() {
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            shiftChain(PlanCompiler.CUDA_GRAPH_TASKS + 60);
+            CompiledTrace ct = longest();
+            assertTrue(ct.tasks > PlanCompiler.CUDA_GRAPH_TASKS, "tasks " + ct.tasks);
+            assertTrue(ct.graphs >= 2, "a chain of graphs: " + ct.graphs);
+            return null;
+        });
+    }
 }

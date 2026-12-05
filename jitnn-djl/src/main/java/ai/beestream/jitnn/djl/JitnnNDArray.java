@@ -390,9 +390,26 @@ public final class JitnnNDArray extends NDArrayAdapter {
         return Tensor.scalar(n.floatValue());
     }
 
-    /** INT32 indices on the device. */
+    /**
+     * INT32 indices. Host data (token ids a translator created) is converted on the host: on the device
+     * the conversion is a plan of its own, and a caller that reads the indices back (the ONNX session
+     * pads them to a bucket) then waits for it and copies them out on every call.
+     */
     static Tensor ints(Tensor t) {
-        return t.dtype() == DType.I32 ? t : t.to(DType.I32);
+        if (t.dtype() == DType.I32) {
+            return t;
+        }
+        // host data that is not persistent: no pending operator can write it (as Tensor.persistent)
+        ai.beestream.jitnn.engine.Storage s = t.storage();
+        if (s.isHostValid() && !s.isPersistent() && s.dtype() == DType.F32 && s.numel() == t.numel()
+                && s.host() instanceof uk.ac.manchester.tornado.api.types.arrays.FloatArray f) {
+            int[] v = new int[t.numel()];
+            for (int i = 0; i < v.length; i++) {
+                v[i] = (int) f.get(i);
+            }
+            return Tensor.of(v, t.shape().dims());
+        }
+        return t.to(DType.I32);
     }
 
     /** Kept positions when this array was last used as a 1-D boolean mask (see booleanMask); cleared by in-place updates. */

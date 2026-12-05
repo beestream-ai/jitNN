@@ -46,6 +46,8 @@ final class CompiledTrace {
     /** Per slot, the storage the slot is currently bound to (persistent: fixed). */
     final Storage[] bound;
     final int tasks;
+    /** TornadoVM task graphs the plan is cut into (each its own CUDA graph launch). */
+    int graphs;
 
     /** Per slot: an intermediate whose buffer is reused inside the trace (stale after execution). */
     boolean[] recyclable;
