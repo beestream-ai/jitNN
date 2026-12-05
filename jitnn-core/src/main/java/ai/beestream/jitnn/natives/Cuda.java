@@ -141,6 +141,24 @@ final class Cuda {
     static final boolean PACKED_ATTENTION = has(CuDnn.class, "sdpaForwardPackedQkv");
     static final boolean CONV_FUSED = has(CuDnn.class, "cudnnConv2dNHWCFused");
 
+    /*
+     * cuDNN's FP32 convolutions follow jitnn.native.tf32 too: cuDNN's default math runs them on TF32
+     * tensor cores on Ampere and newer, so with TF32 off they are switched to FP32 arithmetic (on a
+     * TornadoVM with the switch). Not when tornado.cudnn.fp32Math is given, nor with
+     * NVIDIA_TF32_OVERRIDE=0, which already keeps them FP32 and is faster than FP32 arithmetic only.
+     */
+    static {
+        if (!"0".equals(System.getenv("NVIDIA_TF32_OVERRIDE")) && System.getProperty("tornado.cudnn.fp32Math") == null) {
+            try {
+                CuDnn.class.getMethod("setStrictFp32", boolean.class).invoke(null, !TF32);
+            } catch (NoSuchMethodException ex) {
+                // an older TornadoVM: cuDNN keeps its default math
+            } catch (ReflectiveOperationException ex) {
+                System.err.println("[jitnn] native cudnn: could not set FP32 convolution math (" + ex + ")");
+            }
+        }
+    }
+
     /** Epilogue flag of TornadoVM's fused cuDNN convolution: add a per-channel FP32 bias. */
     static final int CONV_BIAS = 1;
 

@@ -82,9 +82,22 @@ class NativeAccelTest {
 
     /**
      * cuDNN runs FP32 convolutions on TF32 tensor cores on Ampere and newer (its default math, as in
-     * PyTorch); NVIDIA_TF32_OVERRIDE=0 makes them FP32, and then the FP32 tolerance holds.
+     * PyTorch); NVIDIA_TF32_OVERRIDE=0, or TornadoVM's strict FP32 switch for cuDNN (set by jitNN with
+     * TF32 off), makes them FP32, and then the FP32 tolerance holds.
      */
-    private static final double CONV_TOL = "0".equals(System.getenv("NVIDIA_TF32_OVERRIDE")) ? 1e-4 : 3e-3;
+    private static final double CONV_TOL = "0".equals(System.getenv("NVIDIA_TF32_OVERRIDE")) || strictSwitch() ? 1e-4 : 3e-3;
+
+    private static boolean strictSwitch() {
+        if (JitnnConfig.current().get(JitnnConfig.NATIVE_TF32)) {
+            return false;
+        }
+        try {
+            uk.ac.manchester.tornado.cudnn.CuDnn.class.getMethod("setStrictFp32", boolean.class);
+            return true;
+        } catch (NoSuchMethodException ex) {
+            return false;
+        }
+    }
 
     @Test
     void convolutions() {

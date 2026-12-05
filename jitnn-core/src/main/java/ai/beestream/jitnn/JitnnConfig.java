@@ -475,7 +475,7 @@ public final class JitnnConfig {
     public static final Option<Boolean> NATIVE_BIAS_EPILOGUE = bool("jitnn.native.biasEpilogue", true, NATIVE_LIBS, "`true`", "FP16 linear layers in `Autocast.enableHalf` inference add bias (and ReLU) in cuBLASLt's GEMM epilogue, and so do FP32 ones on cuBLAS when TornadoVM has cuBLASLt's FP32 epilogues (8.2.0 or newer); with `jitnn.native.tf32=true` and `jitnn.native.approximateGelu`, also GELU; `false` runs a separate kernel");
 
     /** {@code jitnn.native.tf32}. */
-    public static final Option<Boolean> NATIVE_TF32 = bool("jitnn.native.tf32", false, NATIVE_LIBS, "`false`", "cuBLAS FP32 products on TF32 tensor cores");
+    public static final Option<Boolean> NATIVE_TF32 = bool("jitnn.native.tf32", false, NATIVE_LIBS, "`false`", "cuBLAS FP32 products on TF32 tensor cores; when off, cuDNN FP32 convolutions too run in FP32 arithmetic (TornadoVM's strict FP32 switch for cuDNN, when the TornadoVM has it, unless `NVIDIA_TF32_OVERRIDE=0` already keeps them FP32)");
 
     /** {@code jitnn.native.convMinFlops}. */
     public static final Option<Long> NATIVE_CONV_MIN_FLOPS = longValue("jitnn.native.convMinFlops", 1L << 30, NATIVE_LIBS, "`1073741824` (2^30)", "fewest multiply-adds for a convolution to go to cuDNN");
