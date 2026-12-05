@@ -130,42 +130,50 @@ class DjlEngineAccelTest {
     @Test
     void packedBytesUploadOneBytePerValue() {
         byte[] px = new byte[48 * 64 * 3];
+        float[] f = new float[px.length];
         float[] v = DjlWorkloads.resizeInput(px.length, 256f);
         for (int i = 0; i < px.length; i++) {
             px[i] = (byte) (int) v[i];
+            f[i] = px[i] & 0xFF;
         }
-        Supplier<List<Float>> program = () -> {
+        // the same UINT8 image packed (bytes) and unpacked (FP32 retagged), on the same backend: the same FP32 bits
+        java.util.function.Function<Boolean, List<Float>> program = packed -> {
             try (NDManager m = NDManager.newBaseManager()) {
-                NDArray img = m.create(java.nio.ByteBuffer.wrap(px), new Shape(48, 64, 3), DataType.UINT8);
+                NDArray img = packed ? m.create(java.nio.ByteBuffer.wrap(px), new Shape(48, 64, 3), DataType.UINT8)
+                        : m.create(f, new Shape(48, 64, 3)).toType(DataType.UINT8, false);
+                assertEquals(packed, ((JitnnNDArray) img).packed() != null);
                 List<Float> out = new java.util.ArrayList<>();
-                for (float f : img.div(255.0).sum(new int[] { 2 }).toFloatArray()) {
-                    out.add(f);
+                for (float x : img.div(255.0).sum(new int[] { 2 }).toFloatArray()) {
+                    out.add(x);
                 }
-                for (float f : ai.djl.modality.cv.util.NDImageUtils.resize(img, 30, 20, ai.djl.modality.cv.Image.Interpolation.BILINEAR)
-                        .toType(DataType.FLOAT32, false).div(255.0).toFloatArray()) {
-                    out.add(f);
+                // 30 x 20 x 3 outputs (a multiple of 4) stay packed; 31 x 21 x 3 = 1,953 do not and are unpacked
+                for (int[] size : new int[][] { { 30, 20 }, { 31, 21 } }) {
+                    NDArray r = ai.djl.modality.cv.util.NDImageUtils.resize(img, size[0], size[1], ai.djl.modality.cv.Image.Interpolation.BILINEAR);
+                    assertEquals(packed && size[0] * size[1] * 3 % 4 == 0, ((JitnnNDArray) r).packed() != null, java.util.Arrays.toString(size));
+                    assertEquals(DataType.UINT8, r.getDataType());
+                    for (float x : r.toType(DataType.FLOAT32, false).div(255.0).toFloatArray()) {
+                        out.add(x);
+                    }
                 }
                 return out;
             }
         };
-        List<Float> expected = JitnnRuntime.with(Backend.REFERENCE, program);
-        long[] before = JitnnRuntime.transferStats();
-        List<Float> actual = JitnnRuntime.with(Backend.TORNADO, program);
-        long[] after = JitnnRuntime.transferStats();
-        assertEquals(expected.size(), actual.size());
-        int flips = 0;
-        for (int i = 0; i < expected.size(); i++) {
-            double d = Math.abs(expected.get(i) - actual.get(i));
-            if (d > 1e-5 * Math.max(1, Math.abs(expected.get(i)))) {
-                // uint8 resize outputs truncate: FP32 rounding near an integer may move one by 1/255
-                assertEquals(1 / 255.0, d, 1e-6, "value " + i);
-                flips++;
-            }
+        long[] t0 = JitnnRuntime.transferStats();
+        List<Float> unpacked = JitnnRuntime.with(Backend.TORNADO, () -> program.apply(false));
+        long[] t1 = JitnnRuntime.transferStats();
+        List<Float> packed = JitnnRuntime.with(Backend.TORNADO, () -> program.apply(true));
+        long[] t2 = JitnnRuntime.transferStats();
+        assertEquals(unpacked.size(), packed.size());
+        assertEquals(48 * 64 + 30 * 20 * 3 + 31 * 21 * 3, packed.size());
+        for (int i = 0; i < unpacked.size(); i++) {
+            assertEquals(Float.floatToRawIntBits(unpacked.get(i)), Float.floatToRawIntBits(packed.get(i)), "value " + i);
         }
-        assertTrue(flips <= 30 * 20 * 3 / 100, flips + " resize values off by one");
-        // the image goes up twice (two plans) as 48 * 64 * 3 / 4 words, never as one FP32 per value
-        long elements = after[5] - before[5];
-        assertTrue(elements < px.length, elements + " input elements uploaded for " + px.length + " bytes");
+        // the packed image goes up as 48 * 64 * 3 / 4 words per plan (three plans), the unpacked one as one FP32 per value
+        long packedElements = t2[5] - t1[5];
+        long unpackedElements = t1[5] - t0[5];
+        assertTrue(unpackedElements >= 3L * px.length, unpackedElements + " input elements uploaded unpacked");
+        // (both runs upload the same resize constants besides the image)
+        assertTrue(2 * packedElements < unpackedElements, packedElements + " input elements uploaded packed, " + unpackedElements + " unpacked");
     }
 
     @Test

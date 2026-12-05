@@ -173,11 +173,74 @@ class DjlEngineTest {
             assertArrayEquals(c.toFloatArray(), c.transpose(2, 0, 1).transpose(1, 2, 0).toFloatArray());
             assertEquals(c.get(1, 2, 3).getFloat(), c.transpose(2, 0, 1).get(3, 1, 2).getFloat());
             assertEquals(new Shape(4, 2, 3), c.transpose(2, 0, 1).getShape());
-            // results above HOST_RESULT_MAX values stay on the device path (operands of device work), same values
-            NDArray big = m.create(DjlWorkloads.resizeInput(2 * JitnnNDArray.HOST_RESULT_MAX, 1f), new Shape(2, JitnnNDArray.HOST_RESULT_MAX));
-            assertArrayEquals(java.util.Arrays.copyOfRange(big.toFloatArray(), JitnnNDArray.HOST_RESULT_MAX, 2 * JitnnNDArray.HOST_RESULT_MAX), big.get(1).toFloatArray());
             List<Float> reads = DjlWorkloads.ssdReads(null);
             assertTrue(reads.size() > 0 && reads.size() % 6 == 0);
+        }
+    }
+
+    @Test
+    void hostResultCapPicksThePath() {
+        int max = JitnnNDArray.HOST_RESULT_MAX;
+        try (NDManager m = NDManager.newBaseManager()) {
+            // slices: a row of exactly HOST_RESULT_MAX values runs on the host, a row of one more stays on the device path
+            for (int n : new int[] { max, max + 1 }) {
+                float[] v = DjlWorkloads.resizeInput(3 * n, 1f);
+                NDArray a = m.create(v, new Shape(3, n));
+                NDArray row = a.get(1);
+                assertEquals(n == max, onHost(row), "slice of " + n + " values on the host");
+                assertArrayEquals(java.util.Arrays.copyOfRange(v, n, 2 * n), row.toFloatArray());
+            }
+            // transposes: 64 x 64 = HOST_RESULT_MAX values on the host, 17 x 241 = HOST_RESULT_MAX + 1 on the device path
+            for (int[] d : new int[][] { { 64, 64 }, { 17, 241 } }) {
+                int n = d[0] * d[1];
+                float[] v = DjlWorkloads.resizeInput(n, 1f);
+                NDArray t = m.create(v, new Shape(d[0], d[1])).transpose();
+                assertEquals(n == max, onHost(t), "transpose of " + n + " values on the host");
+                float[] expected = new float[n];
+                for (int i = 0; i < d[0]; i++) {
+                    for (int j = 0; j < d[1]; j++) {
+                        expected[j * d[0] + i] = v[i * d[1] + j];
+                    }
+                }
+                assertArrayEquals(expected, t.toFloatArray());
+            }
+        }
+    }
+
+    private static boolean onHost(NDArray a) {
+        return ((JitnnNDArray) a).tensor().storage().isHostValid();
+    }
+
+    @Test
+    void transposeRejectsBadPermutations() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            // host data (the host path) and a device result (the device path) reject the same permutations
+            NDArray host = m.create(new float[] { 1, 2, 3, 4 }, new Shape(2, 2));
+            NDArray device = host.mul(2f);
+            for (NDArray a : new NDArray[] { host, device }) {
+                for (int[] axes : new int[][] { { 0, 0 }, { 1, 1 }, { 0, 1, 2 }, { 0 }, { 0, 2 } }) {
+                    org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> a.transpose(axes),
+                            java.util.Arrays.toString(axes));
+                }
+            }
+            assertArrayEquals(new float[] { 1, 3, 2, 4 }, host.transpose(1, 0).toFloatArray());
+            assertArrayEquals(new float[] { 1, 2, 3, 4 }, host.transpose(-2, -1).toFloatArray());
+        }
+    }
+
+    @Test
+    void masksATensorStillQueuedOnAnotherThread() throws Exception {
+        java.util.concurrent.ExecutorService other = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (NDManager m = NDManager.newBaseManager()) {
+            // x is recorded on this thread and not run yet; the other thread's trace is empty, so nothing there says
+            // x is waiting: the selection must not read x's storage (it has no contents) but stay lazy
+            NDArray x = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3)).mul(2f);
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            NDArray r = other.submit(() -> x.booleanMask(mask, 1)).get();
+            assertArrayEquals(new float[] { 2, 4, 6, 8, 10, 12 }, x.toFloatArray());
+            assertArrayEquals(new float[] { 2, 6, 8, 12 }, other.submit(() -> r.toFloatArray()).get());
+        } finally {
+            other.shutdown();
         }
     }
 

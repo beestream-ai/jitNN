@@ -208,8 +208,9 @@ public final class JitnnNDArray extends NDArrayAdapter {
     /**
      * The values of {@code t} when it is plain host data of at most {@link #HOST_OP_MAX} elements (FP32, the whole of
      * a storage whose host copy is current, not persistent, no gradient: the guard of {@link JitnnNDArrayEx#joinOnHost}),
-     * or null. With {@code computed}, also a tensor that is not on the host yet but that nothing recorded on this thread
-     * is waiting to compute (a plan output after a sync): it is copied to the host now, as a plan that read it would.
+     * or null. With {@code computed}, also a tensor that is not on the host yet but whose plan already ran and that
+     * nothing recorded on this thread is waiting for (a plan output after a sync): it is copied to the host now, as a
+     * plan that read it would.
      * Small operators on such data (DJL's SSD translator slices, transposes and masks the model's filtered outputs,
      * then reads them row by row) otherwise each run a plan that uploads the whole operand and reads the result back:
      * on the host the result is host data, the same values copied, and reading it needs no transfer.
@@ -223,7 +224,9 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (n == 0 || n > HOST_OP_MAX || s.isPersistent() || s.dtype() != DType.F32 || s.numel() != n || t.requiresGrad()) {
             return null;
         }
-        if (!s.isHostValid() && !(computed && ai.beestream.jitnn.JitnnRuntime.pending() == 0)) {
+        // computed: nothing recorded on this thread waits, and a plan already ran that holds the contents (a tensor
+        // still queued on another thread's trace has no contents yet, and reading it here would fail)
+        if (!s.isHostValid() && !(computed && ai.beestream.jitnn.JitnnRuntime.pending() == 0 && s.isComputed())) {
             return null;
         }
         return Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) s.host()).toHeapArray(), n);
@@ -1309,8 +1312,20 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public NDArray transpose(int... axes) {
         int[] order = axes.clone();
+        int r = shape.dimension();
+        if (order.length != r) {
+            throw new IllegalArgumentException("permutation of length " + order.length + " for rank " + r);
+        }
+        boolean[] seen = new boolean[r];
         for (int i = 0; i < order.length; i++) {
             order[i] = axis(order[i]);
+            if (order[i] < 0 || order[i] >= r) {
+                throw new IllegalArgumentException("axis " + axes[i] + " out of range for rank " + r);
+            }
+            if (seen[order[i]]) {
+                throw new IllegalArgumentException("repeated axis in permutation");
+            }
+            seen[order[i]] = true;
         }
         Tensor t = tensor();
         float[] v = t.numel() <= HOST_RESULT_MAX ? onHost(t, false) : null;

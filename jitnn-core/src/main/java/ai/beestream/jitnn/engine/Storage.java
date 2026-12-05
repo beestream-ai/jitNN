@@ -184,6 +184,30 @@ public final class Storage {
         return hostValid;
     }
 
+    /**
+     * True when the current contents exist: the host copy is current, or a plan that already ran holds them (for a
+     * persistent storage, a valid device copy). False for a result of work recorded but not run yet, on this thread
+     * or another, and for contents that are gone (released, or reused by a later execution).
+     */
+    public boolean isComputed() {
+        LOCK.lock();
+        try {
+            if (dropped || stale) {
+                return false;
+            }
+            if (hostValid) {
+                return true;
+            }
+            if (persistent) {
+                return !validOn.isEmpty();
+            }
+            CompiledTrace ct = boundTrace;
+            return ct != null && ct.bound[PlanRunner.indexOf(ct, this)] == this && boundExec == ct.executions;
+        } finally {
+            LOCK.unlock();
+        }
+    }
+
     /** The element type. */
     public DType dtype() {
         return dtype;
