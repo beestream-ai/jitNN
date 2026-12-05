@@ -75,6 +75,16 @@ class OnnxBucketOutputAccelTest {
         });
     }
 
+    @Test
+    void everyOutputOfTwoSameBucketRunsReadsBackInAnyOrder(@TempDir Path dir) throws Exception {
+        OnnxBucketOutputTest.twoRunsAnyReadOrder(dir, Backend.TORNADO);
+    }
+
+    @Test
+    void singleOutputOfTwoSameBucketRunsReadsBackInAnyOrder(@TempDir Path dir) throws Exception {
+        OnnxBucketOutputTest.singleOutputTwoRuns(dir, Backend.TORNADO);
+    }
+
     /** y = Relu(x), x and y FLOAT [batch, 4] with batch symbolic (ONNX protobuf written by hand). */
     private static Path reluModel(Path dir) throws java.io.IOException {
         byte[] shape = concat(field(1, field(2, "batch".getBytes())), field(1, varint(1, 4)));
