@@ -91,6 +91,16 @@ Everything else runs on jitNN's kernels, mostly because TornadoVM has no binding
 | `jitnn.native.attentionFp16` | `false` | cuDNN fused SDPA in FP32 inference (rounds q, k, v to FP16) |
 | `jitnn.native.approximateGelu` | `true` | let cuBLASLt's tanh GELU stand in for the exact GELU |
 
+### Long-running services
+
+`-Djitnn.native.cudnnFusedConv=all` times every cuDNN candidate kernel for each convolution
+shape, where the default times three. On an A100 80GB with TF32 and TornadoVM 8.2.0, ResNet-50
+inference ran 6.6% faster at batch 32 (10.83 to 10.12 ms) and 3.1% faster at batch 128
+(29.77 to 28.86 ms); batch 1 did not change. Timing eight candidates gained nothing. The cost is
+the first call of each new batch size: 0.5 s with three candidates, 4.6-12.4 s with all of them.
+Set it for a server that runs the same shapes for a long time; keep the default where first-call
+time matters.
+
 ## Numerics
 
 - **cuBLAS.** FP32 products are FP32 unless `jitnn.native.tf32=true`.
