@@ -277,21 +277,22 @@ against the code. The workflow can always be run by hand (Actions > PR tests > R
 
 The second job of a chain starts when the first ends, even if the first failed. In each job,
 `scripts/ci/accel-tests.sh <backend>` runs `./mvnw test -Paccel-tests` on the backend's device. It
-finds the SDK, writes its `tornado-argfile` if the SDK has never been run, and prints
-`tornado --devices`. It passes the data gates whose data it finds under `~/jitnn-data`, with a
+takes TornadoVM from Maven Central at the pom's `tornadovm.version`: the runtime, the backend's driver
+and its library modules, copied to `target/tornadovm/<version>-<backend>` with a `tornado-argfile`
+that adds every `tornado.*` module there. It then prints the TornadoVM devices. It passes the data gates whose data it finds under `~/jitnn-data`, with a
 warning for each gate it skips. Each job uploads its reports (`ci-reports/<backend>`). Jobs run only
 for branches of this repository, not for forks, because self-hosted runners execute the pull
 request's code. Draft pull requests are skipped until they are marked ready. The script also runs
 locally, after `./mvnw install`.
 
-Each runner needs a JDK 22+ and the TornadoVM 8.3.0 SDKs installed with SDKMAN!
-(`8.3.0-jdk22plus-cuda` and `-opencl` on Linux, `-metal` and `-opencl` on macOS). Run
-`scripts/ci/stage-test-data.sh` once on each runner. Repository variables override the defaults:
+Each runner needs a JDK 22+ and its GPU drivers (CUDA, OpenCL, Metal), but no TornadoVM SDK: a
+TornadoVM bump in the pom is all the runners need. Run `scripts/ci/stage-test-data.sh` once on each
+runner. Repository variables override the defaults:
 
 | Variable | Default |
 |---|---|
 | `JITNN_JAVA_HOME` | `~/.sdkman/candidates/java/current` |
-| `TORNADOVM_CUDA_HOME`, `TORNADOVM_OPENCL_LINUX_HOME`, `TORNADOVM_METAL_HOME`, `TORNADOVM_OPENCL_MAC_HOME` | `~/.sdkman/candidates/tornadovm/8.3.0-jdk22plus-<backend>` |
+| `TORNADOVM_CUDA_HOME`, `TORNADOVM_OPENCL_LINUX_HOME`, `TORNADOVM_METAL_HOME`, `TORNADOVM_OPENCL_MAC_HOME` | none: Maven Central's jars. Set one to run that backend on an installed SDK instead |
 | `JITNN_DEVICE_CUDA`, `JITNN_DEVICE_OPENCL_LINUX`, `JITNN_DEVICE_METAL`, `JITNN_DEVICE_OPENCL_MAC` | `0:0` |
 | `JITNN_DATA` | `~/jitnn-data` |
 | `JITNN_DEVICE_MEMORY` | `12GB` |
