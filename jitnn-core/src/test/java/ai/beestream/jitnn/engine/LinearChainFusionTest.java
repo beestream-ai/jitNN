@@ -36,4 +36,9 @@ class LinearChainFusionTest {
     void rewritesAndValuesOnTheCpuBackend() {
         LinearChainCases.check(Backend.CPU);
     }
+
+    @Test
+    void anotherWriterOfTheLayerOutputKeepsTheBias() {
+        LinearChainCases.checkOtherWriter(Backend.CPU);
+    }
 }

@@ -255,9 +255,13 @@ public final class Fusion {
             }
         }
         IdentityHashMap<Storage, List<Integer>> readers = new IdentityHashMap<>();
+        IdentityHashMap<Storage, Integer> writers = new IdentityHashMap<>();
         for (int i = 0; i < nodes.size(); i++) {
             for (Tensor t : nodes.get(i).inputs) {
                 readers.computeIfAbsent(t.storage(), k -> new ArrayList<>()).add(i);
+            }
+            for (Tensor t : nodes.get(i).outputs) {
+                writers.merge(t.storage(), 1, Integer::sum);
             }
         }
         IdentityHashMap<Storage, Chain> chainOf = new IdentityHashMap<>();
@@ -270,7 +274,8 @@ public final class Fusion {
         for (int pos = 0; pos < nodes.size(); pos++) {
             Node n = nodes.get(pos);
             if (!chainable(n)) {
-                if (biasLinear(n)) {
+                // a layer's output another node also writes (in place) is not given a bias move: the chain would add it to that value
+                if (biasLinear(n) && writers.get(n.out(0).storage()) == 1) {
                     linears.put(n.out(0).storage(), n);
                     linearSlot.put(n.out(0).storage(), order.size());
                 }
