@@ -206,6 +206,15 @@ public final class Conv2d implements Op {
     static final int WEIGHT_GROUPS = JitnnConfig.current().get(JitnnConfig.CONV_WEIGHT_GROUPS);
     static final int WEIGHT_MIN_CHUNK = JitnnConfig.current().get(JitnnConfig.CONV_WEIGHT_CHUNK);
 
+    /**
+     * Fewest reduction elements per K slice of a forward convolution's split-K
+     * ({@code -Djitnn.conv.splitKChunk}). Batch-one convolutions have few 64x64 output tiles (one to
+     * a few dozen work-groups), and each work-group's time grows with the 16-wide K tiles it walks
+     * through; smaller slices give more work-groups with fewer K tiles each, at the cost of more
+     * partials for {@link ConvKernels#sumSplitK} to read.
+     */
+    static final int SPLIT_CHUNK = Math.max(16, JitnnConfig.current().get(JitnnConfig.CONV_SPLIT_K_CHUNK));
+
     /** Fewest output positions per image for a pointwise convolution to run as one GEMM per image. */
     static final int POINTWISE_MIN_PLANE = 256;
 
@@ -421,7 +430,7 @@ public final class Conv2d implements Op {
         int tilesN = Emitter.ceilDiv(cout / gr, 64);
         int tilesM = Emitter.ceilDiv(m, 64);
         int kg = (cin / gr) * k * k;
-        int slices = MatMul.forwardSlices(tilesN * gr * tilesM, kg);
+        int slices = MatMul.forwardSlicesAtLeast(tilesN * gr * tilesM, kg, SPLIT_CHUNK);
         if (slices > 1) {
             // too few output tiles to fill the GPU: split the (ci, kh, kw) reduction, then sum with the epilogue
             int chunk = Emitter.ceilDiv(Emitter.ceilDiv(kg, slices), 16) * 16;

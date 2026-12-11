@@ -420,6 +420,9 @@ public final class JitnnConfig {
     /** {@code jitnn.conv.weightGroups}. */
     public static final Option<Integer> CONV_WEIGHT_GROUPS = integer("jitnn.conv.weightGroups", 256, KERNELS, "`256`", "the filter gradient is split over output positions until it reaches about this many work-groups");
 
+    /** {@code jitnn.conv.splitKChunk}. */
+    public static final Option<Integer> CONV_SPLIT_K_CHUNK = integer("jitnn.conv.splitKChunk", 32, KERNELS, "`32`", "forward convolutions on jitNN's implicit-GEMM kernels whose 64x64 output tiles leave the GPU idle split their reduction (input channels x kernel window) into slices of at least this many elements, up to `jitnn.splitK.groups` work-groups, summed in order with the epilogue; smaller slices give more work-groups and more partial sums to add (`64` is the old rule)");
+
     /** {@code jitnn.conv.weightChunk}. */
     public static final Option<Integer> CONV_WEIGHT_CHUNK = integer("jitnn.conv.weightChunk", 256, KERNELS, "`256`", "fewest output positions per slice of that split");
 

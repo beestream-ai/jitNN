@@ -140,11 +140,16 @@ public final class MatMul implements Op {
 
     /** As {@link #forwardSlices(int, int, int)} for {@code tiles} work-groups over a reduction of {@code k}. */
     static int forwardSlices(int tiles, int k) {
+        return forwardSlicesAtLeast(tiles, k, 64);
+    }
+
+    /** As {@link #forwardSlices(int, int)}, each slice keeping at least {@code minChunk} of K. */
+    static int forwardSlicesAtLeast(int tiles, int k, int minChunk) {
         if (!SPLIT_K) {
             return 1;
         }
         int slices = 1;
-        while (tiles * slices * 2 <= SPLIT_TARGET && k / (slices * 2) >= 64) {
+        while (tiles * slices * 2 <= SPLIT_TARGET && k / (slices * 2) >= minChunk) {
             slices *= 2;
         }
         return slices;
