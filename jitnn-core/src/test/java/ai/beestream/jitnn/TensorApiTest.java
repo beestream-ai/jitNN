@@ -23,7 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import uk.ac.manchester.tornado.api.types.arrays.ByteArray;
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+import uk.ac.manchester.tornado.api.types.arrays.ShortArray;
 
 /** Tensor methods the modules use instead of internals, on the reference backend. */
 class TensorApiTest {
@@ -56,6 +59,41 @@ class TensorApiTest {
             assertThrows(IllegalArgumentException.class, () -> Tensor.of(a, 4, 2));
             x.release();
             assertEquals(10, a.get(0), 0);
+            return null;
+        });
+    }
+
+    @Test
+    void ofIntArraySharesTheArray() {
+        JitnnRuntime.with(Backend.REFERENCE, () -> {
+            IntArray ids = IntArray.fromElements(3, 1, 4, 1, 5, 9);
+            Tensor t = Tensor.of(ids, 2, 3);
+            assertEquals(DType.I32, t.dtype());
+            assertArrayEquals(new int[] { 3, 1, 4, 1, 5, 9 }, t.toIntArray());
+            ids.set(5, 2);
+            assertArrayEquals(new int[] { 3, 1, 4, 1, 5, 2 }, Tensor.of(ids).toIntArray());
+            assertThrows(IllegalArgumentException.class, () -> Tensor.of(ids, 4));
+            assertThrows(IllegalArgumentException.class, () -> Tensor.of(new IntArray(0)));
+            return null;
+        });
+    }
+
+    @Test
+    void ofNativeArrayWithItsType() {
+        JitnnRuntime.with(Backend.REFERENCE, () -> {
+            // BF16 bits of 1, 2, -0.5 and 3
+            ShortArray bits = ShortArray.fromElements((short) 0x3F80, (short) 0x4000, (short) 0xBF00, (short) 0x4040);
+            Tensor b = Tensor.of(bits, DType.BF16, 2, 2);
+            assertEquals(DType.BF16, b.dtype());
+            assertArrayEquals(new float[] { 1, 2, -0.5f, 3 }, b.toFloatArray(), 0);
+            assertArrayEquals(new float[] { 2, 4, -1, 6 }, b.to(DType.F32).mul(2).toFloatArray(), 1e-6f);
+            FloatArray f = FloatArray.fromElements(1, 2, 3);
+            assertArrayEquals(new float[] { 1, 2, 3 }, Tensor.of(f, DType.F32).toFloatArray(), 0);
+            assertArrayEquals(new int[] { 7, 8 }, Tensor.of(IntArray.fromElements(7, 8), DType.I32, 2).toIntArray());
+            // the array class must hold the type, and block or FP8 data are weights
+            assertThrows(IllegalArgumentException.class, () -> Tensor.of(f, DType.BF16, 3));
+            assertThrows(IllegalArgumentException.class, () -> Tensor.of(bits, DType.BF16, 3));
+            assertThrows(IllegalArgumentException.class, () -> Tensor.of(new ByteArray(34), DType.Q8_0, 32));
             return null;
         });
     }

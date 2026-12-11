@@ -33,6 +33,7 @@ import ai.beestream.jitnn.ops.Unary;
 
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
 import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
 
 /**
  * An n-dimensional array. Operations are lazy on TornadoVM: they are recorded and run at the next
@@ -95,6 +96,40 @@ public final class Tensor implements AutoCloseable {
             throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
         }
         return new Tensor(s, Storage.ofHost(data, DType.F32, false));
+    }
+
+    /**
+     * An INT32 tensor (labels, indices) over the TornadoVM array {@code data} itself, without a copy:
+     * {@link #of(FloatArray, int...)} for int data.
+     */
+    public static Tensor of(IntArray data, int... dims) {
+        Shape s = dims.length == 0 && data.getSize() != 1 ? Shape.of(data.getSize()) : Shape.of(dims);
+        if (s.numel() != data.getSize() || data.getSize() == 0) {
+            throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
+        }
+        return new Tensor(s, Storage.ofHost(data, DType.I32, false));
+    }
+
+    /**
+     * A tensor of {@code dtype} over the TornadoVM array {@code data} itself, without a copy, as
+     * {@link #of(FloatArray, int...)}: for element types whose array class alone does not say the
+     * type, BF16 in a {@code ShortArray} say. The array class must be the one that holds
+     * {@code dtype} ({@code FloatArray} for F32, {@code IntArray} for I32, {@code HalfFloatArray} for
+     * F16, {@code ShortArray} for BF16) and its size must match {@code dims}. GGUF block and FP8
+     * weights go through {@link #quantized} and {@link #persistent(TornadoNativeArray, DType, int...)}.
+     */
+    public static Tensor of(TornadoNativeArray data, DType dtype, int... dims) {
+        if (dtype != DType.F32 && dtype != DType.I32 && dtype != DType.F16 && dtype != DType.BF16) {
+            throw new IllegalArgumentException(dtype + " tensors are weights: use Tensor.quantized or Tensor.persistent");
+        }
+        if (!Storage.holds(data, dtype)) {
+            throw new IllegalArgumentException(dtype + " tensor cannot be held in a " + data.getClass().getSimpleName());
+        }
+        Shape s = dims.length == 0 && data.getSize() != 1 ? Shape.of(data.getSize()) : Shape.of(dims);
+        if (s.numel() != data.getSize() || data.getSize() == 0) {
+            throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
+        }
+        return new Tensor(s, Storage.ofHost(data, dtype, false));
     }
 
     /**
