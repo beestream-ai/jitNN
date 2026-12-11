@@ -60,11 +60,12 @@ record TraceLayout(List<Node> nodes, List<Storage> slots, IdentityHashMap<Storag
         StringBuilder ids = new StringBuilder();
         for (int i = 0; i < slots.size(); i++) {
             Storage s = slots.get(i);
-            if (!s.persistent && !produced.contains(s) && s.lease == null && ++s.inputUses >= 2 && (long) s.numel * 4 >= PROMOTE_BYTES) {
+            if (!s.persistent && !s.borrowed && !produced.contains(s) && s.lease == null && ++s.inputUses >= 2 && (long) s.numel * 4 >= PROMOTE_BYTES) {
                 // a large host input read again (a dataset, a constant table): keep it on the device
                 // instead of copying it in on every execution. Not an array of the host pool (an
                 // intermediate of the CPU backend, an output detached from its plan): the pool takes
-                // it back while a plan would still hold it
+                // it back while a plan would still hold it. Nor an array of the caller's (Tensor.of): a
+                // plan would read a stale copy after the caller writes it, and could write into it
                 Engine.ensureHost(s);
                 s.persistent = true;
                 s.internal = false;

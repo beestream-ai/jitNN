@@ -93,6 +93,12 @@ public final class Storage {
     boolean dropped;
     /** The pool's claim on {@link #array} when the executor gave this storage an array of its own. */
     HostPool.Lease lease;
+    /**
+     * The array belongs to the caller ({@code Tensor.of} over a TornadoVM array): it is never made
+     * persistent, so it is copied into the plan's own buffer on every execution, and the engine never
+     * writes into it or hands it to a plan.
+     */
+    boolean borrowed;
 
     /**
      * Storage for {@code numel} elements of {@code dtype}, allocated when an operator first writes it.
@@ -115,6 +121,13 @@ public final class Storage {
         Storage s = new Storage(dtype, numel, persistent);
         s.array = array;
         s.hostValid = true;
+        return s;
+    }
+
+    /** Non-persistent host storage over {@code array}, which stays the caller's (see {@link #borrowed}). */
+    public static Storage ofCallerArray(TornadoNativeArray array, DType dtype) {
+        Storage s = ofHost(array, dtype, false);
+        s.borrowed = true;
         return s;
     }
 

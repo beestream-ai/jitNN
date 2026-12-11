@@ -86,16 +86,17 @@ public final class Tensor implements AutoCloseable {
     /**
      * An FP32 tensor over the TornadoVM array {@code data} itself, without a copy, in the shape
      * {@code dims} (a vector of all the values when no dims are given): plans read it as they read any
-     * host input. As with {@link #wrap(float[], int...)}, the array must not change until the operators
-     * that use it have run (at the next sync), and later reads of the tensor see later changes.
-     * Releasing the tensor never frees or reuses the array: it stays the caller's.
+     * host input, copying it into their own buffers each time they run. The array must not change until
+     * the operators that use it have run (at the next sync); operators recorded after a change see the
+     * new values. The engine never writes into the array, frees it or reuses it, except
+     * {@link #copyFrom}, which writes into it. It stays the caller's.
      */
     public static Tensor of(FloatArray data, int... dims) {
         Shape s = dims.length == 0 && data.getSize() != 1 ? Shape.of(data.getSize()) : Shape.of(dims);
         if (s.numel() != data.getSize() || data.getSize() == 0) {
             throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(data, DType.F32, false));
+        return new Tensor(s, Storage.ofCallerArray(data, DType.F32));
     }
 
     /**
@@ -107,7 +108,7 @@ public final class Tensor implements AutoCloseable {
         if (s.numel() != data.getSize() || data.getSize() == 0) {
             throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(data, DType.I32, false));
+        return new Tensor(s, Storage.ofCallerArray(data, DType.I32));
     }
 
     /**
@@ -129,7 +130,7 @@ public final class Tensor implements AutoCloseable {
         if (s.numel() != data.getSize() || data.getSize() == 0) {
             throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(data, dtype, false));
+        return new Tensor(s, Storage.ofCallerArray(data, dtype));
     }
 
     /**
@@ -137,11 +138,11 @@ public final class Tensor implements AutoCloseable {
      * inference, say): plans read it as they read any host input.
      */
     public static Tensor of(uk.ac.manchester.tornado.api.types.arrays.HalfFloatArray data, int... dims) {
-        Shape s = Shape.of(dims);
+        Shape s = dims.length == 0 && data.getSize() != 1 ? Shape.of(data.getSize()) : Shape.of(dims);
         if (s.numel() != data.getSize() || data.getSize() == 0) {
             throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(data, DType.F16, false));
+        return new Tensor(s, Storage.ofCallerArray(data, DType.F16));
     }
 
     /** {@link #wrap(float[], int...)} for int data. */
