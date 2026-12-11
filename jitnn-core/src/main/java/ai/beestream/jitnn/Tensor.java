@@ -83,6 +83,21 @@ public final class Tensor implements AutoCloseable {
     }
 
     /**
+     * An FP32 tensor over the TornadoVM array {@code data} itself, without a copy, in the shape
+     * {@code dims} (a vector of all the values when no dims are given): plans read it as they read any
+     * host input. As with {@link #wrap(float[], int...)}, the array must not change until the operators
+     * that use it have run (at the next sync), and later reads of the tensor see later changes.
+     * Releasing the tensor never frees or reuses the array: it stays the caller's.
+     */
+    public static Tensor of(FloatArray data, int... dims) {
+        Shape s = dims.length == 0 && data.getSize() != 1 ? Shape.of(data.getSize()) : Shape.of(dims);
+        if (s.numel() != data.getSize() || data.getSize() == 0) {
+            throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
+        }
+        return new Tensor(s, Storage.ofHost(data, DType.F32, false));
+    }
+
+    /**
      * An FP16 input over {@code data}, held without a copy (an FP16 image batch for half-precision
      * inference, say): plans read it as they read any host input.
      */

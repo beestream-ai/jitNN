@@ -9,6 +9,7 @@ A `Tensor` is an n-dimensional, contiguous, row-major array. Its `DType` is `F32
 
 ```java
 Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);   // data, then shape; int[] gives I32
+Tensor v = Tensor.of(floatArray, 2, 3);                          // over a TornadoVM FloatArray, no copy
 Tensor z = Tensor.zeros(4, 4);
 Tensor u = Tensor.uniform(42, -1, 1, 128, 784);                  // seed, range, shape; also Tensor.normal
 ```
