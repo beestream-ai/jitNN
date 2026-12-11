@@ -167,7 +167,7 @@ public final class OnnxModel {
 
     /**
      * A graph input or output: name, element type and dims (-1 for a symbolic dimension), with the
-     * symbolic dimensions' names ({@code dim_param}, null where a dimension has none or dims is null).
+     * symbolic dimensions' names ({@code dim_param}, null where a dimension has none or dims is null). Dims is null where the type has no shape (unknown rank); an empty array is a scalar.
      */
     public record ValueInfo(String name, int elemType, long[] dims, String[] dimNames) {
 
@@ -356,6 +356,7 @@ public final class OnnxModel {
         int elem = 0;
         List<Long> dims = new ArrayList<>();
         List<String> names = new ArrayList<>();
+        boolean[] shaped = new boolean[1];
         while (p.next()) {
             switch (p.field()) {
                 case 1 -> name = p.string();
@@ -368,6 +369,7 @@ public final class OnnxModel {
                                 switch (tt.field()) {
                                     case 1 -> elem = (int) tt.varint();
                                     case 2 -> {
+                                        shaped[0] = true;
                                         Proto shape = tt.message();
                                         while (shape.next()) {
                                             if (shape.field() == 1) {
@@ -400,6 +402,9 @@ public final class OnnxModel {
                 }
                 default -> p.skip();
             }
+        }
+        if (!shaped[0]) {
+            return new ValueInfo(name, elem, null, null);
         }
         return new ValueInfo(name, elem, dims.stream().mapToLong(Long::longValue).toArray(), names.toArray(new String[0]));
     }

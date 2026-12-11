@@ -37,4 +37,13 @@ class OnnxRewriteTest {
     void rewrittenBlocksMatchTheWrittenOutGraphOnTheCpu() {
         RewriteCases.check(Backend.CPU, 1e-5);
     }
+
+    @Test
+    void anUnshapedValueInfoHasNoDimsAndAScalarHasEmptyDims() {
+        // type {tensor_type {elem_type 1}} has no shape; with an empty shape message it is a scalar
+        OnnxModel.ValueInfo none = OnnxModel.valueInfo(new Proto(java.nio.ByteBuffer.wrap(new byte[] { 0x0A, 1, 'x', 0x12, 4, 0x0A, 2, 0x08, 1 })));
+        OnnxModel.ValueInfo scalar = OnnxModel.valueInfo(new Proto(java.nio.ByteBuffer.wrap(new byte[] { 0x0A, 1, 'x', 0x12, 6, 0x0A, 4, 0x08, 1, 0x12, 0 })));
+        org.junit.jupiter.api.Assertions.assertNull(none.dims());
+        org.junit.jupiter.api.Assertions.assertEquals(0, scalar.dims().length);
+    }
 }

@@ -16,6 +16,7 @@
 package ai.beestream.jitnn.onnx;
 
 import ai.beestream.jitnn.Backend;
+import ai.beestream.jitnn.JitnnConfig;
 import ai.beestream.jitnn.JitnnRuntime;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -31,5 +32,21 @@ class OnnxRewriteAccelTest {
     @Test
     void rewrittenBlocksMatchTheWrittenOutGraphOnTheDevice() {
         RewriteCases.check(Backend.TORNADO, 1e-5);
+    }
+
+    /** The rewrite's MASK_VALUE through the FP16 tensor-core attention kernel (FP32 with {@code jitnn.tf32Attention=on}): a fully masked row still averages v. */
+    @Test
+    void fullyMaskedRowsAverageVWithTf32Attention() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(JitnnRuntime.onCuda(), "the TF32 attention path is the CUDA tensor-core kernel");
+        String before = JitnnConfig.current().get(JitnnConfig.TF32_ATTENTION);
+        JitnnConfig.change(JitnnConfig.TF32_ATTENTION, "on");
+        try {
+            JitnnRuntime.reset();
+            // q, k and v are rounded to FP16 in that kernel: about 1e-3 relative
+            RewriteCases.checkFullyMaskedMean(Backend.TORNADO, 5e-3);
+        } finally {
+            JitnnConfig.change(JitnnConfig.TF32_ATTENTION, before);
+            JitnnRuntime.reset();
+        }
     }
 }
