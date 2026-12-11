@@ -105,10 +105,10 @@ backend problem.
 | `jitnn.conv.weightChunk` | `256` | fewest output positions per slice of that split |
 | `jitnn.rnn` | `fused` | LSTM layers of up to 512 hidden units and 256 batch rows run the whole sequence in one launch (forward and backward); `steps` launches tiled kernels per timestep, `simple` thread-per-cell kernels. GRU always runs per timestep (tiled, or thread-per-cell with `simple`) |
 | `jitnn.gguf.tiledRows` | `32` | GGUF weights: up to this many input rows use the quantised matrix-vector kernels; more rows dequantise and use the GEMM |
-| `jitnn.fuse` | `true` | fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU in the GEMM epilogue, add + ReLU |
+| `jitnn.fuse` | `true` | fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU (or FP32 ReLU) in the GEMM epilogue, add + ReLU |
 | `jitnn.channelsLast` | `true` | in inference, keep image tensors around convolutions, element-wise operators and casts in [N, H, W, C] after BatchNorm folding, converting only for operators that need [N, C, H, W] |
 | `jitnn.channelsLast.verbose` | `false` | log each remaining layout conversion and the operator that needs it |
-| `jitnn.fuse.elementwise` | `true` | chains of FP32 unary and binary operators with internal intermediates run as one generated kernel |
+| `jitnn.fuse.elementwise` | `true` | chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads |
 <!-- end generated -->
 
 ## Imported models and DJL
