@@ -442,7 +442,7 @@ public final class JitnnConfig {
     public static final Option<Boolean> FUSE_ELEMENTWISE = bool("jitnn.fuse.elementwise", true, KERNELS, "`true`", "chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads");
 
     /** {@code jitnn.onnx.rewrite}. */
-    public static final Option<Boolean> ONNX_REWRITE = bool("jitnn.onnx.rewrite", true, MODELS, "`true`", "`jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul by a constant (+ bias) into linear layers, the erf GELU chain into GELU, and attention chains into one attention operator");
+    public static final Option<Boolean> ONNX_REWRITE = bool("jitnn.onnx.rewrite", true, MODELS, "`true`", "`jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul by a constant (+ bias) into linear layers, the erf GELU chain into GELU, a written-out LayerNorm into one layer norm, and attention chains (an additive or a large-constant Where mask) into one attention operator");
 
     /** {@code jitnn.onnx.int8}. */
     public static final Option<Boolean> ONNX_INT8 = bool("jitnn.onnx.int8", true, MODELS, "`true`", "products of quantised models with a constant INT8 weight run in INT8 (tensor cores on CUDA), dequantised in the same kernel; `false` runs them in FP32");

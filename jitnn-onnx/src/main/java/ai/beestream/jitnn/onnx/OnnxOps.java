@@ -65,6 +65,22 @@ final class OnnxOps {
     }
 
     /** Input k as an FP32 tensor (device INT32 tensors, such as integer graph inputs, are converted). */
+    /** True when {@code mask} broadcasts to the scores [b, h, t, s] and is no larger than them. */
+    static boolean fitsScores(Tensor mask, int b, int h, int t, int s) {
+        if (mask.rank() > 4) {
+            return false;
+        }
+        int[] want = { b, h, t, s };
+        for (int i = 0; i < mask.rank(); i++) {
+            int m = mask.dim(i);
+            int w = want[4 - mask.rank() + i];
+            if (m != 1 && m != w) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static Tensor t(List<Value> in, int k) {
         Tensor x = in.get(k).tensor(true);
         return x.dtype() == DType.I32 ? x.to(DType.F32) : x;
@@ -770,10 +786,11 @@ final class OnnxOps {
             throw unsupported(n, in.size() + " operands");
         });
         HANDLERS.put(Rewrites.ATTENTION, (n, in) -> {
+            boolean bthd = n.attrInt("layout", 0) == Rewrites.BTHD;
             Tensor q = t(in, 0);
             Tensor k = n.attrInt("form", 0) == 1 ? t(in, 1) : t(in, 1).transpose(-2, -1);
             Tensor v = t(in, 2);
-            if (k.rank() != q.rank() || k.dim(-1) != q.dim(-1) || k.dim(-2) != v.dim(-2)) {
+            if (k.rank() != q.rank() || k.dim(-1) != q.dim(-1) || k.dim(bthd ? -3 : -2) != v.dim(bthd ? -3 : -2) || bthd && (q.rank() != 4 || !k.shape().equals(v.shape()))) {
                 throw new IllegalStateException("attention rewrite does not fit q " + q.shape() + ", k " + k.shape() + ", v " + v.shape()
                         + "; run with -Djitnn.onnx.rewrite=false and report the model");
             }
@@ -785,13 +802,38 @@ final class OnnxOps {
             for (int i = 0; i < q.rank() - 2; i++) {
                 rows *= q.dim(i);
             }
-            if (rows <= FUSED_ATTENTION_ROWS) {
+            // the fused kernels take a mask that broadcasts to the scores [.., T, S] without growing them
+            boolean maskFits = mask == null || q.rank() == 4 && fitsScores(mask, q.dim(0), bthd ? q.dim(2) : q.dim(1), bthd ? q.dim(1) : q.dim(2), bthd ? k.dim(1) : k.dim(2));
+            if (bthd) {
+                if (rows <= FUSED_ATTENTION_ROWS && maskFits) {
+                    return one(F.scaledDotProductAttentionBTHD(q, k, v, mask, false, scale));
+                }
+                q = q.permute(0, 2, 1, 3);
+                k = k.permute(0, 2, 1, 3);
+                v = v.permute(0, 2, 1, 3);
+            } else if (rows <= FUSED_ATTENTION_ROWS && (maskFits || q.rank() != 4)) {
                 return one(F.scaledDotProductAttention(q, k, v, mask, false, scale));
             }
             Tensor scores = q.matmul(k, false, true);
             Tensor p = mask == null ? F.attentionSoftmax(scores, scale, false)
                     : F.attentionSoftmax(scores.mul(scale).add(mask), 1.0f, false);
-            return one(p.matmul(v));
+            Tensor y = p.matmul(v);
+            return one(bthd ? y.permute(0, 2, 1, 3) : y);
+        });
+        // an additive attention mask from a Where condition: value where the condition holds, -0 elsewhere
+        HANDLERS.put(Rewrites.ATTENTION_MASK, (n, in) -> one(t(in, 0).ne(Tensor.scalar(0.0f)).mul(n.attrFloat("value", Rewrites.MASK_VALUE))));
+        HANDLERS.put(Rewrites.LAYER_NORM, (n, in) -> {
+            Tensor x = t(in, 0);
+            Tensor w = t(in, 1);
+            Tensor b = present(in, 2) ? t(in, 2) : null;
+            float eps = n.attrFloat("epsilon", 1e-5f);
+            if (w.numel() == x.dim(-1) && (b == null || b.numel() == x.dim(-1))) {
+                return one(F.layerNorm(x, w, b, eps));
+            }
+            // a weight or bias that broadcasts some other way: the written-out form
+            Tensor d = x.sub(x.mean(x.rank() - 1, true));
+            Tensor y = d.div(d.square().mean(x.rank() - 1, true).add(eps).sqrt()).mul(w);
+            return one(b == null ? y : y.add(b));
         });
         HANDLERS.put(Rewrites.LINEAR, (n, in) -> one(F.linear(t(in, 0), t(in, 1), present(in, 2) ? t(in, 2) : null)));
         HANDLERS.put("Gemm", (n, in) -> {

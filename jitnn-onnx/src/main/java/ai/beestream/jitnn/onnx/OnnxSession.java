@@ -132,6 +132,11 @@ public final class OnnxSession implements AutoCloseable {
         return model;
     }
 
+    /** The nodes this session runs, after the load-time rewrites (tests). */
+    List<Node> rewrittenNodes() {
+        return nodes;
+    }
+
     /** The names of the graph's inputs, in graph order. */
     public List<String> inputNames() {
         List<String> names = new ArrayList<>();
