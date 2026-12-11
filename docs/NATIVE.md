@@ -36,7 +36,7 @@ tasks compiled into plans.
 
 ## Requirements
 
-- **TornadoVM** 8.2.0 (or 8.1.0, without the fused epilogues), built with the CUDA or Metal backend
+- **TornadoVM** 8.3.0 (or 8.1.0, without the fused epilogues), built with the CUDA or Metal backend
   (`make jdk22plus BACKEND=cuda`). Its SDK includes the library modules and its `tornado-argfile`
   adds them. It loads the newest CUDA libraries first, which Blackwell GPUs (RTX 50 series) need:
   cuBLAS 12.0, found first on many systems, has no kernels for them.
@@ -94,7 +94,7 @@ Everything else runs on jitNN's kernels, mostly because TornadoVM has no binding
 ### Long-running services
 
 `-Djitnn.native.cudnnFusedConv=all` times every cuDNN candidate kernel for each convolution
-shape, where the default times three. On an A100 80GB with TF32 and TornadoVM 8.2.0, ResNet-50
+shape, where the default times three. On an A100 80GB with TF32 and TornadoVM 8.3.0, ResNet-50
 inference ran 6.6% faster at batch 32 (10.83 to 10.12 ms) and 3.1% faster at batch 128
 (29.77 to 28.86 ms); batch 1 did not change. Timing eight candidates gained nothing. The cost is
 the first call of each new batch size: 0.5 s with three candidates, 4.6-12.4 s with all of them.
