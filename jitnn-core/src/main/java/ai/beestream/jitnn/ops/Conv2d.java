@@ -48,13 +48,20 @@ public final class Conv2d implements Op {
     }
 
     public static Tensor apply(Tensor x, Tensor w, Tensor bias, int stride, int pad, int dil, int groups, boolean relu) {
+        check(x, w, stride, pad, dil, groups);
+        int h = x.dim(2);
+        int wd = x.dim(3);
+        int k = w.dim(2);
+        int oh = (h + 2 * pad - dil * (k - 1) - 1) / stride + 1;
+        int ow = (wd + 2 * pad - dil * (k - 1) - 1) / stride + 1;
+        return record(x, w, bias, stride, pad, dil, groups, relu, oh, ow, halfPath(x, w, stride, pad, dil, groups));
+    }
+
+    private static void check(Tensor x, Tensor w, int stride, int pad, int dil, int groups) {
         Checks.f32(x, w);
         Checks.rank(x, 4);
         Checks.rank(w, 4);
-        int n = x.dim(0);
         int cin = x.dim(1);
-        int h = x.dim(2);
-        int wd = x.dim(3);
         int cout = w.dim(0);
         int k = w.dim(2);
         if (w.dim(3) != k) {
@@ -66,8 +73,29 @@ public final class Conv2d implements Op {
         if (stride < 1 || pad < 0 || dil < 1) {
             throw new IllegalArgumentException("conv2d: bad stride/pad/dilation " + stride + "/" + pad + "/" + dil);
         }
-        int oh = (h + 2 * pad - dil * (k - 1) - 1) / stride + 1;
-        int ow = (wd + 2 * pad - dil * (k - 1) - 1) / stride + 1;
+    }
+
+    /**
+     * An inference convolution padded by {@code pad} before each spatial axis and by as much after it
+     * as an {@code oh x ow} output needs (TensorFlow's SAME padding when it is uneven): windows that
+     * reach past the input's end read zeros there. FP32, jitNN's implicit-GEMM or depthwise kernels
+     * (the library, Winograd and pointwise paths assume even padding).
+     */
+    public static Tensor apply(Tensor x, Tensor w, Tensor bias, int stride, int pad, int dil, int groups, boolean relu, int oh, int ow) {
+        check(x, w, stride, pad, dil, groups);
+        if (x.requiresGrad() || w.requiresGrad() || bias != null && bias.requiresGrad()) {
+            throw new IllegalArgumentException("conv2d: an explicit output size is for inference only");
+        }
+        return record(x, w, bias, stride, pad, dil, groups, relu, oh, ow, false);
+    }
+
+    private static Tensor record(Tensor x, Tensor w, Tensor bias, int stride, int pad, int dil, int groups, boolean relu, int oh, int ow, boolean half) {
+        int n = x.dim(0);
+        int cin = x.dim(1);
+        int h = x.dim(2);
+        int wd = x.dim(3);
+        int cout = w.dim(0);
+        int k = w.dim(2);
         if (oh < 1 || ow < 1) {
             throw new IllegalArgumentException("conv2d: output would be empty for input " + x.shape());
         }
@@ -78,7 +106,6 @@ public final class Conv2d implements Op {
             }
         }
         // half-precision inference: FP16 out where cuDNN or MLX runs the convolution in FP16; otherwise FP32
-        boolean half = halfPath(x, w, stride, pad, dil, groups);
         if (!half) {
             x = x.dtype() == DType.F16 ? x.to(DType.F32) : x;
             w = w.dtype() == DType.F16 ? w.to(DType.F32) : w;
@@ -108,6 +135,15 @@ public final class Conv2d implements Op {
     @Override
     public boolean acceptsHalf() {
         return true;
+    }
+
+    /**
+     * Whether a convolution's output is not the one its padding gives on both sides: padded more
+     * after each axis than before it ({@link #apply(Tensor, Tensor, Tensor, int, int, int, int, boolean, int, int)}).
+     */
+    static boolean uneven(int[] a) {
+        int span = a[DIL] * (a[K] - 1) + 1;
+        return a[OH] != (a[H] + 2 * a[PAD] - span) / a[STRIDE] + 1 || a[OW] != (a[W] + 2 * a[PAD] - span) / a[STRIDE] + 1;
     }
 
     static boolean depthwise(int[] a) {
@@ -362,17 +398,18 @@ public final class Conv2d implements Op {
             e.task(Emitter.grid1D(total), (g, id) -> g.task(id, ConvKernels::depthwiseForward, e.context(), x, w, out, bias, cout, h, wd, oh, ow, k, st, pd, dl, total, epilogue));
             return;
         }
-        if (ai.beestream.jitnn.natives.Libs.conv2d(e, x, w, out, a[BIAS] != 0 ? bias : null, a[N], cin, h, wd, cout, oh, ow, k, st, pd, dl, gr, epilogue)) {
+        boolean uneven = uneven(a);
+        if (!uneven && ai.beestream.jitnn.natives.Libs.conv2d(e, x, w, out, a[BIAS] != 0 ? bias : null, a[N], cin, h, wd, cout, oh, ow, k, st, pd, dl, gr, epilogue)) {
             return;
         }
-        if (pointwise(a)) {
+        if (!uneven && pointwise(a)) {
             // out[n] = W [cout, cin] x[n] [cin, OH OW], written straight into NCHW
             int plane = oh * ow;
             int ep = (a[BIAS] != 0 ? GemmKernels.ROW_BIAS : 0) | (a[RELU] != 0 ? GemmKernels.RELU : 0);
             pointwiseGemm(e, w, x, out, bias, cout, plane, cin, 0, ep, 0, cin * h * wd, a[N]);
             return;
         }
-        if (winograd(a, oh, ow)) {
+        if (!uneven && winograd(a, oh, ow)) {
             String rule = winograd4(a[N], oh, ow) ? "winograd4" : "winograd2";
             String v = ai.beestream.jitnn.engine.Autotune.choose(e, "conv3x3", a[N] + "x" + cin + "x" + h + "x" + wd + "o" + cout + "p" + pd, rule, "winograd4", "winograd2", "implicit");
             if (!v.equals("implicit")) {
@@ -455,6 +492,10 @@ public final class Conv2d implements Op {
     @Override
     public boolean cpu(Node node) {
         int[] a = node.iattr;
+        if (uneven(a)) {
+            // the CPU libraries take even padding: the reference
+            return false;
+        }
         return CpuKernels.conv2d(node.in(0), node.in(1), a[BIAS] != 0 ? node.in(2) : null, node.out(0), a[N], a[CIN], a[H], a[W], a[COUT], a[OH], a[OW], a[K], a[STRIDE], a[PAD],
                 a[DIL], a[GROUPS], a[RELU] != 0);
     }
