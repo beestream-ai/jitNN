@@ -155,6 +155,42 @@ class DjlEngineTest {
         }
     }
 
+    /**
+     * Words of random bytes and, per byte, its UINT8 and INT8 value; {@code count} values (a tail word when not a
+     * multiple of 4). Shared with the device test.
+     */
+    static Object[] randomPackedBytes(int count, long seed) {
+        java.util.Random r = new java.util.Random(seed);
+        byte[] b = new byte[(count + 3) / 4 * 4];
+        r.nextBytes(b);
+        int[] words = new int[b.length / 4];
+        float[] unsigned = new float[count];
+        float[] signed = new float[count];
+        for (int i = 0; i < b.length; i++) {
+            words[i / 4] |= (b[i] & 0xFF) << (8 * (i % 4));
+            if (i < count) {
+                unsigned[i] = b[i] & 0xFF;
+                signed[i] = b[i];
+            }
+        }
+        return new Object[] { words, unsigned, signed };
+    }
+
+    @Test
+    void unpacksAndPacksBytesExactly() {
+        for (int count : new int[] { 16, 1001 }) {
+            Object[] d = randomPackedBytes(count, count);
+            int[] words = (int[]) d[0];
+            Tensor w = Tensor.of(words, words.length);
+            assertArrayEquals((float[]) d[1], PackedBytes.unpack(w, count, false, new int[] { count }).toFloatArray());
+            assertArrayEquals((float[]) d[2], PackedBytes.unpack(w, count, true, new int[] { count }).toFloatArray());
+            // shape and the full words back
+            Tensor all = PackedBytes.unpack(w, words.length * 4, false, new int[] { words.length, 4 });
+            assertArrayEquals(new int[] { words.length, 4 }, all.shape().dims());
+            assertArrayEquals(words, PackedBytes.pack(all).toIntArray());
+        }
+    }
+
     @Test
     void slicesTransposesAndMasksHostDataOnTheHost() {
         try (NDManager m = NDManager.newBaseManager()) {

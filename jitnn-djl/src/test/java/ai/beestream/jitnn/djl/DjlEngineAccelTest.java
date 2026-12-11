@@ -179,6 +179,33 @@ class DjlEngineAccelTest {
     }
 
     @Test
+    void packedBytesUnpackAndPackInOneKernelEach() {
+        for (int count : new int[] { 16, 1001, 4096 }) {
+            Object[] d = DjlEngineTest.randomPackedBytes(count, count);
+            int[] words = (int[]) d[0];
+            for (boolean signed : new boolean[] { false, true }) {
+                java.util.function.Supplier<float[]> unpack = () -> PackedBytes.unpack(ai.beestream.jitnn.Tensor.of(words, words.length), count, signed, new int[] { count }).toFloatArray();
+                long[] k0 = JitnnRuntime.trafficStats();
+                float[] dev = JitnnRuntime.with(Backend.TORNADO, unpack);
+                long[] k1 = JitnnRuntime.trafficStats();
+                assertArrayEquals((float[]) d[signed ? 2 : 1], dev, count + (signed ? " INT8" : " UINT8"));
+                assertArrayEquals(JitnnRuntime.with(Backend.REFERENCE, unpack), dev);
+                assertEquals(1, k1[0] - k0[0], "plans");
+                assertEquals(1, k1[1] - k0[1], "kernels of the unpack plan");
+            }
+            if (count % 4 == 0) {
+                // unpack then pack in one plan: two kernels, the words back
+                long[] k0 = JitnnRuntime.trafficStats();
+                int[] back = JitnnRuntime.with(Backend.TORNADO,
+                        () -> PackedBytes.pack(PackedBytes.unpack(ai.beestream.jitnn.Tensor.of(words, words.length), count, false, new int[] { count / 4, 4 })).toIntArray());
+                long[] k1 = JitnnRuntime.trafficStats();
+                assertArrayEquals(words, back);
+                assertEquals(2, k1[1] - k0[1], "kernels of the unpack and pack plan");
+            }
+        }
+    }
+
+    @Test
     void packedBytesUploadOneBytePerValue() {
         byte[] px = new byte[48 * 64 * 3];
         float[] f = new float[px.length];

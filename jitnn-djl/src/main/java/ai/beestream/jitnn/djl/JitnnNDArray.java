@@ -133,49 +133,14 @@ public final class JitnnNDArray extends NDArrayAdapter {
         return p == null ? null : new JitnnNDArray(jm(), p, newShape, type);
     }
 
-    /**
-     * Values packed four to an INT32 word (value i in bits 8 (i % 4) to 8 (i % 4) + 7 of word i / 4), unpacked on the
-     * device as FP32 in the shape {@code dims}. The shift and mask amounts are made on the device from the first word
-     * (0 * w + c, one element, broadcast): host constants would be one more upload in every plan.
-     */
+    /** Packed bytes unpacked on the device as FP32 in the shape {@code dims} ({@link PackedBytes#unpack}, one kernel). */
     static Tensor unpack(Tensor words, int count, boolean signed, int[] dims) {
-        Tensor zero = words.to(DType.F32).narrow(0, 0, 1).mul(0f);
-        Tensor[] bytes = new Tensor[4];
-        for (int k = 0; k < 4; k++) {
-            Tensor b;
-            if (signed) {
-                // the byte moved to the top and shifted back down, which extends its sign
-                b = (k == 3 ? words : words.shiftLeft(intConstant(zero, 24 - 8 * k))).shiftRight(intConstant(zero, 24));
-            } else {
-                b = (k == 0 ? words : words.shiftRight(intConstant(zero, 8 * k))).bitwiseAnd(intConstant(zero, 255));
-            }
-            bytes[k] = b.to(DType.F32).unsqueeze(1);
-        }
-        Tensor v = Tensor.cat(1, bytes).reshape(-1);
-        if (v.numel() != count) {
-            v = v.narrow(0, 0, count);
-        }
-        return v.reshape(dims);
+        return PackedBytes.unpack(words, count, signed, dims);
     }
 
-    /**
-     * Integer values in [0, 255] (an FP32 tensor, {@code numel} a multiple of 4) packed four to an INT32 word on the
-     * device, for {@link #unpack}.
-     */
+    /** Integer values in [0, 255] (FP32, a multiple of 4) packed on the device for {@link #unpack} ({@link PackedBytes#pack}, one kernel). */
     static Tensor pack(Tensor v) {
-        int m = v.numel() / 4;
-        Tensor q = v.reshape(m, 4);
-        Tensor zero = q.narrow(0, 0, 1).narrow(1, 0, 1).reshape(1).mul(0f);
-        Tensor w = q.narrow(1, 0, 1).reshape(m).to(DType.I32);
-        for (int k = 1; k < 4; k++) {
-            w = w.bitwiseOr(q.narrow(1, k, 1).reshape(m).to(DType.I32).shiftLeft(intConstant(zero, 8 * k)));
-        }
-        return w;
-    }
-
-    /** An INT32 tensor of {@code zero}'s shape (one element) holding {@code c}, computed on the device from {@code zero} (FP32 zeros). */
-    private static Tensor intConstant(Tensor zero, int c) {
-        return zero.add((float) c).to(DType.I32);
+        return PackedBytes.pack(v);
     }
 
     /** The values of packed bytes, decoded on the host. */
