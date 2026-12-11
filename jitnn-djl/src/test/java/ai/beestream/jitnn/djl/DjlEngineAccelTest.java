@@ -206,6 +206,18 @@ class DjlEngineAccelTest {
     }
 
     @Test
+    void packedBytesEdgeValuesAndPackOnDevice() {
+        ai.beestream.jitnn.Tensor w = ai.beestream.jitnn.Tensor.of(DjlEngineTest.edgeWords(), 2);
+        for (boolean signed : new boolean[] { false, true }) {
+            float[] dev = JitnnRuntime.with(Backend.TORNADO, () -> PackedBytes.unpack(w, 6, signed, new int[] { 6 }).toFloatArray());
+            assertArrayEquals(signed ? DjlEngineTest.EDGE_SIGNED : DjlEngineTest.EDGE_UNSIGNED, dev, signed ? "INT8" : "UINT8");
+        }
+        float[] v = { 0, 1, 127, 128, 255, 128, 1, 0 };
+        int[] expect = { 0 | (1 << 8) | (127 << 16) | (128 << 24), 255 | (128 << 8) | (1 << 16) };
+        assertArrayEquals(expect, JitnnRuntime.with(Backend.TORNADO, () -> PackedBytes.pack(ai.beestream.jitnn.Tensor.of(v, 8)).toIntArray()));
+    }
+
+    @Test
     void packedBytesUploadOneBytePerValue() {
         byte[] px = new byte[48 * 64 * 3];
         float[] f = new float[px.length];

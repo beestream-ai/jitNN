@@ -159,6 +159,34 @@ class DjlEngineTest {
      * Words of random bytes and, per byte, its UINT8 and INT8 value; {@code count} values (a tail word when not a
      * multiple of 4). Shared with the device test.
      */
+    /** Edge bytes: signed -128, -1, 0, 127 and unsigned 0, 128, 255, 6 values (a tail of 2 in the second word). */
+    static int[] edgeWords() {
+        byte[] b = { -128, -1, 0, 127, 0, (byte) 128, (byte) 255, 0 };
+        int[] w = new int[2];
+        for (int i = 0; i < b.length; i++) {
+            w[i / 4] |= (b[i] & 0xFF) << (8 * (i % 4));
+        }
+        return w;
+    }
+
+    static final float[] EDGE_SIGNED = { -128, -1, 0, 127, 0, -128 };
+    static final float[] EDGE_UNSIGNED = { 128, 255, 0, 127, 0, 128 };
+
+    @Test
+    void unpacksEdgeBytesAndRejectsTooLargeCount() {
+        Tensor w = Tensor.of(edgeWords(), 2);
+        assertArrayEquals(EDGE_SIGNED, PackedBytes.unpack(w, 6, true, new int[] { 6 }).toFloatArray());
+        assertArrayEquals(EDGE_UNSIGNED, PackedBytes.unpack(w, 6, false, new int[] { 6 }).toFloatArray());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> PackedBytes.unpack(w, 9, false, new int[] { 9 }));
+    }
+
+    @Test
+    void packsValuesNotFromUnpack() {
+        float[] v = { 0, 1, 127, 128, 255, 128, 1, 0 };
+        int[] expect = { 0 | (1 << 8) | (127 << 16) | (128 << 24), 255 | (128 << 8) | (1 << 16) };
+        assertArrayEquals(expect, PackedBytes.pack(Tensor.of(v, 8)).toIntArray());
+    }
+
     static Object[] randomPackedBytes(int count, long seed) {
         java.util.Random r = new java.util.Random(seed);
         byte[] b = new byte[(count + 3) / 4 * 4];

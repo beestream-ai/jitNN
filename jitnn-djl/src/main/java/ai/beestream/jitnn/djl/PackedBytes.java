@@ -35,17 +35,16 @@ final class PackedBytes {
     private PackedBytes() {
     }
 
-    /** y[i] = byte i of the words (sign-extended when signed != 0), one thread per value. */
-    public static void unpackBytes(KernelContext kc, IntArray words, FloatArray y, int n, int signed) {
+    /** y[i] = byte i of the words (sign-extended when sgn != 0; not named signed, a C keyword), one thread per value. */
+    public static void unpackBytes(KernelContext kc, IntArray words, FloatArray y, int n, int sgn) {
         int i = kc.globalIdx;
         if (i < n) {
             int w = words.get(i >> 2);
             int s = (i & 3) << 3;
             int b;
-            if (signed != 0) {
-                b = (w << (24 - s)) >> 24;
-            } else {
-                b = (w >> s) & 255;
+            b = (w >> s) & 255;
+            if (sgn != 0) {
+                b = (b ^ 128) - 128;
             }
             y.set(i, (float) b);
         }
@@ -72,15 +71,18 @@ final class PackedBytes {
                 IntArray w = e.i32(n.in(0));
                 FloatArray y = e.f32(n.out(0));
                 int count = n.out(0).numel();
-                int signed = n.iattr[1];
-                e.task(Emitter.grid1D(count), (g, id) -> g.task(id, PackedBytes::unpackBytes, e.context(), w, y, count, signed));
+                int sgn = n.iattr[1];
+                e.task(Emitter.grid1D(count), (g, id) -> g.task(id, PackedBytes::unpackBytes, e.context(), w, y, count, sgn));
             })
             .reference(n -> {
                 IntArray w = (IntArray) n.in(0).storage().host();
                 FloatArray y = (FloatArray) n.out(0).storage().host();
                 for (int i = 0; i < n.out(0).numel(); i++) {
-                    int b = w.get(i >> 2) >> ((i & 3) * 8);
-                    y.set(i, n.iattr[1] != 0 ? (byte) b : b & 0xFF);
+                    int b = (w.get(i >> 2) >> ((i & 3) * 8)) & 255;
+                    if (n.iattr[1] != 0) {
+                        b = (b ^ 128) - 128;
+                    }
+                    y.set(i, b);
                 }
             })
             .build();
@@ -110,6 +112,9 @@ final class PackedBytes {
 
     /** The first {@code count} values of {@code words}, FP32, in the shape {@code dims}: one kernel. */
     static Tensor unpack(Tensor words, int count, boolean signed, int[] dims) {
+        if (count < 0 || count > 4L * words.numel()) {
+            throw new IllegalArgumentException("unpack: count " + count + " exceeds 4 * " + words.numel() + " words");
+        }
         return UNPACK.apply(new int[] { count, signed ? 1 : 0 }, null, words).reshape(dims);
     }
 
