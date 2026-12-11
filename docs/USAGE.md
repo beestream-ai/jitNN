@@ -3,11 +3,12 @@
 ## Tensors
 
 A `Tensor` is an n-dimensional, contiguous, row-major array. Its `DType` is `F32` (the default),
-`I32` (labels and indices), `F16` or `BF16` (mixed precision), `Q8_0`, `Q4_0`, `Q4_1`, `Q4_K`,
-`Q5_K` or `Q6_K` (GGUF quantised blocks, for weights) or `FP8_E4M3`/`FP8_E5M2`.
+`I32` (labels and indices), `F16` or `BF16` (mixed precision), `Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`,
+`Q5_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K` or `Q6_K` (GGUF quantised blocks, for weights) or
+`FP8_E4M3`/`FP8_E5M2`.
 
 ```java
-Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);   // data, then shape; int[] gives INT32
+Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);   // data, then shape; int[] gives I32
 Tensor z = Tensor.zeros(4, 4);
 Tensor u = Tensor.uniform(42, -1, 1, 128, 784);                  // seed, range, shape; also Tensor.normal
 ```
@@ -106,8 +107,10 @@ grouped-query attention) and `Bert` (encoder with MLM head). Functional forms in
 `ConvTranspose2d(in, out, kernel, stride, padding, outputPadding, dilation, groups, bias, seed)`
 (PyTorch weight layout [in, out/groups, k, k]), `Upsample(scale, bilinear, alignCorners)`
 (`F.interpolate` resizes to a given size), `LeakyReLU(slope)`, `Sigmoid`, `Tanh`, and
-`LSTM(input, hidden, layers, seed)` and `GRU(...)` (time-first [T, B, I]; `forward(x, h0, c0)`
-returns the sequence and final states). Models in `nn.models`: `Vae`, `Dcgan.Generator`,
+`LSTM(input, hidden, layers, seed)` and `GRU(...)` (time-first [T, B, I]; `forward(x)` returns the
+sequence; `LSTM.forward(x, h0, c0, lengths)` and `GRU.forward(x, h0, lengths)` return an `Output`
+record with the sequence `y` and the final states `h` (and `c`), where null initial states are zeros
+and null `lengths` means every sequence has all T steps). Models in `nn.models`: `Vae`, `Dcgan.Generator`,
 `Dcgan.Discriminator`, `UNet`, `CharRnn`. Losses in `F`: `mseLoss`, `binaryCrossEntropy`,
 `binaryCrossEntropyWithLogits` (each with a `Reduction`), `gaussianKl`. Noise drawn every step
 should take its seed as a tensor, so the step is replayed rather than recompiled:
@@ -203,7 +206,8 @@ positions skip padding. Task heads such as a classifier are read with `HfCheckpo
 `floats`, `unused()`). `Llama.fromHuggingFace` takes `model_type` llama, mistral (without a sliding
 window) and qwen2 (with q, k, v biases), grouped-query attention, tied or separate output weights,
 and linear or Llama 3.1 RoPE scaling (`rope_scaling`, or transformers 5's `rope_parameters`;
-`F.ropeHeads` and `Llama.ropeScaling` take a `Rope.Scaling`); for generation with a KV cache, see
+`F.ropeHeads` and `Llama.ropeScaling` take an `ai.beestream.jitnn.RopeScaling`, made with
+`RopeScaling.linear(factor)` or `RopeScaling.llama3(...)`); for generation with a KV cache, see
 [Text generation](#text-generation). Tokenizers: WordPiece with the BERT normaliser, and byte-level
 BPE (GPT-2, RoBERTa, and with the `Sequence`, `Digits` and regex `Split` pre-tokenizers and NFC/NFKC
 normalisers, SmolLM2 and Qwen2.5); Unigram and SentencePiece-style BPE are rejected. PyTorch `.bin`
@@ -268,7 +272,7 @@ scaler.update();                                   // reads the overflow flag, a
 ```
 
 The scale is uploaded with each step and overflow is detected on the device, so the step stays one
-plan. BF16 on OpenCL and Metal needs a TornadoVM with float-bit reinterpretation (TornadoVM#1141).
+plan.
 
 ### FP16 training
 
@@ -309,7 +313,11 @@ With `-Djitnn.profile=true` (and `-Djitnn.cudaGraph=false` on CUDA), `JitnnRunti
 
 ```java
 JitnnRuntime.startTrace();
-try (AutoCloseable r = JitnnRuntime.traceRange("step " + step)) { ... }
+try (AutoCloseable r = JitnnRuntime.traceRange("step " + step)) {
+    ...
+} catch (Exception e) {                            // AutoCloseable.close() declares Exception
+    throw new RuntimeException(e);
+}
 JitnnRuntime.stopTrace(Path.of("trace.json"));
 ```
 
@@ -467,7 +475,8 @@ Also available: `KNeighbors`, `Pca`, `LinearRegression` (least squares and ridge
 
 ## Quantised weights from GGUF files
 
-`Tensor.quantized` wraps the raw GGUF blocks of a weight [out, in], and `Gguf.linear` multiplies by
+`Tensor.quantized` wraps the raw GGUF blocks of a weight [out, in], and `Gguf.linear` (imported from
+`ai.beestream.jitnn.ops`, one of the classes of that package meant for applications) multiplies by
 it without expanding it (jitllm's kernels for up to 32 input rows, a dequantised copy beyond). The
 gradient reaches `x`, not the weight. Q8_0 uses the same call; `Gguf.dequantize(w)` gives FP32.
 `jitnn-gguf` reads files: `GgufFile.open` reads metadata and the tensor list, and `tensor(name)`
@@ -506,7 +515,8 @@ without `-Djitnn.device`; backend priorities choose it (e.g. `-Dtornado.cuda.pri
 
 ## FP8
 
-FP8 weights with a per-tensor scale, in a linear layer with an FP32 input:
+FP8 weights with a per-tensor scale, in a linear layer with an FP32 input (`Fp8` is imported from
+`ai.beestream.jitnn.ops`, one of the classes of that package meant for applications):
 
 ```java
 Tensor[] w8 = Fp8.quantize(weight, DType.FP8_E4M3);             // [FP8 weight, scale]
@@ -554,9 +564,8 @@ DistributedDataParallel: parameters are grouped, last layer first, into buckets 
 `bucketBytes`, each reduced on its own CUDA stream once its last gradient is final, and
 `averageGradients` only waits. Results are bit-identical to no overlap. Under CUDA graphs an
 all-reduce is waited for at the latest at the end of the TornadoVM task graph that started it;
-`-Djitnn.graph.maxTasks` (with a larger `-Dtornado.tvm.maxbytecodesize`) gives longer graphs. Ranks
-in one process need a TornadoVM whose CUDA backend unpins host memory off the plan threads
-(TornadoVM#1289). Other collectives reduce in `averageGradients`, which assumes one backward pass
+`-Djitnn.graph.maxTasks` (with a larger `-Dtornado.tvm.maxbytecodesize`) gives longer graphs. Other
+collectives reduce in `averageGradients`, which assumes one backward pass
 per step. `SyncBatchNorm2d(channels, collective, rank)` replaces `BatchNorm2d` with whole-batch
 statistics across ranks (one differentiable NCCL all-reduce per layer).
 
@@ -682,12 +691,14 @@ attention, FFTs and sparse products call cuBLAS, cuDNN, cuFFT and cuSPARSE on CU
 Metal, as library tasks inside the same compiled plans. `-Djitnn.native=cublas,cudnn` enables only
 the named libraries. A library that is missing or fails is reported once, and its operators keep
 jitNN's kernels. [NATIVE.md](NATIVE.md) lists what each library covers, its numerics (cuDNN
-convolutions use TF32 on Ampere unless `NVIDIA_TF32_OVERRIDE=0`) and its requirements.
+convolutions use TF32 on Ampere unless `jitnn.native.tf32` is off and jitNN can switch them to FP32,
+or `NVIDIA_TF32_OVERRIDE=0`) and its requirements.
 
 ## Backends
 
-`JitnnRuntime.backend()` is `TORNADO` when a TornadoVM runtime is on the class path, else `REFERENCE`,
-where the host runs each operator eagerly in double precision. `JitnnRuntime.with(Backend.REFERENCE, ...)`
+`JitnnRuntime.backend()` is `TORNADO` when a TornadoVM runtime is on the class path, else `CPU` when
+the JVM runs with `--add-modules jdk.incubator.vector`, else `REFERENCE`, where the host runs each
+operator eagerly in double precision. `JitnnRuntime.with(Backend.REFERENCE, ...)`
 runs a block on the reference, which is how the tests compare the two.
 
 ## Tests

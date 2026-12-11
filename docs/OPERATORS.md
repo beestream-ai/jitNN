@@ -57,7 +57,7 @@ Modules: `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool2d`, `
 | FP16 and BF16 tensors; casts (round to nearest even) | `LowPrecision.f32ToF16`, `f16ToF32`, `f32ToBF16`, `bf16ToF32` (BF16 as raw bits) | cast back to the input's type |
 | Half-precision GEMMs (FP16 or BF16 operands, FP32 accumulation and result), plain, batched and fused linear | `GemmKernels.gemm64F16`, `gemm64BF16`, `gemm64BatchedF16`, `gemm64BatchedBF16` (generated) | the products in the half type |
 | Autocast | casts at `F.linear`, `matmul` and attention | |
-| Gradient statistics for clipping and loss scaling: global norm, unscale-and-clip factor, overflow flag | `LowPrecision.sumSquaresFinite` (one per gradient, bit-pattern test) and `gradStats`; the optimiser kernels apply the factor and skip on overflow | |
+| Gradient statistics for clipping and loss scaling: global norm, unscale-and-clip factor, overflow flag | `MultiTensorKernels.sumSquaresFinite` (up to 8 gradients per launch, bit-pattern test) and `LowPrecision.gradStats`; the optimiser kernels apply the factor and skip on overflow | |
 
 `F.linear` takes any leading dimensions. Modules: `Embedding`, `LayerNorm`, `RMSNorm`,
 `MultiheadAttention`. Models: `GPT2`, `Llama` (Llama-style decoder), `Bert` (masked language modelling).
@@ -85,7 +85,7 @@ every step (VAE sampling, GAN latents) replays the compiled step. Modules: `Conv
 | Activations | ELU, SELU, CELU, Mish, Softsign, HardSigmoid, HardSwish, HardTanh, ThresholdedReLU, Cube, PReLU (shared or per-channel slope), RReLU | `ElementwiseKernels` codes (expm1 by Kahan's trick: TornadoMath has none); RReLU's slopes from Philox | fused gradient codes; PReLU's slope gradient by reduction |
 | Math and logic | sin, cos, tan, asin, acos, atan, sinh, cosh, asinh, acosh, atanh, erf, erfc, round (half to even), trunc, floor, ceil, sign, log1p, expm1, atan2; ne, le, logical and/or/xor/not; where; one-hot | element-wise codes; `where` and one-hot kernels | composed from the element-wise ops; comparisons and logic have none |
 | Losses | L1, Huber, smooth L1, NLL, hinge, squared hinge, cosine similarity and cosine proximity, Poisson NLL, MSLE, MAPE | composed | autograd |
-| Optimisers | AdaGrad, RMSProp (momentum, centred), AdaDelta, AdaMax, NAdam, AMSGrad; Nesterov already in SGD | `MultiTensorKernels` (generated, 3 or 4 tensors per launch) | |
+| Optimisers | AdaGrad, RMSProp (momentum, centred), AdaDelta, AdaMax, NAdam, AMSGrad; Nesterov already in SGD | `MultiTensorKernels` (generated, 4 parameters per launch) | |
 | Norms | GroupNorm, InstanceNorm, local response normalisation, weight normalisation | the row-norm kernel; `NormKernels.lrnForward` | `lrnBackward` (gathering); composed |
 | Spatial | Conv1D and Conv3D (grouped: one batched GEMM over the groups), general pooling (`F.pool`: max, average, LP over 1 to 3 axes, sizes per axis, asymmetric padding, dilation, ceil mode, padding excluded or counted), general convolution (`F.conv`: sizes per axis, asymmetric padding), adaptive avg/max pooling (1 to 3 axes), constant/reflect/replicate padding | `SpatialKernels`: N-D unfold (im2col) + the batched GEMM, adaptive pooling, padding | `fold`, adaptive and padding gradients, all gathering per input (deterministic) |
 | Scans and sorting | cumsum, cumprod, sort, argsort (stable) | `ScanKernels`: a scan per line; sort by rank | reverse cumsum; cumprod's exact with zeros; through the ranks |
@@ -236,7 +236,7 @@ needs no host read and stays inside a compiled plan. Kernels: `CompactKernels`.
 ## FP8
 
 `DType.FP8_E4M3` and `DType.FP8_E5M2` store OCP 8-bit floats, one byte per value, without their
-scale. `ops.Fp8` uses them as PyTorch uses its float8 types with `torch._scaled_mm`:
+scale. `ops.Fp8` (`ai.beestream.jitnn.ops.Fp8`, meant for applications) uses them as PyTorch uses its float8 types with `torch._scaled_mm`:
 
 | Function | Notes |
 |---|---|
@@ -259,9 +259,10 @@ FP8 values are decoded in portable code (`Fp8Kernels`); FP8 tensor-core instruct
 | `nn.SyncBatchNorm2d(channels, collective, rank)` | batch normalisation with the statistics of the batch over all ranks (needs `NcclCollective`) |
 | `ProcessGroup.run(devices, body)` | one thread per rank, rank r on `devices[r]` (several ranks may share a device); returns the ranks' results in rank order |
 | `JitnnRuntime.onDevice(spec, body)` | runs a block with this thread's plans on one device |
-| `nn.DataParallel(model, rank, collective)` | `broadcastParameters()` once, then `averageGradients()` after each backward pass (one collective for all gradients), as PyTorch's `DistributedDataParallel` |
+| `nn.DataParallel(model, rank, collective)` | `broadcastParameters()` once, then `averageGradients()` after each backward pass (one collective for all gradients), as PyTorch's `DistributedDataParallel`; `overlapGradients(bucketBytes)` overlaps the all-reduce with the backward pass |
 
-The ranks' plans run concurrently; the gradient all-reduce does not overlap the backward pass.
+The ranks' plans run concurrently; with `overlapGradients`, the gradient all-reduce overlaps the
+backward pass in buckets.
 
 ## ONNX models (`jitnn-onnx`)
 
@@ -273,7 +274,7 @@ its own protobuf reader and no third-party dependencies; external weight data ar
 
 | Family | Operators |
 |---|---|
-| Element-wise and activations | arithmetic, `Mod`, math functions, comparisons, logic, `BitShift`, `BitwiseAnd`, `BitwiseOr`, `BitwiseXor`, `BitwiseNot`, `Where`, `IsNaN`, `IsInf`, the common activations |
+| Element-wise and activations | arithmetic, `Mod`, `Abs`, `Neg`, `Sign`, `Reciprocal`, `Sqrt`, `Pow`, `Exp`, `Log`, `Erf`, `Sin`, `Cos`, `Tan`, `Floor`, `Ceil`, `Round` (no inverse or hyperbolic trigonometric functions except `Tanh`, though `OnnxExport` writes them), comparisons, logic, `BitShift`, `BitwiseAnd`, `BitwiseOr`, `BitwiseXor`, `BitwiseNot`, `Where`, `IsNaN`, `IsInf`, the common activations |
 | Products | `MatMul`, `Gemm`, `Einsum` (one or two operands, no ellipsis or diagonals) |
 | Convolution | `Conv` 1-D, 2-D and 3-D, grouped, sizes per axis, `ConvTranspose`; asymmetric and `SAME` padding |
 | Pooling | `MaxPool`, `AveragePool`, `LpPool` (sizes per axis, asymmetric pads, dilation, ceil mode, padding excluded or counted), `GlobalAveragePool`, `GlobalMaxPool` |
@@ -371,9 +372,8 @@ multibox operators, sparse arrays and strings. Operators jitNN lacks run on the 
 ## Not yet supported
 
 - General (non-symmetric) eigendecomposition; complex tensors outside the Fourier transforms.
-- FP8 tensor-core instructions; FP16 training end to end (training uses autocast with FP32
-  activations; `Autocast.enableHalf` is for inference).
+- FP8 tensor-core instructions; FP16 training with FP16 weights and optimiser state
+  (`Autocast.enableHalf` training keeps FP32 master weights and mostly FP32 activation gradients).
 - GGUF's IQ formats: `jitnn-gguf` loads them only as raw bytes.
-- Gradient all-reduce overlapped with the backward pass.
 - Metal runs of the operators from "Generative and recurrent models" on.
 
