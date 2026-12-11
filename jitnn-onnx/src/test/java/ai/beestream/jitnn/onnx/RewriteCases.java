@@ -49,7 +49,11 @@ final class RewriteCases {
 
     /** One encoder block's shape and the pattern variations. */
     record Block(String name, int batch, int tokens, int heads, int headDim, float maskConst, long softmaxAxis, boolean headLayout, boolean normBias, int weightSize,
-            float[] mask, boolean fused, boolean normsFused) {
+            float[] mask, boolean fused, boolean normsFused, int maskRank) {
+        Block(String name, int batch, int tokens, int heads, int headDim, float maskConst, long softmaxAxis, boolean headLayout, boolean normBias, int weightSize, float[] mask,
+                boolean fused, boolean normsFused) {
+            this(name, batch, tokens, heads, headDim, maskConst, softmaxAxis, headLayout, normBias, weightSize, mask, fused, normsFused, 4);
+        }
     }
 
     static List<Block> blocks() {
@@ -57,8 +61,18 @@ final class RewriteCases {
         List<Block> all = new ArrayList<>();
         all.add(new Block("[B, T, H, d] attention, padded keys, axis 3", 1, 6, 4, 4, min, 3, true, true, 0, new float[] { 1, 1, 1, 1, 0, 0 }, true, true));
         all.add(new Block("every key masked", 1, 5, 4, 4, min, 3, true, true, 0, new float[] { 0, 0, 0, 0, 0 }, true, true));
-        all.add(new Block("batch x heads above the fused limit", 3, 5, 12, 4, min, -1, true, true, 0,
+        // [B, T, H, d] layout: B x H = 36 above the fused limit of 32 while B x T = 15 is below (the permute fallback)
+        all.add(new Block("[B, T, H, d] batch x heads above the fused limit", 3, 5, 12, 4, min, -1, true, true, 0,
                 new float[] { 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1 }, true, true));
+        // B x T = 40 above 32 while B x H = 4 is below: stays fused
+        float[] longMask = new float[40];
+        java.util.Arrays.fill(longMask, 1f);
+        longMask[3] = 0f;
+        longMask[27] = 0f;
+        all.add(new Block("[B, T, H, d] many tokens, few heads", 2, 20, 2, 4, min, -1, true, true, 0, longMask, true, true));
+        all.add(new Block("[B, H, T, d] batch x heads above the fused limit", 3, 5, 12, 4, min, -1, false, true, 0,
+                new float[] { 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 1, 0, 1 }, true, true));
+        all.add(new Block("rank-5 mask: axis 3 is not the last, attention kept", 1, 6, 4, 4, min, 3, true, true, 0, new float[] { 1, 1, 1, 1, 0, 0 }, false, true, 5));
         all.add(new Block("[B, H, T, d] attention, axis -1", 2, 7, 2, 8, min, -1, false, true, 0, new float[] { 1, 1, 1, 1, 1, 0, 0, 1, 1, 0, 1, 1, 1, 1 }, true, true));
         all.add(new Block("mask constant not large: attention kept", 1, 6, 4, 4, -100f, 3, true, true, 0, new float[] { 1, 1, 1, 0, 1, 0 }, false, true));
         all.add(new Block("axis 3 without the head permutations: attention kept", 1, 6, 4, 4, min, 3, false, true, 0, new float[] { 1, 1, 0, 1, 1, 1 }, false, true));
@@ -86,6 +100,10 @@ final class RewriteCases {
                     assertEquals(b.headLayout() ? Rewrites.BTHD : 0, att.attrInt("layout", -1), b.name() + ": layout");
                     assertEquals(b.headLayout() ? 0 : 4, count(ops, "Transpose"), b.name() + ": transposes left " + ops);
                 }
+                if (b.maskRank() == 5) {
+                    // structural only: the engine cannot run the rank-5 graph as written either
+                    return null;
+                }
                 Map<String, Tensor> in = inputs(b);
                 float[] want = plain.run(in).get("y").toFloatArray();
                 float[] got = rewritten.run(in).get("y").toFloatArray();
@@ -97,6 +115,108 @@ final class RewriteCases {
                 return null;
             });
         }
+        checkSharedScale(backend, tol);
+        checkFullyMaskedMean(backend, tol);
+    }
+
+    /** Where-masked attention with every key of every row masked: the rewritten graph returns mean(v) over the keys. */
+    static void checkFullyMaskedMean(Backend backend, double tol) {
+        JitnnRuntime.with(backend, () -> {
+            Map<String, TensorData> init = new LinkedHashMap<>();
+            List<Node> nodes = new ArrayList<>();
+            floats(init, "zero", new long[0], 0f);
+            floats(init, "maskmin", new long[0], -Float.MAX_VALUE);
+            longs(init, "maskshape", new long[] { 4 }, 0, 1, 1, -1);
+            node(nodes, "MatMul", List.of("q", "kt"), "scores");
+            node(nodes, "Equal", List.of("mask", "zero"), "eq");
+            node(nodes, "Reshape", List.of("eq", "maskshape"), "eq_r");
+            node(nodes, "Shape", List.of("scores"), "scores_shape");
+            node(nodes, "Expand", List.of("eq_r", "scores_shape"), "eq_e");
+            node(nodes, "Cast", List.of("eq_e"), "eq_b", Map.of("to", new Attribute("to", 2, 0, OnnxModel.BOOL, null, null, null, null, null)));
+            node(nodes, "Where", List.of("eq_b", "maskmin", "scores"), "masked");
+            node(nodes, "Softmax", List.of("masked"), "probs", Map.of("axis", new Attribute("axis", 2, 0, -1, null, null, null, null, null)));
+            node(nodes, "MatMul", List.of("probs", "v"), "y");
+            List<ValueInfo> ins = List.of(new ValueInfo("q", OnnxModel.FLOAT, new long[] { 1, 2, 3, 4 }), new ValueInfo("kt", OnnxModel.FLOAT, new long[] { 1, 2, 4, 5 }),
+                    new ValueInfo("v", OnnxModel.FLOAT, new long[] { 1, 2, 5, 4 }), new ValueInfo("mask", OnnxModel.FLOAT, new long[] { 1, 5 }));
+            OnnxSession s = OnnxSession.of(OnnxModel.of(new OnnxModel.Graph("masked", nodes, init, ins, List.of(new ValueInfo("y", OnnxModel.FLOAT, null))), Map.of("", 11L)), false);
+            List<String> ops = new ArrayList<>();
+            s.rewrittenNodes().forEach(n -> ops.add(n.opType()));
+            assertEquals(1, count(ops, Rewrites.ATTENTION_MASK), "fully masked: " + ops);
+            Random r = new Random(3);
+            float[] q = random(r, 24, 1.0);
+            float[] kt = random(r, 40, 1.0);
+            float[] v = random(r, 40, 1.0);
+            float[] y = s.run(Map.of("q", Tensor.of(q, 1, 2, 3, 4), "kt", Tensor.of(kt, 1, 2, 4, 5), "v", Tensor.of(v, 1, 2, 5, 4), "mask", Tensor.of(new float[5], 1, 5))).get("y")
+                    .toFloatArray();
+            for (int h = 0; h < 2; h++) {
+                for (int t = 0; t < 3; t++) {
+                    for (int c = 0; c < 4; c++) {
+                        float mean = 0;
+                        for (int j = 0; j < 5; j++) {
+                            mean += v[(h * 5 + j) * 4 + c] / 5;
+                        }
+                        float got = y[(h * 3 + t) * 4 + c];
+                        assertTrue(Math.abs(got - mean) <= tol * Math.max(1, Math.abs(mean)), "fully masked on " + backend + ": head " + h + " row " + t + " col " + c + " expected " + mean + " got " + got);
+                    }
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
+     * LayerNorm with a one-element weight and no bias whose Mul output feeds the scores MatMul: the
+     * attention rewrite must not take that Mul as a scale and read the Div the layer norm removed.
+     */
+    static void checkSharedScale(Backend backend, double tol) {
+        JitnnRuntime.with(backend, () -> {
+            OnnxSession rewritten = OnnxSession.of(sharedScaleModel(false), false);
+            OnnxSession plain = OnnxSession.of(sharedScaleModel(true), false);
+            List<String> ops = new ArrayList<>();
+            rewritten.rewrittenNodes().forEach(n -> ops.add(n.opType()));
+            assertEquals(1, count(ops, Rewrites.LAYER_NORM), "shared scale: layer norms " + ops);
+            assertEquals(1, count(ops, Rewrites.ATTENTION), "shared scale: attention " + ops);
+            Random r = new Random(5);
+            float[] x = new float[16];
+            for (int i = 0; i < x.length; i++) {
+                x[i] = (float) r.nextGaussian();
+            }
+            Map<String, Tensor> in = Map.of("x", Tensor.of(x, 1, 4, 4));
+            float[] want = plain.run(in).get("y").toFloatArray();
+            float[] got = rewritten.run(in).get("y").toFloatArray();
+            for (int i = 0; i < want.length; i++) {
+                assertTrue(Float.isFinite(got[i]) && Math.abs(want[i] - got[i]) <= tol * Math.max(1, Math.abs(want[i])), "shared scale on " + backend + ": element " + i + " expected "
+                        + want[i] + " got " + got[i]);
+            }
+            return null;
+        });
+    }
+
+    private static OnnxModel sharedScaleModel(boolean plain) {
+        Map<String, TensorData> init = new LinkedHashMap<>();
+        List<Node> nodes = new ArrayList<>();
+        List<ValueInfo> outs = new ArrayList<>(List.of(new ValueInfo("y", OnnxModel.FLOAT, null)));
+        floats(init, "two", new long[0], 2f);
+        floats(init, "eps", new long[0], 1e-12f);
+        floats(init, "lnw", new long[] { 1 }, 0.7f);
+        List<ValueInfo> ins = List.of(new ValueInfo("x", OnnxModel.FLOAT, new long[] { 1, 4, 4 }));
+        node(nodes, "ReduceMean", List.of("x"), "ln_mean", ints("axes", -1));
+        node(nodes, "Sub", List.of("x", "ln_mean"), "ln_d");
+        node(nodes, "Pow", List.of("ln_d", "two"), "ln_sq");
+        node(nodes, "ReduceMean", List.of("ln_sq"), "ln_var", ints("axes", -1));
+        node(nodes, "Add", List.of("ln_var", "eps"), "ln_ve");
+        node(nodes, "Sqrt", List.of("ln_ve"), "ln_std");
+        node(nodes, "Div", List.of("ln_d", "ln_std"), "ln_norm");
+        node(nodes, "Mul", List.of("ln_norm", "lnw"), "z");
+        node(nodes, "Transpose", List.of("x"), "xt", ints("perm", 0, 2, 1));
+        node(nodes, "MatMul", List.of("z", "xt"), "scores");
+        node(nodes, "Softmax", List.of("scores"), "probs", Map.of("axis", new Attribute("axis", 2, 0, -1, null, null, null, null, null)));
+        node(nodes, "MatMul", List.of("probs", "x"), "y");
+        if (plain) {
+            outs.add(new ValueInfo("ln_d", OnnxModel.FLOAT, null));
+            outs.add(new ValueInfo("scores", OnnxModel.FLOAT, null));
+        }
+        return OnnxModel.of(new OnnxModel.Graph("shared", nodes, init, ins, outs), Map.of("", 11L));
     }
 
     private static int count(List<String> ops, String op) {
@@ -134,7 +254,7 @@ final class RewriteCases {
         floats(init, "maskmin", new long[0], b.maskConst());
         longs(init, "heads", new long[] { 4 }, 0, -1, h, d);
         longs(init, "merged", new long[] { 3 }, 0, -1, dim);
-        longs(init, "maskshape", new long[] { 4 }, 0, 1, 1, -1);
+        longs(init, "maskshape", new long[] { b.maskRank() }, b.maskRank() == 5 ? new long[] { 0, 1, 1, 1, -1 } : new long[] { 0, 1, 1, -1 });
         for (String w : new String[] { "wq", "wk", "wv", "wo" }) {
             floats(init, w, new long[] { dim, dim }, random(r, dim * dim, 0.3));
             floats(init, w + "b", new long[] { dim }, random(r, dim, 0.1));

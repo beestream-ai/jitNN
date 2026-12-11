@@ -57,15 +57,17 @@ final class Rewrites {
      * scores + (cond ? MASK_VALUE : -0). Above the fused kernels' cut-off for an excluded key, so a
      * row with every key masked averages v (as the softmax of equal scores does); a key that is
      * masked in a row with any unmasked key gets weight exp(MASK_VALUE + s - max) = 0, as exp(c - max)
-     * = 0 in the original.
+     * = 0 in the original. Must stay above every Flash kernel's masked-key cut-off, the highest being
+     * FlashMma's -1e38 (the others use -3e38), so that scores * scale + MASK_VALUE (|score * scale| < 1e37
+     * keeps it above -1e38 and rounds to MASK_VALUE) is not dropped in a fully masked row.
      */
-    static final float MASK_VALUE = -1.0e38f;
+    static final float MASK_VALUE = -5.0e37f;
     static final float MASK_LIMIT = -1.0e30f;
 
     private Rewrites() {
     }
 
-    static List<Node> apply(List<Node> nodes, Map<String, Value> constants, Set<String> graphOutputs, boolean half) {
+    static List<Node> apply(List<Node> nodes, Map<String, Value> constants, Set<String> graphOutputs, Map<String, Integer> inputRanks, boolean half) {
         Map<String, Integer> uses = new HashMap<>();
         Map<String, Node> producer = new HashMap<>();
         for (Node n : nodes) {
@@ -118,7 +120,7 @@ final class Rewrites {
                 }
             }
             if (n.opType().equals("Softmax") && !replaced.containsKey(n)) {
-                attention(n, producer, consumer, uses, constants, dropped, replaced);
+                attention(n, producer, consumer, uses, constants, inputRanks, dropped, replaced);
             }
             if (n.opType().equals("ReduceMean") && !dropped.contains(n) && !replaced.containsKey(n)) {
                 layerNorm(n, consumer, readers, uses, constants, dropped, replaced);
@@ -152,8 +154,13 @@ final class Rewrites {
      * x when {@code name} is Mul(x, c) or Div(x, c) with a constant scalar c (single use): [x, c] or
      * [x, 1 / c]; else [name, 1].
      */
-    private static Object[] unscale(String name, Map<String, Node> producer, Map<String, Node> consumer, Map<String, Value> constants, List<Node> used) {
+    private static Object[] unscale(String name, Map<String, Node> producer, Map<String, Node> consumer, Map<String, Value> constants, List<Node> used,
+            Set<Node> dropped, Map<Node, Node> replaced) {
         Node m = producer.get(name);
+        if (m != null && (dropped.contains(m) || replaced.containsKey(m))) {
+            // another rewrite (the layer norm) owns this node: its operands may be gone
+            return new Object[] { name, 1.0f };
+        }
         if (m != null && m.opType().equals("Mul") && consumer.containsKey(name)) {
             float c1 = scalarConst(constants, m.input(1));
             float c0 = scalarConst(constants, m.input(0));
@@ -190,10 +197,13 @@ final class Rewrites {
      * available there; an {@link #ATTENTION_MASK} node takes the Where's.
      */
     private static void attention(Node softmax, Map<String, Node> producer, Map<String, Node> consumer, Map<String, Integer> uses, Map<String, Value> constants,
-            Set<Node> dropped, Map<Node, Node> replaced) {
-        // axis 3 is the last axis only for rank-4 scores: taken when the [B, T, H, d] transposes show that rank
+            Map<String, Integer> inputRanks, Set<Node> dropped, Map<Node, Node> replaced) {
+        // axis 3 is the last axis only for a rank-4 Softmax input (scores, mask and condition included)
         long axis = softmax.attrInt("axis", -1);
         if (axis != -1 && axis != 3) {
+            return;
+        }
+        if (axis == 3 && rank(softmax.input(0), producer, constants, inputRanks, 0) != 4) {
             return;
         }
         String sIn = softmax.input(0);
@@ -266,8 +276,8 @@ final class Rewrites {
             return;
         }
         List<Node> used = new ArrayList<>();
-        Object[] qa = unscale(before.input(0), producer, consumer, constants, used);
-        Object[] kb = unscale(before.input(1), producer, consumer, constants, used);
+        Object[] qa = unscale(before.input(0), producer, consumer, constants, used, dropped, replaced);
+        Object[] kb = unscale(before.input(1), producer, consumer, constants, used, dropped, replaced);
         float scale = (float) qa[1] * (float) kb[1];
         String q = (String) qa[0];
         String kt = (String) kb[0];
@@ -313,6 +323,16 @@ final class Rewrites {
                 }
             }
         }
+        for (String in : new String[] { q, k, v, mask }) {
+            Node p = in == null ? null : producer.get(in);
+            if (p != null && dropped.contains(p) && !replaced.containsKey(p)) {
+                // a value another rewrite removed
+                if (where != null) {
+                    replaced.remove(where);
+                }
+                return;
+            }
+        }
         dropped.add(before);
         dropped.add(softmax);
         if (add != null) {
@@ -333,6 +353,62 @@ final class Rewrites {
             ins.add(mask);
         }
         replaced.put(pv, new Node(softmax.name(), ATTENTION, "", ins, outs, attrs));
+    }
+
+    private static final java.util.Set<String> BROADCAST = java.util.Set.of("Add", "Sub", "Mul", "Div", "Pow", "Equal", "And", "Or", "Max", "Min", "Where");
+    private static final java.util.Set<String> UNARY = java.util.Set.of("Cast", "Not", "Identity", "Neg", "Sqrt", "Exp", "Erf", "Softmax");
+
+    /** The rank of {@code name} when the graph fixes it (inputs, constants, shape-preserving and broadcasting ops), else -1. */
+    private static int rank(String name, Map<String, Node> producer, Map<String, Value> constants, Map<String, Integer> inputRanks, int depth) {
+        Integer known = inputRanks.get(name);
+        if (known != null) {
+            return known;
+        }
+        Value c = constants.get(name);
+        if (c != null) {
+            return c.dims == null ? -1 : c.dims.length;
+        }
+        Node n = producer.get(name);
+        if (n == null || depth > 64) {
+            return -1;
+        }
+        String op = n.opType();
+        if (op.equals("Transpose")) {
+            long[] perm = n.attrInts("perm", null);
+            return perm != null ? perm.length : rank(n.input(0), producer, constants, inputRanks, depth + 1);
+        }
+        if (op.equals("Reshape") && n.inputs().size() == 2) {
+            Value s = constants.get(n.input(1));
+            return s == null || s.dims == null || s.dims.length != 1 ? -1 : (int) s.dims[0];
+        }
+        if (op.equals("Expand") && n.inputs().size() == 2) {
+            int a = rank(n.input(0), producer, constants, inputRanks, depth + 1);
+            Node sh = producer.get(n.input(1));
+            int b;
+            if (sh != null && sh.opType().equals("Shape") && sh.inputs().size() == 1 && sh.attributes().isEmpty()) {
+                b = rank(sh.input(0), producer, constants, inputRanks, depth + 1);
+            } else {
+                Value s = constants.get(n.input(1));
+                b = s == null || s.dims == null || s.dims.length != 1 ? -1 : (int) s.dims[0];
+            }
+            return a < 0 || b < 0 ? -1 : Math.max(a, b);
+        }
+        if (UNARY.contains(op) && !n.inputs().isEmpty()) {
+            return rank(n.input(0), producer, constants, inputRanks, depth + 1);
+        }
+        boolean matmul = op.equals("MatMul");
+        if (matmul || BROADCAST.contains(op)) {
+            int r = 0;
+            for (String in : n.inputs()) {
+                int x = rank(in, producer, constants, inputRanks, depth + 1);
+                if (x < 0 || matmul && x < 2) {
+                    return -1;
+                }
+                r = Math.max(r, x);
+            }
+            return r;
+        }
+        return -1;
     }
 
     /** The Transpose by {@code perm} that produces {@code name} when {@code name} has no other reader, else null. */

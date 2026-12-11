@@ -799,8 +799,12 @@ final class OnnxOps {
             // the fused kernel wins while batch x heads leaves the GPU short of work; beyond that the
             // GEMMs with a fused scale-softmax between them are faster (measured on BERT-base, A100)
             int rows = 1;
-            for (int i = 0; i < q.rank() - 2; i++) {
-                rows *= q.dim(i);
+            if (bthd) {
+                rows = q.dim(0) * q.dim(2);
+            } else {
+                for (int i = 0; i < q.rank() - 2; i++) {
+                    rows *= q.dim(i);
+                }
             }
             // the fused kernels take a mask that broadcasts to the scores [.., T, S] without growing them
             boolean maskFits = mask == null || q.rank() == 4 && fitsScores(mask, q.dim(0), bthd ? q.dim(2) : q.dim(1), bthd ? q.dim(1) : q.dim(2), bthd ? k.dim(1) : k.dim(2));

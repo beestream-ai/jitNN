@@ -90,7 +90,17 @@ public final class OnnxSession implements AutoCloseable {
             throw new UnsupportedOperationException("ONNX operators not supported by jitNN: " + missing);
         }
         java.util.Set<String> outs = new java.util.HashSet<>(outputNames());
-        nodes = JitnnConfig.current().get(JitnnConfig.ONNX_REWRITE) ? Rewrites.apply(lowered, constants, outs, half) : lowered;
+        nodes = JitnnConfig.current().get(JitnnConfig.ONNX_REWRITE) ? Rewrites.apply(lowered, constants, outs, inputRanks(), half) : lowered;
+    }
+
+    private java.util.Map<String, Integer> inputRanks() {
+        java.util.Map<String, Integer> ranks = new java.util.HashMap<>();
+        for (OnnxModel.ValueInfo vi : model.graph().inputs()) {
+            if (vi.dims() != null) {
+                ranks.put(vi.name(), vi.dims().length);
+            }
+        }
+        return ranks;
     }
 
     /**
