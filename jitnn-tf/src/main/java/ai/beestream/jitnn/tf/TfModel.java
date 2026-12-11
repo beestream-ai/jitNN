@@ -72,7 +72,12 @@ public final class TfModel implements AutoCloseable {
         if (Files.isDirectory(path)) {
             return new TfModel(OnnxSession.of(savedModel(path, signature), halfPrecision));
         }
-        return new TfModel(OnnxSession.of(frozen(path), halfPrecision));
+        return new TfModel(OnnxSession.of(frozen(path, ai.beestream.jitnn.JitnnConfig.current().get(ai.beestream.jitnn.JitnnConfig.TF_LAYOUT)), halfPrecision));
+    }
+
+    /** A frozen GraphDef translated with or without the NCHW copies of {@code jitnn.tf.layout} (tests). */
+    static TfModel loadFrozen(Path file, boolean layout) throws IOException {
+        return new TfModel(OnnxSession.of(frozen(file, layout), false));
     }
 
     /** The model's input names, as {@code run} takes them. */
@@ -130,7 +135,7 @@ public final class TfModel implements AutoCloseable {
         return new Translator(new Inliner.Result(needed, flat.alias()), variables).translate(sig.inputs(), sig.outputs());
     }
 
-    private static ai.beestream.jitnn.onnx.OnnxModel frozen(Path file) throws IOException {
+    private static ai.beestream.jitnn.onnx.OnnxModel frozen(Path file, boolean layout) throws IOException {
         TfGraph.Graph g = TfGraph.graph(new Proto(map(file)));
         Inliner.Result flat = Inliner.inline(g.nodes(), g.functions());
         Set<String> consumed = new HashSet<>();
@@ -148,7 +153,7 @@ public final class TfModel implements AutoCloseable {
                 outputs.put(n.name(), n.name() + ":0");
             }
         }
-        return new Translator(new Inliner.Result(needed(flat, outputs.values()), flat.alias()), Map.of()).translate(inputs, outputs);
+        return new Translator(new Inliner.Result(needed(flat, outputs.values()), flat.alias()), Map.of(), layout).translate(inputs, outputs);
     }
 
     /** The nodes the outputs depend on, in graph order. */

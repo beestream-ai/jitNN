@@ -453,6 +453,9 @@ public final class JitnnConfig {
     /** {@code jitnn.onnx.halfActivations}. */
     public static final Option<Boolean> ONNX_HALF_ACTIVATIONS = bool("jitnn.onnx.halfActivations", true, MODELS, "`true`", "a half-precision session keeps activations in FP16 (`Autocast.enableHalf`); `false` keeps FP32 activations with FP16 products (`Autocast.enable`)");
 
+    /** {@code jitnn.tf.layout}. */
+    public static final Option<Boolean> TF_LAYOUT = bool("jitnn.tf.layout", true, MODELS, "`true`", "`jitnn-tf`: NHWC graphs keep the NCHW results of convolutions, pooling and LRN through bias adds, element-wise operators and concatenations, so a layout transpose runs only where an operator reads NHWC; `false` transposes around every convolution, pooling and LRN");
+
     /** {@code jitnn.onnx.fusedAttentionRows}. */
     public static final Option<Integer> ONNX_FUSED_ATTENTION_ROWS = integer("jitnn.onnx.fusedAttentionRows", 32, MODELS, "`32`", "rewritten attention uses the fused kernel when batch x heads is at most this, else batched GEMMs and a fused scale-softmax");
 

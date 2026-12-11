@@ -120,6 +120,7 @@ backend problem.
 | `jitnn.onnx.int8` | `true` | products of quantised models with a constant INT8 weight run in INT8 (tensor cores on CUDA), dequantised in the same kernel; `false` runs them in FP32 |
 | `jitnn.onnx.buckets` | empty | shape buckets for every ONNX session (`1,2,4,8,...`): symbolic batch and masked sequence dimensions are padded to the smallest bucket, so one plan is compiled per bucket (see `OnnxSession.withBuckets`) |
 | `jitnn.onnx.halfActivations` | `true` | a half-precision session keeps activations in FP16 (`Autocast.enableHalf`); `false` keeps FP32 activations with FP16 products (`Autocast.enable`) |
+| `jitnn.tf.layout` | `true` | `jitnn-tf`: NHWC graphs keep the NCHW results of convolutions, pooling and LRN through bias adds, element-wise operators and concatenations, so a layout transpose runs only where an operator reads NHWC; `false` transposes around every convolution, pooling and LRN |
 | `jitnn.onnx.fusedAttentionRows` | `32` | rewritten attention uses the fused kernel when batch x heads is at most this, else batched GEMMs and a fused scale-softmax |
 | `jitnn.djl.fallback` | empty | `jitnn-djl`: a DJL engine (for example `PyTorch`) on the class path that runs operators jitNN lacks; empty: those operators throw |
 | `jitnn.djl.persistentBytes` | `4194304` (4 MiB) | `jitnn-djl`: arrays created from host data at least this large are uploaded once into persistent device storage |
