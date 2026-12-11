@@ -70,13 +70,13 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
 | `jitnn-core/.../io` | `SafeTensors` (file format), `StateDict` (checkpoints: named tensors and values), `Json` |
 | `jitnn-nn/.../nn` | `Module` and the layers, `DataParallel`, `SyncBatchNorm2d`, `optim/`, `models/` (CNNs, transformers, generative, recurrent and embedding models; `HfCheckpoint` reads Hugging Face model directories), `text/` (`Vocabulary`, `Corpus`, `Tokenizer` for Hugging Face `tokenizer.json`) |
 | `jitnn-nn/.../ml` | the classical machine-learning estimators, `Lbfgs`, `Binner`, `TreeGrower` |
-| `jitnn-nn/.../data` | `Mnist`, `Blobs` |
-| `jitnn-onnx/.../onnx` | `Proto` (protobuf reader), `OnnxModel`, `OnnxSession`, `OnnxOps` (one jitNN mapping per ONNX operator), `Rewrites` (load-time pattern rewrites) |
+| `jitnn-nn/.../data` | `Dataset`, `DataLoader`, `Transforms`, `Mnist`, `Cifar10`, `TextCorpus`, `Blobs` |
+| `jitnn-onnx/.../onnx` | `Proto` (protobuf reader), `OnnxModel`, `OnnxSession`, `OnnxOps` (one jitNN mapping per ONNX operator), `Rewrites` (load-time pattern rewrites), `Value`, `OnnxQuant` (INT8 operators), `OnnxExport` and `ProtoWriter` (the exporter) |
 | `jitnn-gguf/.../gguf` | `GgufFile` (header, metadata and tensor list; tensors mapped or copied into TornadoVM arrays), `GgmlType`, `GgufTensorInfo` |
 | `jitnn-llm/.../llm` | `Llm` (a jitllm model loaded from a GGUF file, with the file's `GgufFile`) |
 | `jitnn-tf/.../tf` | `TfModel`, `TfGraph`, `TfGraphs` (SavedModel and GraphDef parsing), `Inliner` (function calls), `TensorBundle` (checkpoint variables), `Translator` (TensorFlow operations to the ONNX importer's) |
 | `jitnn-djl/.../djl` | `JitnnEngine` and `JitnnEngineProvider` (registered through `META-INF/services`), `JitnnNDManager`, `JitnnNDArray`, `JitnnNDArrayEx`, `JitnnIndexer`, `JitnnGradientCollector`, `JitnnModel`, `JitnnSymbolBlock` |
-| `scripts/codegen` | GEMM, tensor-core GEMM, simdgroup GEMM, implicit-GEMM convolution, fused attention and multi-tensor optimiser generators (Java has no macros; accumulators must be scalars) |
+| `scripts/codegen` | GEMM, tensor-core GEMM (FP16 and INT8), simdgroup GEMM, implicit-GEMM convolution, Winograd convolution (`winograd*.py`), fused attention, fused-program (`fused_program.py`) and multi-tensor optimiser generators (Java has no macros; accumulators must be scalars) |
 | `scripts/pytorch` | golden tensors, the MNIST, CNN, transformer, generative and recurrent reference runs, jitNN's Philox in numpy |
 | `scripts/sklearn` | scikit-learn references for the classical machine-learning estimators |
 | `scripts/onnx` | ONNX goldens (ONNX Runtime outputs) and the ONNX Runtime side of the inference comparison |
@@ -89,12 +89,14 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
 The API is `ai.beestream.jitnn` (core), `dist`, `io`, and the `nn`, `ml`, `data`, `onnx`, `gguf`,
 `tf`, `djl` and `llm` modules. `engine`, `ops`, `kernels`, `cpu` and `natives` are internal and
 may change in any release; the exceptions are `engine.Emitter` and `engine.Node`, which a
-`CustomOp` works with. `Tensor.storage()` is internal too.
+`CustomOp` works with, and `ops.Gguf` and `ops.Fp8`, the GGUF and FP8 linear layers applications
+call (imported from `ai.beestream.jitnn.ops`; not in the API reference yet). `Tensor.storage()` is
+internal too.
 
 jitNN's own modules still use a few internals, which will become qualified exports once jitNN
-ships module descriptors: `jitnn-nn` the fused optimiser and tree kernels (`ops.OptimStep`,
-`ops.LayerwiseOptim`, `ops.Trees`), `jitnn-djl` `ops.OptimStep`, and `jitnn-onnx`'s exporter the
-recorded trace (`Engine.capture`, `engine.Node`, `engine.Storage`, `kernels.ElementwiseKernels`).
+ships module descriptors: `jitnn-nn` the fused optimiser, gradient-statistics and tree kernels
+(`ops.OptimStep`, `ops.LayerwiseOptim`, `ops.GradStats`, `ops.Trees`), `jitnn-djl` `ops.OptimStep`,
+`jitnn-onnx`'s INT8 operators `ops.Int8`, and `jitnn-onnx`'s exporter the recorded trace (`Engine.capture`, `engine.Node`, `engine.Storage`, `kernels.ElementwiseKernels`).
 
 ## Adding an operator
 

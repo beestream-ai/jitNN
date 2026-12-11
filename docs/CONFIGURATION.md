@@ -151,13 +151,15 @@ See [NATIVE.md](NATIVE.md) for what each library takes and how jitNN falls back 
 
 ## TornadoVM properties jitNN sets
 
-jitNN sets these TornadoVM system properties itself; set one explicitly to keep another value.
+jitNN sets these TornadoVM system properties itself; set one explicitly to keep another value,
+except where the table says otherwise.
 
 | Property | Set to | Why |
 |---|---|---|
 | `tornado.cuda.payloadAlignment` | `128` when `jitnn.native` allows a CUDA library, else TornadoVM's `32` | TornadoVM's alignment of array data on CUDA devices, in bytes. cuBLAS picks different tensor-core kernels for 32-byte-aligned operands |
 | `tornado.mlx.async` | `true` when `jitnn.native` allows MLX | MLX calls commit without waiting for the GPU; TornadoVM still waits before host reads |
-| `tornado.cudnn.deterministic` | the value of `jitnn.deterministic` | cuDNN picks only deterministic algorithms |
+| `tornado.cudnn.deterministic` | `true` at start when `jitnn.deterministic` is `true` (otherwise left as given); `JitnnRuntime.setDeterministic` always overwrites it | cuDNN picks only deterministic algorithms |
+| `tornado.cudnn.fp32Math` | not set: jitNN calls TornadoVM's strict FP32 switch for cuDNN itself, following `jitnn.native.tf32`; when you give this property (or `NVIDIA_TF32_OVERRIDE=0`), jitNN leaves cuDNN's FP32 math to it | cuDNN's FP32 convolutions run in FP32 or on TF32 tensor cores |
 | `<task graph>.device` | the thread's device | TornadoVM builds a task's code for the graph's device when the task is added, before `withDevice` on the plan applies |
 
 ## GEMM selection (`auto`)
@@ -215,6 +217,12 @@ latter through `jitnn.test.extra`).
 | `jitnn.onnx.inference` | empty | directory with the exported ResNet-50 and BERT-base ONNX files and ONNX Runtime's outputs; `OnnxInferenceAccelTest` is skipped when empty |
 | `jitnn.onnx.inference.match` | empty | run only the ONNX files whose name contains this text |
 | `jitnn.probe` | `false` | run `GradProbeTest`: MobileNetV2 step-0 gradients on the reference backend against PyTorch FP64, per parameter (needs `jitnn.mnist`) |
+| `jitnn.llm.model` | empty | GGUF file of an instruction-tuned Llama or Qwen model; `LlmAccelTest` (`-Pllm`) is skipped when empty |
+| `jitnn.onnx.bucketModels` | empty | directory written by `scripts/onnx/bucket_models.py`; `OnnxBucketAccelTest` is skipped when empty |
+| `jitnn.castCensus` | `false` | run `CastCensusAccelTest`: the casts of one FP16-activation GPT-2 training step, by direction and producer |
+
+Other benchmark-only `jitnn.bench.*` properties, and the defaults some benchmarks give the shared
+ones above, are documented in their test classes.
 
 `NativeAccelTest` runs only when vendor libraries are requested
 (`-Djitnn.test.extra=-Djitnn.native=auto`).
