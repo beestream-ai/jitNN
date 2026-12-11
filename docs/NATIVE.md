@@ -2,7 +2,7 @@
 
 jitNN runs every operator on its own TornadoVM kernels. With `-Djitnn.native=auto` (or
 `-Djitnn.withNative=true`), some operators
-call a vendor library instead: cuBLAS, cuDNN, cuFFT and cuSPARSE on CUDA, MLX on Metal.
+call a vendor library instead: cuBLAS, cuDNN, cuFFT, cuSPARSE and CUTLASS on CUDA, MLX on Metal.
 
 The calls are TornadoVM library tasks in the same task graph as the JIT kernels. They use the same
 device buffers and stream, so nothing is copied to the host between a library call and the kernels
@@ -60,7 +60,7 @@ tasks compiled into plans.
 | FP16 convolution forward in `Autocast.enableHalf` inference | cuDNN FP16 `conv2d` on the tensor cores, channels-last | `conv2d` FP16 (channels-last) | one group, no dilation |
 | Convolution gradients | cuDNN `ConvolutionBackwardData` and `ConvolutionBackwardFilter` | – | FP32 NCHW, one group, no dilation, at least `jitnn.native.convMinFlops` multiply-adds; a TornadoVM whose cuDNN binding has backward convolutions |
 | Other convolution gradients, 1x1 convolutions, Winograd | cuBLAS (the GEMMs jitNN expresses them as) | – | |
-| Bias and activation after any of the above | jitNN kernel | jitNN kernel | |
+| Bias and activation after any of the above | jitNN kernel, except the cuBLASLt epilogues and fused cuDNN convolutions below | jitNN kernel | |
 | `softmax` (not the log form) | cuDNN `softmax` | `softmaxRows` | |
 | `layerNorm`, `rmsNorm` in inference | – | `layerNorm`, `rmsNorm` | statistics not needed (`Grad.inference`), LayerNorm with a bias |
 | FP16 linear layers in `Autocast.enableHalf` inference | cuBLASLt with the bias and ReLU or GELU in its epilogue; cuBLAS `GemmEx` without a bias | – | cuBLASLt's GELU is the tanh approximation; it also stands in for the exact GELU unless `-Djitnn.native.approximateGelu=false` |
@@ -77,7 +77,7 @@ Everything else runs on jitNN's kernels, mostly because TornadoVM has no binding
 | BatchNorm, LayerNorm with gradients, pooling, RNN/LSTM/GRU | no binding. Max pooling has no padding argument and no argmax for the gradient |
 | Random numbers (cuRAND) | jitNN's Philox streams must match the host and regenerate dropout masks in the backward pass |
 | Linear algebra (LU, QR, SVD, ...), SDDMM | no cuSOLVER binding, no SDDMM in cuSPARSE's binding |
-| cuBLASLt epilogues for FP32 products, CUTLASS epilogues | they write FP16; FP32 products keep jitNN's bias and activation kernel |
+| cuBLASLt epilogues for FP32 products on TornadoVM before 8.2.0, CUTLASS epilogues | those bindings write FP16 only; FP32 products keep jitNN's bias and activation kernel (TornadoVM 8.2.0 and newer have cuBLASLt's FP32 epilogues, see `jitnn.native.biasEpilogue` in [CONFIGURATION.md](CONFIGURATION.md)) |
 
 ## Options
 
@@ -107,7 +107,10 @@ time matters.
 - **cuDNN convolutions.** Under `jitnn.native=auto`, FP32 convolutions go to cuDNN only with
   `jitnn.native.tf32=true`. They use cuDNN's default math, TF32 on Ampere and newer GPUs, for the
   forward convolution and, where available, both gradients. Results differ from FP32 by about 1e-3
-  relative; `NVIDIA_TF32_OVERRIDE=0` in the environment makes them FP32.
+  relative; `NVIDIA_TF32_OVERRIDE=0` in the environment makes them FP32. With `cudnn` named in
+  `jitnn.native` and `jitnn.native.tf32=false`, jitNN switches cuDNN's FP32 convolutions to FP32
+  arithmetic itself, on a TornadoVM that has the switch, unless `tornado.cudnn.fp32Math` is given or
+  `NVIDIA_TF32_OVERRIDE=0` already keeps them FP32.
 - **FP16 attention** rounds q, k and v to FP16, with an error of about 5e-3.
 
 ## CUDA graphs

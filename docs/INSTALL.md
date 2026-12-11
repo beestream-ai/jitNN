@@ -5,7 +5,7 @@
 | What | Version | Notes |
 |---|---|---|
 | JDK | 22 or newer | compiled with `--release 22`; tested on JDK 25 |
-| TornadoVM | 8.3.0 (8.1.0 also runs, without the fused cuBLASLt and cuDNN epilogues) | needs `TornadoExecutionPlan.transferToDevice(Object...)`, `withDynamicShapes()` and the library tasks (`TaskGraph.libraryTask`) with their modules (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-mlx`), all on Maven Central |
+| TornadoVM | 8.3.0 (8.1.0 also runs, without the fused cuBLASLt and cuDNN epilogues) | needs `TornadoExecutionPlan.transferToDevice(Object...)`, `withDynamicShapes()` and the library tasks (`TaskGraph.libraryTask`) with their modules (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`, `tornado-mlx`, `tornado-nccl`), all on Maven Central |
 | A device | CUDA, OpenCL or Metal | optional: the reference backend runs on any CPU |
 | CUDA toolkit | 12 or 13; 13 for Blackwell GPUs (RTX 50 series) | optional, for the CUDA backend |
 | cuDNN, MLX | cuDNN 9; MLX from `brew install mlx` | optional, for `-Djitnn.native` (see [NATIVE.md](NATIVE.md)); cuBLAS, cuFFT and cuSPARSE come with the CUDA toolkit |
@@ -15,7 +15,7 @@ jitNN depends only on TornadoVM's `tornado-api` and library modules, which Maven
 Maven Central; the TornadoVM SDK provides them at run time. `jitnn-onnx` and `jitnn-tf` use their own protobuf reader, `jitnn-gguf` its own GGUF
 reader. `jitnn-djl` depends on DJL's `ai.djl:api` (0.38.0). The optional `jitnn-llm`
 (`./mvnw -Pllm ...`) takes jitllm from Maven Central; it must be built against jitNN's TornadoVM
-(jitllm 3.0.0 and later: 8.1.0).
+(jitNN uses jitllm 3.1.1, built against TornadoVM 8.3.0).
 
 ## TornadoVM
 
@@ -38,7 +38,8 @@ tornado --devices                               # device ids, as <driver>:<devic
 | Linux AArch64 (such as NVIDIA Grace), Windows | not on SDKMAN!: see below |
 
 Use the `jdk22plus` SDKs; the `jdk21` ones do not run jitNN. Every SDK includes the library modules
-jitNN uses (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-mlx`).
+jitNN uses (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`,
+`tornado-mlx`, `tornado-nccl`).
 SDKMAN! sets `TORNADOVM_HOME` and `PATH` for the default version, which
 `sdk default tornadovm <identifier>` changes; `sdk use tornadovm <identifier>` switches the current
 shell only, and `sdk list tornadovm` shows what is available.
@@ -153,7 +154,9 @@ or build it from a checkout:
 ./mvnw install -DskipTests       # writes jitnn-all/target/jitnn-<version>.jar
 ```
 
-The commands below use `jitnn-0.1.0-alpha.jar` and a program `Hello.java`:
+The commands below use `jitnn-0.1.0-alpha.jar` and a program `Hello.java`. That release was built
+and tested against TornadoVM 8.1.0; the commands use the 8.3.0 SDK that the current code builds
+against.
 
 ```java
 import ai.beestream.jitnn.JitnnRuntime;
@@ -305,8 +308,9 @@ All references are committed; regenerate them only to change or extend them:
 
 ```bash
 python3 -m venv ~/jitnn-data/torch-venv
-~/jitnn-data/torch-venv/bin/pip install torch numpy scikit-learn onnx onnxruntime gguf
+~/jitnn-data/torch-venv/bin/pip install torch numpy scikit-learn==1.9.1 onnx onnxruntime gguf
 ~/jitnn-data/torch-venv/bin/python scripts/pytorch/goldens.py jitnn-core/src/test/resources/golden
+~/jitnn-data/torch-venv/bin/python scripts/pytorch/goldens_ops2.py jitnn-core/src/test/resources/golden/ops2
 ~/jitnn-data/torch-venv/bin/python scripts/sklearn/ml_goldens.py jitnn-nn/src/test/resources/ml
 ~/jitnn-data/torch-venv/bin/python scripts/onnx/onnx_goldens.py jitnn-onnx/src/test/resources/onnx
 ~/jitnn-data/torch-venv/bin/python scripts/gguf/gguf_fixture.py jitnn-gguf/src/test/resources/gguf/fixture.gguf

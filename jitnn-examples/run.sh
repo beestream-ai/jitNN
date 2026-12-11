@@ -35,7 +35,7 @@ if [ $# -lt 1 ]; then
         | sed -e 's#.*/examples/##' -e 's#\.java$##' -e 's#/#.#' | grep -v '^Examples$' | sed 's/^/  /'
     exit 1
 fi
-[ -n "$TORNADOVM_HOME" ] || { echo "TORNADOVM_HOME is not set: source TornadoVM's setvars.sh first"; exit 1; }
+[ -n "$TORNADOVM_HOME" ] || { echo "TORNADOVM_HOME is not set: install a TornadoVM SDK with SDKMAN! (sdk install tornadovm ...) or export TORNADOVM_HOME"; exit 1; }
 example=$1
 shift
 cache=${JITNN_CACHE:-$HOME/.jitnn}
