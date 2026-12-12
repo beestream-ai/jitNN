@@ -18,6 +18,7 @@ package ai.beestream.jitnn;
 import static ai.beestream.jitnn.Checks.close;
 import static ai.beestream.jitnn.Checks.seq;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
@@ -25,6 +26,8 @@ import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+
+import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
 
 /**
  * Every core operator on the TornadoVM device against the host reference. Run with
@@ -540,6 +543,40 @@ class OpsAccelTest {
         same("embedding over wrapped ids", () -> F.embedding(Tensor.wrap(ids, 8), Tensor.uniform(203, -1, 1, 10, 16)));
         // a wrapped tensor read back on the host has the array's values
         assertArrayEquals(x, Tensor.wrap(x, 64, 96).toFloatArray());
+    }
+
+    /**
+     * A tensor over the caller's TornadoVM array (Tensor.of(FloatArray)) larger than
+     * jitnn.promoteInputBytes and read by several plans: later writes to the array are seen, and the
+     * engine never writes into it, even when a plan is reused for another tensor after a release.
+     */
+    @Test
+    void callerArraysStayTheCallers() {
+        int n = (int) (JitnnConfig.current().get(JitnnConfig.PROMOTE_INPUT_BYTES) / 4) + 1024;
+        FloatArray a = new FloatArray(n);
+        a.init(1);
+        JitnnRuntime.with(TARGET, () -> {
+            Tensor x = Tensor.of(a, n);
+            for (int round = 0; round < 3; round++) {
+                float[] doubled = x.mul(2).toFloatArray();
+                assertEquals(2, doubled[0], 0);
+                assertEquals(2, doubled[n - 1], 0);
+            }
+            a.init(3);
+            float[] doubled = x.mul(2).toFloatArray();
+            assertEquals(6, doubled[0], 0, "a write to the array after the plans read it");
+            assertEquals(6, doubled[n - 1], 0, "a write to the array after the plans read it");
+            x.release();
+            FloatArray b = new FloatArray(n);
+            b.init(5);
+            Tensor y = Tensor.of(b, n);
+            for (int round = 0; round < 3; round++) {
+                assertEquals(10, y.mul(2).toFloatArray()[n - 1], 0);
+            }
+            return null;
+        });
+        assertEquals(3, a.get(0), 0, "the engine wrote into the caller's array");
+        assertEquals(3, a.get(n - 1), 0, "the engine wrote into the caller's array");
     }
 
     /** Element-wise chains fused into one kernel (inference, and the gradient chains of a backward pass) against the unfused reference. */
