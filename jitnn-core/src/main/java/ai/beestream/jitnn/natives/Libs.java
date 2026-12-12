@@ -129,11 +129,21 @@ public final class Libs {
         return x;
     }
 
-    /** FP32 c = epilogue(FP16 h): an FP16 product into an FP32 result, bias and activation applied. */
-    private static void fromHalf(Emitter e, HalfFloatArray h, FloatArray c, FloatArray bias, int m, int n, int epilogue) {
-        FloatArray b = bias != null ? bias : e.dummyF32();
-        int total = m * n;
-        e.task(Emitter.grid1D(total), (g, id) -> g.task(id, LibraryGlueKernels::epilogueFromHalf, e.context(), h, b, c, m, n, total, epilogue));
+    /**
+     * Whether {@link #gemm} takes C = op(A) op(B) on MLX for operands widened to exact-size FP32 arrays: FP16 x FP16
+     * products are exact in FP32 and MLX's FP32 product accumulates in FP32, so the result keeps FP32 precision.
+     */
+    private static boolean mlxTakesWidened(FloatArray c, int m, int n, int k, int ta) {
+        long nc = (long) m * n;
+        return ta == 0 && !(m == 1 && n == 1) && (exact(c, nc) || 2L * m * n * k >= MLX_COPY_MIN_FLOPS && c.getSize() >= nc && nc <= Integer.MAX_VALUE)
+                && Native.use("gemm", Lib.MLX);
+    }
+
+    /** The first n elements of an FP16 array widened into an exact-size FP32 scratch array. */
+    private static FloatArray widen(Emitter e, HalfFloatArray h, int n) {
+        FloatArray x = e.scratch(n);
+        e.task(Emitter.grid1D(n), (g, id) -> g.task(id, ai.beestream.jitnn.kernels.LowPrecision::f16ToF32, e.context(), h, x, n));
+        return x;
     }
 
     /** a itself when it holds exactly n elements, else a copy of its first n into a scratch array. */
@@ -217,6 +227,9 @@ public final class Libs {
             int strideA, int strideB) {
         if (Native.use("gemm", Lib.CUBLAS)) {
             Cuda.sgemmBatched(e, a, b, c, m, n, k, ta, tb, batch, strideA, strideB);
+        } else if (batch == 1) {
+            // MLX's batched product (einsumBatchedMatmul) takes only batch > 1: one matrix is the plain product
+            return gemm(e, a, b, c, bias, m, n, k, ta, tb, epilogue);
         } else if (ta == 0 && tb == 0 && strideA == m * k && strideB == k * n && exact(a, (long) batch * m * k) && exact(b, (long) batch * k * n)
                 && exact(c, (long) batch * m * n) && Native.use("gemm", Lib.MLX)) {
             Mlx.matmulBatched(e, a, b, c, batch, m, n, k);
@@ -300,13 +313,12 @@ public final class Libs {
     /** FP32 C [m, n] = op(A) op(B) (+ epilogue) for FP16 A and B. */
     public static boolean gemmF16(Emitter e, HalfFloatArray a, HalfFloatArray b, FloatArray c, FloatArray bias, int m, int n, int k, int ta, int tb, int epilogue) {
         if (!Native.use("gemm", Lib.CUBLAS)) {
-            // Metal: MLX's FP16 product (an FP16 result, as PyTorch's autocast gives), widened with the epilogue
-            HalfFloatArray h = e.scratchF16(m * n);
-            if (!mlxHalf(e, a, b, h, m, n, k, ta, tb)) {
+            // Metal: an FP32 result, as jitNN's kernels give: MLX's FP32 product of the operands widened to FP32
+            // (MLX's FP16 product would round the result to FP16)
+            if (a.getSize() < (long) m * k || b.getSize() < (long) k * n || !mlxTakesWidened(c, m, n, k, ta)) {
                 return false;
             }
-            fromHalf(e, h, c, bias, m, n, epilogue);
-            return true;
+            return gemm(e, widen(e, a, m * k), widen(e, b, k * n), c, bias, m, n, k, 0, tb, epilogue);
         }
         Cuda.gemmF16(e, a, b, c, m, n, k, ta, tb);
         epilogue(e, c, bias, m, n, 1, epilogue);
@@ -378,23 +390,13 @@ public final class Libs {
      */
     public static boolean gemmA32(Emitter e, FloatArray a, HalfFloatArray w, FloatArray c, FloatArray bias, int m, int n, int k, int epilogue) {
         if (!Native.use("gemm", Lib.CUBLAS)) {
-            // Metal: A rounded to FP16, MLX's FP16 product, widened with the epilogue
-            if (a.getSize() < (long) m * k || w.getSize() < (long) n * k || (m == 1 && n == 1) || !Native.use("gemmHalf", Lib.MLX)) {
+            // Metal: A as it is and the weight widened to FP32, MLX's FP32 product: the FP32 result of jitNN's own
+            // Metal path (MatMul.emitGemmA32 without tensor cores), not MLX's FP16 one
+            long na = (long) m * k;
+            if (!(exact(a, na) || 2L * m * n * k >= MLX_COPY_MIN_FLOPS && a.getSize() >= na) || w.getSize() < (long) n * k || !mlxTakesWidened(c, m, n, k, 0)) {
                 return false;
             }
-            HalfFloatArray ah = e.scratchF16(m * k);
-            int count = m * k;
-            e.task(Emitter.grid1D(count), (g, id) -> g.task(id, ai.beestream.jitnn.kernels.LowPrecision::f32ToF16, e.context(), a, ah, count));
-            HalfFloatArray h = e.scratchF16(m * n);
-            // exact-size A and C: the product only declines a larger weight below the copy threshold
-            if (!mlxHalf(e, ah, w, h, m, n, k, 0, 1)) {
-                HalfFloatArray wx = e.scratchF16(n * k);
-                int wn = n * k;
-                e.task(Emitter.grid1D(wn), (g, id) -> g.task(id, LibraryGlueKernels::copyHalf, e.context(), w, wx, wn));
-                Mlx.matmulTransposedHalf(e, ah, wx, h, m, n, k);
-            }
-            fromHalf(e, h, c, bias, m, n, epilogue);
-            return true;
+            return gemm(e, a, widen(e, w, n * k), c, bias, m, n, k, 0, 1, epilogue);
         }
         HalfFloatArray ah = e.scratchF16(m * k);
         int count = m * k;

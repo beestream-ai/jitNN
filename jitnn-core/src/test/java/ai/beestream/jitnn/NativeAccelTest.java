@@ -209,6 +209,19 @@ class NativeAccelTest {
         org.junit.jupiter.api.Assertions.assertNull(Native.emittedTasks().get(Native.Lib.CUDNN), "cuDNN tasks were compiled");
     }
 
+    /**
+     * A batched product of one matrix (MLX's batched route takes only batch &gt; 1) runs, and leaves the
+     * library on: a later plain product still compiles to an MLX call.
+     */
+    @Test
+    void batchOfOneKeepsTheLibrary() {
+        Assumptions.assumeTrue(JitnnRuntime.onMetal(), "MLX runs on Metal");
+        same("batched, batch 1", () -> Tensor.uniform(120, -1, 1, 1, 4, 4).matmul(Tensor.uniform(121, -1, 1, 1, 4, 4)), 1e-5, 1e-5);
+        long before = Native.emittedTasks().getOrDefault(Native.Lib.MLX, 0L);
+        same("A B after batch 1", () -> Tensor.uniform(122, -1, 1, 72, 88).matmul(Tensor.uniform(123, -1, 1, 88, 56)), 1e-4, 1e-4);
+        assertTrue(Native.emittedTasks().getOrDefault(Native.Lib.MLX, 0L) > before, "the product after a batch of one compiled no MLX task");
+    }
+
     @Test
     void librariesWereCalled() {
         matmuls();
