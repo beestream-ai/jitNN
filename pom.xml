@@ -241,7 +241,8 @@
                     </configuration>
                 </plugin>
                 <!-- Default tests run on the CPU reference backend and need no accelerator.
-                     *AccelTest classes run under -Paccel-tests, on the TornadoVM SDK in TORNADOVM_HOME. -->
+                     *AccelTest classes run under -Paccel-tests, with the tornado-argfile in TORNADOVM_HOME: an
+                     installed SDK's, or the one scripts/ci/accel-tests.sh writes for Maven Central's jars. -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
