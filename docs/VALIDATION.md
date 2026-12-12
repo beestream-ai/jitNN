@@ -9,9 +9,9 @@ Five layers of checks run on the host and on every device.
    broadcasting binaries, every unary, reductions, all four GEMM transposes, permute, reshape,
    softmax, log-softmax, cross-entropy, fused linear and an MLP chain. It runs in FP32 with a loose
    tolerance, as jitNN has no FP64 type yet.
-3. **PyTorch goldens.** `scripts/pytorch/goldens.py` computes 449 cases in FP64 (inputs, output and
-   every input gradient, on odd, size-1 and broadcast shapes):
-   - 435 operator cases: element-wise, reductions, GEMM, convolution, BatchNorm, pooling,
+3. **PyTorch goldens.** `scripts/pytorch/goldens.py` and `scripts/pytorch/goldens_ops2.py` compute 482
+   cases in FP64 (inputs, output and every input gradient, on odd, size-1 and broadcast shapes):
+   - 468 operator cases (435 from `goldens.py`, 33 from `goldens_ops2.py` in `golden/ops2`): element-wise, reductions, GEMM, convolution, BatchNorm, pooling,
      transformer activations, slicing and joining, embedding, LayerNorm and RMSNorm, batched
      matmul, attention with causal and padding masks, multi-head attention against
      `nn.MultiheadAttention`, RoPE, top-k, FP16/BF16 casts and half-precision GEMMs, the losses,
@@ -137,8 +137,11 @@ machine-learning, FP8, collective and ONNX checks yet.
 | Embedding gates | | pass | pass |
 | Data-parallel gate | | pass | pass |
 
-The ONNX goldens are 76 single-operator models built with the `onnx` package, plus a CNN and a
-transformer block exported from PyTorch.
+The counts are those of that run; the sets have grown since, to 468 operator cases and 123 ONNX
+models.
+
+The ONNX goldens are 121 single-operator models built with the `onnx` package, plus a CNN and a
+transformer block exported from PyTorch (123 models).
 
 #### Classical machine learning against scikit-learn 1.9.1
 

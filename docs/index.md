@@ -44,7 +44,7 @@ walks through the code.
 
 | Area | Contents |
 |---|---|
-| Tensors and autograd | FP32, INT32, FP16, BF16 and FP8 tensors, GGUF quantised weights (Q8_0, Q4_0, Q4_1, Q4_K, Q5_K, Q6_K); broadcasting; reverse-mode autograd; autocast and loss scaling |
+| Tensors and autograd | FP32, INT32, FP16, BF16 and FP8 tensors, GGUF quantised weights (Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K); broadcasting; reverse-mode autograd; autocast and loss scaling |
 | Layers and losses | linear, convolutions (1-D to 3-D, grouped, depthwise, transposed), pooling, normalisation, fused attention, RoPE, embeddings, LSTM and GRU, graph convolution, over 20 activations and losses |
 | Optimisers | SGD, Adam, AdamW, AMSGrad, AdaGrad, RMSProp, AdaDelta, AdaMax, NAdam, LAMB, LARS; schedules and clipping |
 | Models | ResNet-18/50, MobileNetV2, GPT-2, a Llama-style decoder, BERT, VAE, DCGAN, U-Net, character RNNs, word2vec, doc2vec, GloVe |
@@ -69,6 +69,8 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 | `jitnn-llm` | optional (`-Pllm`): text generation through jitllm, `Llm` |
 | `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is on the class path) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](EXAMPLES.md)) |
+| `jitnn-bom` | the bill of materials: import it to use modules of one version |
+| `jitnn-all` | every module except `jitnn-llm` in one jar, `jitnn-<version>.jar`: the file each [release](https://github.com/beestream-ai/jitNN/releases) ships |
 
 ## Where it runs
 
@@ -99,6 +101,20 @@ git clone https://github.com/beestream-ai/jitNN && cd jitNN
 ./mvnw test                                          # reference backend, no GPU needed
 ./mvnw test -Paccel-tests -Djitnn.test.device=0:0    # on a TornadoVM device
 ```
+
+Or skip the build: take `jitnn-0.1.0-alpha.jar` (every module but `jitnn-llm` in one jar) from the
+[releases page](https://github.com/beestream-ai/jitNN/releases) and use it with your program:
+
+```bash
+API=$TORNADOVM_HOME/share/java/tornado/tornado-api-8.3.0.jar
+javac -cp jitnn-0.1.0-alpha.jar:$API Hello.java                          # TornadoVM's API is needed to compile
+java @$TORNADOVM_HOME/tornado-argfile -cp jitnn-0.1.0-alpha.jar:. Hello  # on the GPU
+java --add-modules jdk.incubator.vector -Djitnn.backend=cpu \
+     -cp jitnn-0.1.0-alpha.jar:$API:. Hello                           # on the CPU, without TornadoVM's JVM
+```
+
+That release was built and tested against TornadoVM 8.1.0.
+[INSTALL.md](INSTALL.md#the-one-jar-without-a-build-tool) has a `Hello.java` to try and the details.
 
 Training a model:
 
@@ -154,7 +170,8 @@ all are JVM system properties (`-D...`) unless marked as an API call.
 Fusion, buffer reuse, channels-last inference, Winograd convolutions, CUDA graphs and kernel
 sharing across shapes are on by default; their switches exist for debugging. In your own code, keep
 shapes stable between steps, read results (`item()`, `toFloatArray()`) once per step, since every
-read is a sync point, and release tensors you no longer need (`Tensor.release`). To see where time
+read is a sync point, and release what you no longer need: tensors with `release()`, models with
+`close()`, which also frees their derived weights and idle plans. To see where time
 goes, run with `-Djitnn.profile=true` and print `JitnnRuntime.kernelBreakdown()`; `-Djitnn.verbose=true`
 logs every compiled plan and `-Djitnn.debugKeys=true` shows why a step recompiles.
 [CONFIGURATION.md](CONFIGURATION.md) lists every option. Benchmarks and results are in
