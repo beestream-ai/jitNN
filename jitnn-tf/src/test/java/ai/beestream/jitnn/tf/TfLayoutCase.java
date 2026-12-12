@@ -251,4 +251,28 @@ final class TfLayoutCase {
             off.close();
         }
     }
+
+    /** Asking for one output prunes the other head's nodes and leaves the values unchanged. */
+    static void checkOutputs(Path dir, double tol) throws IOException {
+        Path file = write(dir);
+        TfModel all = TfModel.loadFrozen(file, true);
+        TfModel feat = TfModel.loadFrozen(file, true, "feat");
+        try {
+            assertEquals(java.util.List.of("feat"), feat.outputNames());
+            java.util.Set<String> ops = new java.util.HashSet<>();
+            feat.session().model().graph().nodes().forEach(n -> ops.add(n.opType()));
+            assertTrue(!ops.contains("MatMul") && !ops.contains("Softmax") && !ops.contains("Tanh"), "prob head nodes remain: " + ops);
+            assertTrue(feat.session().model().graph().nodes().size() < all.session().model().graph().nodes().size());
+            float[] a = feat.run(Map.of("input", Tensor.of(input(), 1, 12, 12, 3))).get("feat").toFloatArray();
+            float[] b = all.run(Map.of("input", Tensor.of(input(), 1, 12, 12, 3))).get("feat").toFloatArray();
+            assertEquals(b.length, a.length);
+            for (int i = 0; i < a.length; i++) {
+                assertTrue(Math.abs(a[i] - b[i]) <= tol + tol * Math.abs(b[i]), "feat[" + i + "]: " + a[i] + " vs " + b[i]);
+            }
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> TfModel.loadFrozen(file, true, "nope"));
+        } finally {
+            all.close();
+            feat.close();
+        }
+    }
 }

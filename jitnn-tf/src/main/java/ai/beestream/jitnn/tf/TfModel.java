@@ -70,14 +70,26 @@ public final class TfModel implements AutoCloseable {
      */
     public static TfModel load(Path path, String signature, boolean halfPrecision) throws IOException {
         if (Files.isDirectory(path)) {
-            return new TfModel(OnnxSession.of(savedModel(path, signature), halfPrecision));
+            return new TfModel(OnnxSession.of(savedModel(path, signature, new String[0]), halfPrecision));
         }
-        return new TfModel(OnnxSession.of(frozen(path, ai.beestream.jitnn.JitnnConfig.current().get(ai.beestream.jitnn.JitnnConfig.TF_LAYOUT)), halfPrecision));
+        return new TfModel(OnnxSession.of(frozen(path, ai.beestream.jitnn.JitnnConfig.current().get(ai.beestream.jitnn.JitnnConfig.TF_LAYOUT), new String[0]), halfPrecision));
+    }
+
+    /**
+     * Loads like {@link #load(Path)} but computes only the named outputs: the nodes only the other
+     * outputs need are pruned before the plan is built, so their kernels and weights never reach
+     * the device. An unknown name throws {@link IllegalArgumentException}; no names keeps every output.
+     */
+    public static TfModel load(Path path, String... outputs) throws IOException {
+        if (Files.isDirectory(path)) {
+            return new TfModel(OnnxSession.of(savedModel(path, "serving_default", outputs), false));
+        }
+        return new TfModel(OnnxSession.of(frozen(path, ai.beestream.jitnn.JitnnConfig.current().get(ai.beestream.jitnn.JitnnConfig.TF_LAYOUT), outputs), false));
     }
 
     /** A frozen GraphDef translated with or without the NCHW copies of {@code jitnn.tf.layout} (tests). */
-    static TfModel loadFrozen(Path file, boolean layout) throws IOException {
-        return new TfModel(OnnxSession.of(frozen(file, layout), false));
+    static TfModel loadFrozen(Path file, boolean layout, String... outputs) throws IOException {
+        return new TfModel(OnnxSession.of(frozen(file, layout, outputs), false));
     }
 
     /** The model's input names, as {@code run} takes them. */
@@ -114,7 +126,7 @@ public final class TfModel implements AutoCloseable {
         }
     }
 
-    private static ai.beestream.jitnn.onnx.OnnxModel savedModel(Path dir, String signature) throws IOException {
+    private static ai.beestream.jitnn.onnx.OnnxModel savedModel(Path dir, String signature, String[] only) throws IOException {
         TfGraph.SavedModel sm = TfGraph.savedModel(new Proto(map(dir.resolve("saved_model.pb"))));
         TfGraph.Signature sig = sm.signatures().get(signature);
         if (sig == null) {
@@ -131,11 +143,12 @@ public final class TfModel implements AutoCloseable {
                 }
             }
         }
-        List<Node> needed = needed(flat, sig.outputs().values());
-        return new Translator(new Inliner.Result(needed, flat.alias()), variables).translate(sig.inputs(), sig.outputs());
+        Map<String, String> outs = choose(sig.outputs(), only);
+        List<Node> needed = needed(flat, outs.values());
+        return new Translator(new Inliner.Result(needed, flat.alias()), variables).translate(sig.inputs(), outs);
     }
 
-    private static ai.beestream.jitnn.onnx.OnnxModel frozen(Path file, boolean layout) throws IOException {
+    private static ai.beestream.jitnn.onnx.OnnxModel frozen(Path file, boolean layout, String[] only) throws IOException {
         TfGraph.Graph g = TfGraph.graph(new Proto(map(file)));
         Inliner.Result flat = Inliner.inline(g.nodes(), g.functions());
         Set<String> consumed = new HashSet<>();
@@ -153,7 +166,24 @@ public final class TfModel implements AutoCloseable {
                 outputs.put(n.name(), n.name() + ":0");
             }
         }
+        outputs = choose(outputs, only);
         return new Translator(new Inliner.Result(needed(flat, outputs.values()), flat.alias()), Map.of(), layout).translate(inputs, outputs);
+    }
+
+    /** The outputs named in {@code only} (all when empty); an unknown name is an error. */
+    private static Map<String, String> choose(Map<String, String> all, String[] only) {
+        if (only.length == 0) {
+            return all;
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String name : only) {
+            String t = all.get(name);
+            if (t == null) {
+                throw new IllegalArgumentException("no output '" + name + "'; the model has " + all.keySet());
+            }
+            out.put(name, t);
+        }
+        return out;
     }
 
     /** The nodes the outputs depend on, in graph order. */

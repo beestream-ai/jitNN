@@ -42,6 +42,18 @@ class TfLayoutTest {
     }
 
     @Test
+    void onlyTheRequestedOutput() {
+        JitnnRuntime.with(Backend.REFERENCE, () -> {
+            try {
+                TfLayoutCase.checkOutputs(dir, 1e-5);
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+            return null;
+        });
+    }
+
+    @Test
     void sameOutputsOnTheCpuBackend() {
         JitnnRuntime.with(Backend.CPU, () -> {
             try {
