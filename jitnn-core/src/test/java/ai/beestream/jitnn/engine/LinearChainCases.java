@@ -211,10 +211,6 @@ final class LinearChainCases {
     /** Checks the rewrite of every case and its values on {@code backend}. */
     static void check(Backend backend) {
         for (Case c : ALL) {
-            if (c == RELU_F16_WEIGHT && backend == Backend.TORNADO) {
-                // FP32 input with an FP16 weight compiles the tensor-core kernel gemmMMAStrideKA32, which has no Metal spelling (TC-E4002), ReLU or not
-                continue;
-            }
             float[][] got = new float[1][];
             List<Node> nodes;
             try {
