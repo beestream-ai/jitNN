@@ -331,7 +331,12 @@ final class PlanRunner {
             } else if (ct.kinds[i] == CompiledTrace.INTERMEDIATE) {
                 s.boundTrace = ct;
                 s.boundExec = ct.executions;
-                s.hostValid = false;
+                // copied to the host by the execution itself (PlanCompiler: requested outputs)
+                s.hostValid = ct.toHost != null && ct.toHost[i];
+                if (s.hostValid) {
+                    transfers[6]++;
+                    transfers[7] += s.numel;
+                }
                 // A recycled buffer holds a later tensor's data now.
                 s.stale = ct.recyclable != null && ct.recyclable[i];
             }

@@ -155,11 +155,11 @@ final class PlanCompiler {
     }
 
     static CompiledTrace compile(String key, TraceLayout l, int[] carry) {
-        return compile(key, l.nodes(), l.slots(), l.slotOf(), l.kinds(), l.written(), l.recyclable(), l.lastUse(), l.unread(), carry);
+        return compile(key, l.nodes(), l.slots(), l.slotOf(), l.kinds(), l.written(), l.recyclable(), l.lastUse(), l.unread(), carry, l.wanted());
     }
 
     static CompiledTrace compile(String key, List<Node> nodes, List<Storage> slots, IdentityHashMap<Storage, Integer> slotOf, int[] kinds, boolean[] written, boolean[] recyclable,
-            int[] lastUse, Set<Storage> unread, int[] carry) {
+            int[] lastUse, Set<Storage> unread, int[] carry, Set<Storage> wanted) {
         long t0 = System.nanoTime();
         String name = "jitnn" + GRAPHS.incrementAndGet();
         Object[] arrays = new Object[slots.size()];
@@ -262,6 +262,7 @@ final class PlanCompiler {
 
         IdentityHashMap<Object, String> owner = new IdentityHashMap<>();
         List<TaskGraph> graphs = new ArrayList<>();
+        boolean[] toHost = null;
         GridScheduler scheduler = new GridScheduler();
         int specIndex = 0;
         java.util.Map<String, String> labels = PROFILE ? new java.util.HashMap<>() : null;
@@ -334,6 +335,23 @@ final class PlanCompiler {
                 // only a single node with more tasks than a graph holds gets here
                 throw new IllegalStateException("task graph " + gname + " holds " + fill.tasks() + " tasks; TornadoVM takes at most " + GRAPH_TASK_LIMIT);
             }
+            // Requested outputs come back with the execution: the graph copies them to the host after its
+            // last task, so reading one costs no second transfer and wait. Only an intermediate of this
+            // graph that no later graph touches (its value is final when the graph ends).
+            List<Object> results = new ArrayList<>();
+            for (int i = 0; i < slots.size(); i++) {
+                if (RESULTS_IN_PLAN && kinds[i] == CompiledTrace.INTERMEDIATE && !recyclable[i] && wanted.contains(slots.get(i)) && gname.equals(owner.get(arrays[i]))
+                        && lastUse[i] < ranges.get(gi)[1]) {
+                    if (toHost == null) {
+                        toHost = new boolean[slots.size()];
+                    }
+                    toHost[i] = true;
+                    results.add(arrays[i]);
+                }
+            }
+            if (!results.isEmpty()) {
+                graph.transferToHost(DataTransferMode.EVERY_EXECUTION, results.toArray());
+            }
             if (!keep.isEmpty()) {
                 graph.persistOnDevice(keep.toArray());
             }
@@ -345,6 +363,7 @@ final class PlanCompiler {
         ct.deviceArrays.addAll(owner.keySet());
         ct.recyclable = recyclable;
         ct.carry = carry;
+        ct.toHost = toHost;
         ct.libraries = e.libraries;
         ct.graphs = graphs.size();
         for (Emitter.Spec spec : e.tasks) {

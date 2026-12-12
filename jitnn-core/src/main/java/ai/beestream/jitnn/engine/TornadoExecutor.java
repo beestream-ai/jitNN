@@ -113,6 +113,8 @@ final class TornadoExecutor {
      * uploaded again. The plan is compiled once more when such an input is first seen.
      */
     static final boolean CARRY = JitnnConfig.current().get(JitnnConfig.PLAN_CARRY);
+    /** Requested outputs are copied to the host within the plan's execution (PlanCompiler; default on). */
+    static final boolean RESULTS_IN_PLAN = JitnnConfig.current().get(JitnnConfig.PLAN_RESULTS);
     static volatile boolean loaded;
 
     private TornadoExecutor() {

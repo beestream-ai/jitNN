@@ -249,6 +249,89 @@ class ExecutorAccelTest {
     }
 
     /**
+     * The output requested at the sync comes back with the plan's execution (jitnn.plan.results): a replay
+     * makes no separate fetch for it, its values are right on every replay, and an output that was not
+     * requested is still fetched on demand, with its own values.
+     */
+    @Test
+    void requestedOutputComesBackWithTheExecution() {
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            int n = 1000;
+            for (int r = 0; r < 4; r++) {
+                float[] x = ramp(n);
+                x[0] = r;
+                Tensor h = Tensor.of(x, n).mul(2);
+                Tensor y = h.add(1);
+                long[] before = JitnnRuntime.transferStats();
+                float[] yv = y.toFloatArray();
+                long[] after = JitnnRuntime.transferStats();
+                for (int i = 0; i < n; i++) {
+                    assertEquals(2 * x[i] + 1, yv[i], 1e-6f, "replay " + r + " y " + i);
+                }
+                if (TornadoExecutor.RESULTS_IN_PLAN) {
+                    assertEquals(before[0], after[0], "replay " + r + ": no separate fetch of the requested output");
+                    assertEquals(before[6] + 1, after[6], "replay " + r + ": one output copied by the execution");
+                    assertEquals(before[7] + n, after[7], "replay " + r + ": its elements");
+                }
+                // not requested at the sync: fetched now, from the device copy of this execution
+                float[] hv = h.toFloatArray();
+                assertEquals(after[0] + 1, JitnnRuntime.transferStats()[0], "replay " + r + ": h fetched on demand");
+                for (int i = 0; i < n; i++) {
+                    assertEquals(2 * x[i], hv[i], 1e-6f, "replay " + r + " h " + i);
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
+     * In a chain of task graphs, a requested output that a later graph reads again is not copied by the graph
+     * that makes it (only an output final at its graph's end is): it is fetched, and both outputs are right.
+     */
+    @Test
+    void requestedOutputOfAnEarlierGraphIsFetched() {
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            int n = 8;
+            float[] shift = new float[n * n];
+            for (int i = 0; i < n; i++) {
+                shift[i * n + (i + 1) % n] = 1;
+            }
+            Tensor w = Tensor.of(shift, n, n);
+            for (int r = 0; r < 2; r++) {
+                float[] x = ramp(n * n);
+                x[0] = r;
+                Tensor first = Tensor.of(x, n, n).mul(2);
+                Tensor y = first;
+                int steps = PlanCompiler.CUDA_GRAPH_TASKS + 60;
+                for (int k = 0; k < steps; k++) {
+                    y = y.matmul(w);
+                }
+                // the last graph reads the first output again
+                y = y.add(first);
+                JitnnRuntime.sync(first, y);
+                float[] fv = first.toFloatArray();
+                float[] yv = y.toFloatArray();
+                for (int row = 0; row < n; row++) {
+                    for (int c = 0; c < n; c++) {
+                        assertEquals(2 * x[row * n + c], fv[row * n + c], 0f, "first " + row + "," + c);
+                        assertEquals(2 * x[row * n + Math.floorMod(c - steps, n)] + 2 * x[row * n + c], yv[row * n + c], 0f, "last " + row + "," + c);
+                    }
+                }
+                CompiledTrace ct = longest();
+                assertTrue(ct.graphs >= 2, "a chain of graphs: " + ct.graphs);
+                if (TornadoExecutor.RESULTS_IN_PLAN) {
+                    int copied = 0;
+                    for (boolean b : ct.toHost) {
+                        copied += b ? 1 : 0;
+                    }
+                    assertEquals(1, copied, "only the last output is copied by the execution");
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
      * A replay of the plan waits for another thread's fetch of the previous execution's output before
      * it rebinds the output's slot: the fetched output is then detached from the plan's buffer, and
      * the replay's data never reaches it. The fetch is held in its copy by a latch.
