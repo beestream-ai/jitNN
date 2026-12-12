@@ -165,6 +165,105 @@ final class RewriteCases {
     }
 
     /**
+     * A half-precision session on the non-fused path (batch x heads = 34 above the fused limit of 32)
+     * with Where-masked attention: batch 0 has every key masked, so its rows return mean(v) over the
+     * keys; batch 1 masks keys 1 and 3, so its rows are softmax over the other keys times v. The mask
+     * value must not overflow to -inf in FP16 (that gives NaN for the fully masked rows).
+     */
+    static void checkHalfFallbackMasked(Backend backend, double tol) {
+        JitnnRuntime.with(backend, () -> {
+            int b = 2;
+            int h = 17;
+            int t = 3;
+            int s = 5;
+            int d = 4;
+            Map<String, TensorData> init = new LinkedHashMap<>();
+            List<Node> nodes = new ArrayList<>();
+            floats(init, "zero", new long[0], 0f);
+            floats(init, "maskmin", new long[0], -Float.MAX_VALUE);
+            longs(init, "maskshape", new long[] { 4 }, 0, 1, 1, -1);
+            // q and k through linear layers (identity weight), FP16 in a half session as a model's projections are
+            float[] eye = new float[d * d];
+            for (int i = 0; i < d; i++) {
+                eye[i * d + i] = 1f;
+            }
+            floats(init, "wq", new long[] { d, d }, eye);
+            node(nodes, "MatMul", List.of("x", "wq"), "q");
+            node(nodes, "MatMul", List.of("xk", "wq"), "k");
+            node(nodes, "Transpose", List.of("k"), "kt", ints("perm", 0, 1, 3, 2));
+            node(nodes, "MatMul", List.of("q", "kt"), "scores");
+            node(nodes, "Equal", List.of("mask", "zero"), "eq");
+            node(nodes, "Reshape", List.of("eq", "maskshape"), "eq_r");
+            node(nodes, "Shape", List.of("scores"), "scores_shape");
+            node(nodes, "Expand", List.of("eq_r", "scores_shape"), "eq_e");
+            node(nodes, "Cast", List.of("eq_e"), "eq_b", Map.of("to", new Attribute("to", 2, 0, OnnxModel.BOOL, null, null, null, null, null)));
+            node(nodes, "Where", List.of("eq_b", "maskmin", "scores"), "masked");
+            node(nodes, "Softmax", List.of("masked"), "probs", Map.of("axis", new Attribute("axis", 2, 0, -1, null, null, null, null, null)));
+            node(nodes, "MatMul", List.of("probs", "v"), "y");
+            List<ValueInfo> ins = List.of(new ValueInfo("x", OnnxModel.FLOAT, new long[] { b, h, t, d }), new ValueInfo("xk", OnnxModel.FLOAT, new long[] { b, h, s, d }),
+                    new ValueInfo("v", OnnxModel.FLOAT, new long[] { b, h, s, d }), new ValueInfo("mask", OnnxModel.FLOAT, new long[] { b, s }));
+            OnnxSession rewritten = OnnxSession.of(OnnxModel.of(new OnnxModel.Graph("masked", nodes, init, ins, List.of(new ValueInfo("y", OnnxModel.FLOAT, null))), Map.of("", 11L)), true);
+            // the Where and the scores requested as outputs: the attention is not rewritten (jitNN's plain graph)
+            OnnxSession plain = OnnxSession.of(OnnxModel.of(new OnnxModel.Graph("masked", nodes, init, ins,
+                    List.of(new ValueInfo("y", OnnxModel.FLOAT, null), new ValueInfo("scores", OnnxModel.FLOAT, null), new ValueInfo("masked", OnnxModel.FLOAT, null))), Map.of("", 11L)), true);
+            List<String> ops = new ArrayList<>();
+            rewritten.rewrittenNodes().forEach(n -> ops.add(n.opType()));
+            assertEquals(1, count(ops, Rewrites.ATTENTION), "half fallback: " + ops);
+            assertEquals(1, count(ops, Rewrites.ATTENTION_MASK), "half fallback: " + ops);
+            assertEquals(2, count(ops, Rewrites.LINEAR), "half fallback: " + ops);
+            List<String> plainOps = new ArrayList<>();
+            plain.rewrittenNodes().forEach(n -> plainOps.add(n.opType()));
+            assertEquals(0, count(plainOps, Rewrites.ATTENTION), "half plain: " + plainOps);
+            Random r = new Random(7);
+            float[] q = random(r, b * h * t * d, 1.0);
+            float[] k = random(r, b * h * s * d, 1.0);
+            float[] v = random(r, b * h * s * d, 1.0);
+            float[] mask = { 0, 0, 0, 0, 0, 1, 0, 1, 0, 1 };
+            Map<String, Tensor> in = Map.of("x", Tensor.of(q, b, h, t, d), "xk", Tensor.of(k, b, h, s, d), "v", Tensor.of(v, b, h, s, d), "mask", Tensor.of(mask, b, s));
+            for (OnnxSession session : List.of(rewritten, plain)) {
+                String which = session == rewritten ? "rewritten" : "plain";
+                float[] y = session.run(in).get("y").toFloatArray();
+                for (int bi = 0; bi < b; bi++) {
+                    boolean all = true;
+                    for (int j = 0; j < s; j++) {
+                        all &= mask[bi * s + j] == 0;
+                    }
+                    for (int hi = 0; hi < h; hi++) {
+                        int bh = bi * h + hi;
+                        for (int ti = 0; ti < t; ti++) {
+                            double[] p = new double[s];
+                            double max = Double.NEGATIVE_INFINITY;
+                            for (int j = 0; j < s; j++) {
+                                double sc = 0;
+                                for (int c = 0; c < d; c++) {
+                                    sc += (double) q[(bh * t + ti) * d + c] * k[(bh * s + j) * d + c];
+                                }
+                                p[j] = all ? 0 : mask[bi * s + j] == 0 ? Double.NEGATIVE_INFINITY : sc;
+                                max = Math.max(max, p[j]);
+                            }
+                            double sum = 0;
+                            for (int j = 0; j < s; j++) {
+                                p[j] = Math.exp(p[j] - max);
+                                sum += p[j];
+                            }
+                            for (int c = 0; c < d; c++) {
+                                double want = 0;
+                                for (int j = 0; j < s; j++) {
+                                    want += p[j] / sum * v[(bh * s + j) * d + c];
+                                }
+                                float got = y[(bh * t + ti) * d + c];
+                                assertTrue(Float.isFinite(got) && Math.abs(got - want) <= tol * Math.max(1, Math.abs(want)), "half " + which + " on " + backend + ": batch " + bi + " head " + hi
+                                        + " row " + ti + " col " + c + (all ? " (fully masked)" : " (partially masked)") + " expected " + want + " got " + got);
+                            }
+                        }
+                    }
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
      * LayerNorm with a one-element weight and no bias whose Mul output feeds the scores MatMul: the
      * attention rewrite must not take that Mul as a scale and read the Div the layer norm removed.
      */
