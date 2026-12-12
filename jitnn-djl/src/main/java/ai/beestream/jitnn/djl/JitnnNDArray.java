@@ -203,12 +203,21 @@ public final class JitnnNDArray extends NDArrayAdapter {
                 // the data is gone (reused by a later execution of the plan, released): the lazy path reports it
                 return null;
             }
-            return Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) a).toHeapArray(), n);
+            try {
+                return Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) a).toHeapArray(), n);
+            } finally {
+                // an output's host array is leased from HostPool until its Storage is collected (as Tensor.fill)
+                java.lang.ref.Reference.reachabilityFence(s);
+            }
         }
         if (!s.isHostValid()) {
             return null;
         }
-        return Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) s.host()).toHeapArray(), n);
+        try {
+            return Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) s.host()).toHeapArray(), n);
+        } finally {
+            java.lang.ref.Reference.reachabilityFence(s);
+        }
     }
 
     /** {@code v} (row-major, {@code dims}) with its axes reordered: axis i of the result is axis {@code order[i]}. */
