@@ -404,8 +404,10 @@ class ExecutorAccelTest {
         for (int i = 0; i < n; i++) {
             x2[i] = 1000 + i;
         }
+        Tensor[] keep = new Tensor[1];
         uk.ac.manchester.tornado.api.types.arrays.FloatArray held = JitnnRuntime.with(Backend.TORNADO, () -> {
             Tensor y = Tensor.of(x1, n).mul(2);
+            keep[0] = y;
             y.toFloatArray();
             // what Tensor.toFloatArray reads from once the output is on the host
             return (uk.ac.manchester.tornado.api.types.arrays.FloatArray) y.storage().host();
@@ -431,6 +433,60 @@ class ExecutorAccelTest {
             assertEquals(2 * x2[i], v2[0][i], 0f, "replay " + i);
             assertEquals(2 * x1[i], held.get(i), 0f, "the reader's array " + i);
         }
+        // y leases the array it holds: collected earlier, the array could go back to the pool and be reused
+        java.lang.ref.Reference.reachabilityFence(keep[0]);
+    }
+
+    /**
+     * Two threads replay one plan with an output that its execution does not copy (h: only y was requested
+     * when the plan was compiled), so it is fetched: a reader that has taken h's host array still finds its
+     * own values there after another thread's replay fetches its h.
+     */
+    @Test
+    void aReaderOfAFetchedOutputIsNotOverwrittenByAnotherThreadsReplay() throws Exception {
+        int n = 4096;
+        float[] x1 = ramp(n);
+        float[] x2 = new float[n];
+        for (int i = 0; i < n; i++) {
+            x2[i] = 1000 + i;
+        }
+        Tensor[] keep = new Tensor[1];
+        uk.ac.manchester.tornado.api.types.arrays.FloatArray held = JitnnRuntime.with(Backend.TORNADO, () -> {
+            Tensor h = Tensor.of(x1, n).mul(2);
+            Tensor y = h.add(1);
+            keep[0] = h;
+            y.toFloatArray(); // compiles and runs the plan with y requested
+            h.toFloatArray(); // fetched
+            // what Tensor.toFloatArray reads from once the output is on the host
+            return (uk.ac.manchester.tornado.api.types.arrays.FloatArray) h.storage().host();
+        });
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        float[][] v2 = new float[2][];
+        Thread replay = new Thread(() -> {
+            try {
+                JitnnRuntime.with(Backend.TORNADO, () -> {
+                    // the same plan, on another thread, and its h fetched as well
+                    Tensor h = Tensor.of(x2, n).mul(2);
+                    Tensor y = h.add(1);
+                    v2[1] = y.toFloatArray();
+                    v2[0] = h.toFloatArray();
+                    return null;
+                });
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t);
+            }
+        });
+        replay.start();
+        replay.join();
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
+        for (int i = 0; i < n; i++) {
+            assertEquals(2 * x2[i], v2[0][i], 0f, "replay h " + i);
+            assertEquals(2 * x2[i] + 1, v2[1][i], 0f, "replay y " + i);
+            assertEquals(2 * x1[i], held.get(i), 0f, "the reader's array " + i);
+        }
+        java.lang.ref.Reference.reachabilityFence(keep[0]);
     }
 
     /**

@@ -424,6 +424,15 @@ final class PlanRunner {
                 }
                 if (s.version == version && s.writer == null && s.array == to && !s.hostValid) {
                     s.hostValid = true;
+                    if (!s.persistent && to == ct.arrays[indexOf(ct, s)]) {
+                        // Detached under the lock, as an output copied by its execution (execute): readers
+                        // take the host array without the lock, and another thread's replay of this plan
+                        // writes the plan's array (its execution, or its own fetch) with the lock released.
+                        TornadoNativeArray own = HostPool.take(s.dtype, s.numel);
+                        copy(to, own);
+                        s.array = own;
+                        s.lease = HostPool.lease(s, own);
+                    }
                     return;
                 }
                 if (s.hostValid) {

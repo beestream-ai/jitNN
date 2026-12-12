@@ -574,7 +574,12 @@ public final class Tensor implements AutoCloseable {
             throw new IllegalStateException("item() needs a single element, shape is " + shape);
         }
         Engine.sync(this);
-        return storage.dtype() == DType.F32 ? ((FloatArray) storage.host()).get(0) : toFloatArray()[0];
+        Storage s = storage;
+        try {
+            return s.dtype() == DType.F32 ? ((FloatArray) s.host()).get(0) : toFloatArray()[0];
+        } finally {
+            java.lang.ref.Reference.reachabilityFence(s);
+        }
     }
 
     /**
@@ -645,6 +650,17 @@ public final class Tensor implements AutoCloseable {
     private static final int PARALLEL_CONVERT = 1 << 20;
 
     private void fill(float[] out) {
+        Storage s = storage;
+        try {
+            fillFrom(out);
+        } finally {
+            // An output's host array is leased from HostPool and returns there when its Storage is
+            // collected: the Storage stays reachable until the copy is done, even if this tensor is not.
+            java.lang.ref.Reference.reachabilityFence(s);
+        }
+    }
+
+    private void fillFrom(float[] out) {
         if (storage.dtype() == DType.F32) {
             // bulk copies: an element at a time through FloatArray.get took 2.5 ms for BERT's
             // [32, 128, 768] output; one copy 0.84 ms on an A100's AArch64 host, eight 0.22 ms
@@ -696,9 +712,12 @@ public final class Tensor implements AutoCloseable {
         if (storage.dtype() != DType.I32) {
             throw new IllegalStateException("not an int tensor");
         }
-        IntArray a = (IntArray) storage.host();
+        Storage s = storage;
+        IntArray a = (IntArray) s.host();
         int[] out = new int[numel()];
         java.lang.foreign.MemorySegment.copy(a.getSegment(), java.lang.foreign.ValueLayout.JAVA_INT, 0, out, 0, out.length);
+        // the Storage holds the pool's lease on the array: reachable until the copy is done
+        java.lang.ref.Reference.reachabilityFence(s);
         return out;
     }
 
