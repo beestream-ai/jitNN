@@ -413,8 +413,13 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (s.isHostValid() && !s.isPersistent() && s.dtype() == DType.F32 && s.numel() == t.numel()
                 && s.host() instanceof uk.ac.manchester.tornado.api.types.arrays.FloatArray f) {
             int[] v = new int[t.numel()];
-            for (int i = 0; i < v.length; i++) {
-                v[i] = (int) f.get(i);
+            try {
+                for (int i = 0; i < v.length; i++) {
+                    v[i] = (int) f.get(i);
+                }
+            } finally {
+                // the host array may be leased from HostPool until its Storage is collected (as Tensor.fill)
+                java.lang.ref.Reference.reachabilityFence(s);
             }
             return Tensor.of(v, t.shape().dims());
         }
