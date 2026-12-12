@@ -332,6 +332,108 @@ class ExecutorAccelTest {
     }
 
     /**
+     * A requested output (copied to the host by its execution) keeps its own values after the next replay
+     * of its plan, which writes the plan's host buffer again.
+     */
+    @Test
+    void requestedOutputKeepsItsValuesAfterTheNextReplay() {
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            int n = 1000;
+            float[] x1 = ramp(n);
+            float[] x2 = ramp(n);
+            for (int i = 0; i < n; i++) {
+                x2[i] += 100;
+            }
+            Tensor y1 = Tensor.of(x1, n).mul(2);
+            y1.toFloatArray();
+            Tensor y2 = Tensor.of(x2, n).mul(2);
+            float[] v2 = y2.toFloatArray();
+            float[] v1 = y1.toFloatArray();
+            for (int i = 0; i < n; i++) {
+                assertEquals(2 * x1[i], v1[i], 0f, "y1 " + i);
+                assertEquals(2 * x2[i], v2[i], 0f, "y2 " + i);
+            }
+            return null;
+        });
+    }
+
+    /**
+     * A plan compiled with y requested and replayed with only h requested (the plan key ignores what is
+     * requested): y is still copied by the execution, h is fetched, and both are right.
+     */
+    @Test
+    void replayWithAnotherRequestedOutput() {
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            int n = 1000;
+            int plans = 0;
+            for (int r = 0; r < 2; r++) {
+                float[] x = ramp(n);
+                x[0] = r + 7;
+                Tensor h = Tensor.of(x, n).mul(2);
+                Tensor y = h.add(1);
+                float[] hv;
+                float[] yv;
+                if (r == 0) {
+                    yv = y.toFloatArray();
+                    hv = h.toFloatArray();
+                    plans = localPlans();
+                } else {
+                    hv = h.toFloatArray();
+                    yv = y.toFloatArray();
+                    assertEquals(plans, localPlans(), "the same plan replayed");
+                }
+                for (int i = 0; i < n; i++) {
+                    assertEquals(2 * x[i], hv[i], 0f, "replay " + r + " h " + i);
+                    assertEquals(2 * x[i] + 1, yv[i], 0f, "replay " + r + " y " + i);
+                }
+            }
+            return null;
+        });
+    }
+
+    /**
+     * Two threads replay one plan: a reader that has taken the host array of its requested output (as
+     * Tensor.toFloatArray does just before it copies, without the lock) still finds its own values there
+     * after another thread's replay, whose execution copies its output into the plan's host buffer.
+     */
+    @Test
+    void aReaderOfARequestedOutputIsNotOverwrittenByAnotherThreadsReplay() throws Exception {
+        int n = 4096;
+        float[] x1 = ramp(n);
+        float[] x2 = new float[n];
+        for (int i = 0; i < n; i++) {
+            x2[i] = 1000 + i;
+        }
+        uk.ac.manchester.tornado.api.types.arrays.FloatArray held = JitnnRuntime.with(Backend.TORNADO, () -> {
+            Tensor y = Tensor.of(x1, n).mul(2);
+            y.toFloatArray();
+            // what Tensor.toFloatArray reads from once the output is on the host
+            return (uk.ac.manchester.tornado.api.types.arrays.FloatArray) y.storage().host();
+        });
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure = new java.util.concurrent.atomic.AtomicReference<>();
+        float[][] v2 = new float[1][];
+        Thread replay = new Thread(() -> {
+            try {
+                JitnnRuntime.with(Backend.TORNADO, () -> {
+                    v2[0] = Tensor.of(x2, n).mul(2).toFloatArray(); // the same plan, on another thread
+                    return null;
+                });
+            } catch (Throwable t) {
+                failure.compareAndSet(null, t);
+            }
+        });
+        replay.start();
+        replay.join();
+        if (failure.get() != null) {
+            throw new AssertionError(failure.get());
+        }
+        for (int i = 0; i < n; i++) {
+            assertEquals(2 * x2[i], v2[0][i], 0f, "replay " + i);
+            assertEquals(2 * x1[i], held.get(i), 0f, "the reader's array " + i);
+        }
+    }
+
+    /**
      * A replay of the plan waits for another thread's fetch of the previous execution's output before
      * it rebinds the output's slot: the fetched output is then detached from the plan's buffer, and
      * the replay's data never reaches it. The fetch is held in its copy by a latch.
