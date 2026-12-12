@@ -139,9 +139,12 @@ public final class Libs {
                 && Native.use("gemm", Lib.MLX);
     }
 
-    /** The first n elements of an FP16 array widened into an exact-size FP32 scratch array. */
-    private static FloatArray widen(Emitter e, HalfFloatArray h, int n) {
-        FloatArray x = e.scratch(n);
+    /**
+     * The first n elements of an FP16 array widened into an exact-size FP32 array shared by the plan under
+     * {@code role} (tasks run in order); operands of one product need distinct roles.
+     */
+    private static FloatArray widen(Emitter e, String role, HalfFloatArray h, int n) {
+        FloatArray x = e.sharedScratch(role, n);
         e.task(Emitter.grid1D(n), (g, id) -> g.task(id, ai.beestream.jitnn.kernels.LowPrecision::f16ToF32, e.context(), h, x, n));
         return x;
     }
@@ -318,7 +321,7 @@ public final class Libs {
             if (a.getSize() < (long) m * k || b.getSize() < (long) k * n || !mlxTakesWidened(c, m, n, k, ta)) {
                 return false;
             }
-            return gemm(e, widen(e, a, m * k), widen(e, b, k * n), c, bias, m, n, k, 0, tb, epilogue);
+            return gemm(e, widen(e, "widenA", a, m * k), widen(e, "widenB", b, k * n), c, bias, m, n, k, 0, tb, epilogue);
         }
         Cuda.gemmF16(e, a, b, c, m, n, k, ta, tb);
         epilogue(e, c, bias, m, n, 1, epilogue);
@@ -396,7 +399,7 @@ public final class Libs {
             if (!(exact(a, na) || 2L * m * n * k >= MLX_COPY_MIN_FLOPS && a.getSize() >= na) || w.getSize() < (long) n * k || !mlxTakesWidened(c, m, n, k, 0)) {
                 return false;
             }
-            return gemm(e, a, widen(e, w, n * k), c, bias, m, n, k, 0, 1, epilogue);
+            return gemm(e, a, widen(e, "widenB", w, n * k), c, bias, m, n, k, 0, 1, epilogue);
         }
         HalfFloatArray ah = e.scratchF16(m * k);
         int count = m * k;

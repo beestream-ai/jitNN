@@ -97,6 +97,7 @@ public final class NcclCollective implements Collective, AutoCloseable {
     }
 
     private static TornadoDevice[] cudaDevices(String[] devices) {
+        ai.beestream.jitnn.engine.Native.requested(); // TornadoVM driver properties are set before its drivers load
         TornadoDevice[] d = new TornadoDevice[devices.length];
         for (int i = 0; i < devices.length; i++) {
             String[] parts = devices[i].trim().split(":");

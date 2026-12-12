@@ -216,9 +216,10 @@ class NativeAccelTest {
     @Test
     void batchOfOneKeepsTheLibrary() {
         Assumptions.assumeTrue(JitnnRuntime.onMetal(), "MLX runs on Metal");
-        same("batched, batch 1", () -> Tensor.uniform(120, -1, 1, 1, 4, 4).matmul(Tensor.uniform(121, -1, 1, 1, 4, 4)), 1e-5, 1e-5);
+        Assumptions.assumeTrue(Native.use("gemm", Native.Lib.MLX), "MLX is not available");
+        same("batched, batch 1", () -> Tensor.uniform(120, -1, 1, 1, 6, 10).matmul(Tensor.uniform(121, -1, 1, 1, 10, 14)), 1e-5, 1e-5);
         long before = Native.emittedTasks().getOrDefault(Native.Lib.MLX, 0L);
-        same("A B after batch 1", () -> Tensor.uniform(122, -1, 1, 72, 88).matmul(Tensor.uniform(123, -1, 1, 88, 56)), 1e-4, 1e-4);
+        same("A B after batch 1", () -> Tensor.uniform(122, -1, 1, 74, 90).matmul(Tensor.uniform(123, -1, 1, 90, 58)), 1e-4, 1e-4);
         assertTrue(Native.emittedTasks().getOrDefault(Native.Lib.MLX, 0L) > before, "the product after a batch of one compiled no MLX task");
     }
 
