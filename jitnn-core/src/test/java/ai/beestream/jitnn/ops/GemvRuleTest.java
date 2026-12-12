@@ -25,10 +25,13 @@ class GemvRuleTest {
 
     @Test
     void oneRowWithBStoredByOutputUnderAuto() {
-        assertTrue(MatMul.gemv("auto", 1, 1), "linear layer at batch one");
-        assertFalse(MatMul.gemv("auto", 2, 1), "two rows: the GEMM kernels");
-        assertFalse(MatMul.gemv("auto", 1, 0), "B stored [K, N]: the GEMM kernels");
-        assertFalse(MatMul.gemv("16", 1, 1), "a forced variant is kept");
-        assertFalse(MatMul.gemv("gemm64pd", 1, 1), "a forced variant is kept");
+        assertTrue(MatMul.gemv("auto", 1, 70, 300, 1), "linear layer at batch one");
+        assertFalse(MatMul.gemv("auto", 2, 70, 300, 1), "two rows: the GEMM kernels");
+        assertFalse(MatMul.gemv("auto", 1, 70, 300, 0), "B stored [K, N]: the GEMM kernels");
+        assertFalse(MatMul.gemv("16", 1, 70, 300, 1), "a forced variant is kept");
+        assertFalse(MatMul.gemv("gemm64pd", 1, 70, 300, 1), "a forced variant is kept");
+        assertFalse(MatMul.gemv("auto", 1, 0, 300, 1), "N = 0: the old path");
+        assertFalse(MatMul.gemv("auto", 1, 70, 0, 1), "K = 0: the old path");
+        assertFalse(MatMul.gemv("auto", 1, 0, 0, 1), "empty product: the old path");
     }
 }

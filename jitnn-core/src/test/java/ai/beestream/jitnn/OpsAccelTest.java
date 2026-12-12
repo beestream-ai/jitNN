@@ -76,7 +76,7 @@ class OpsAccelTest {
 
     /**
      * Batch-one products (M = 1, B stored [N, K]) run the GEMV kernel: K below, at and above its 64
-     * threads, one to many outputs, each epilogue (none, bias, bias + ReLU), and a matmul with B^T
+     * threads, one to many outputs, each epilogue (none, bias, bias + ReLU, bias + GELU), and a matmul with B^T
      * (A as a row or, transposed, as a column).
      */
     @Test
@@ -92,6 +92,8 @@ class OpsAccelTest {
             same("gemv linear 1x" + k + " -> " + n, () -> F.linear(x.get(), w.get(), b.get()), 1e-5, 2e-5);
             same("gemv linear + ReLU 1x" + k + " -> " + n, () -> F.linearRelu(x.get(), w.get(), b.get()), 1e-5, 2e-5);
             same("gemv linear, no bias, 1x" + k + " -> " + n, () -> F.linear(x.get(), w.get(), null), 1e-5, 2e-5);
+            // fused into the epilogue at inference (Fusion: linear + GELU)
+            same("gemv linear + GELU 1x" + k + " -> " + n, () -> Grad.inference(() -> F.linear(x.get(), w.get(), b.get()).gelu()), 1e-5, 2e-5);
         }
         same("gemv matmul B^T", () -> Tensor.uniform(450, -1, 1, 1, 300).matmul(Tensor.uniform(451, -1, 1, 70, 300), false, true), 1e-5, 2e-5);
         same("gemv matmul A^T B^T", () -> Tensor.uniform(452, -1, 1, 300, 1).matmul(Tensor.uniform(453, -1, 1, 70, 300), true, true), 1e-5, 2e-5);
