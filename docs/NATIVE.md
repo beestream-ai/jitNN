@@ -61,7 +61,7 @@ tasks compiled into plans.
 | Convolution gradients | cuDNN `ConvolutionBackwardData` and `ConvolutionBackwardFilter` | – | FP32 NCHW, one group, no dilation, at least `jitnn.native.convMinFlops` multiply-adds; a TornadoVM whose cuDNN binding has backward convolutions |
 | Other convolution gradients, 1x1 convolutions, Winograd | cuBLAS (the GEMMs jitNN expresses them as) | – | |
 | Bias and activation after any of the above | jitNN kernel, except the cuBLASLt epilogues and fused cuDNN convolutions below | jitNN kernel | |
-| `softmax` (not the log form) | cuDNN `softmax` | `softmaxRows` | |
+| `softmax` (not the log form) | cuDNN `softmax` | `softmaxRows` | cuDNN only where its probe gives a row of `-Float.MAX_VALUE` (a fully masked row) 1 / width, probed for power-of-two widths and for others (cuDNN 9.24 on an RTX 5090 fails the second: those widths run jitNN's kernel) |
 | `layerNorm`, `rmsNorm` in inference | – | `layerNorm`, `rmsNorm` | statistics not needed (`Grad.inference`), LayerNorm with a bias |
 | FP16 linear layers in `Autocast.enableHalf` inference | cuBLASLt with the bias and ReLU or GELU in its epilogue; cuBLAS `GemmEx` without a bias | – | cuBLASLt's GELU is the tanh approximation; it also stands in for the exact GELU unless `-Djitnn.native.approximateGelu=false` |
 | FP16 attention in `Autocast.enableHalf` inference | cuDNN fused attention where it builds a plan on the device (probed once), reading q, k and v in place from a packed projection when TornadoVM's binding has that form; else CUTLASS batched FP16 GEMMs (S = q k^T, O = P v) around jitNN's softmax | – | no mask tensor, log-sum-exp not needed. cuDNN: head dimension a multiple of 8, at most 256. CUTLASS: key length and head dimension multiples of 4 |
