@@ -390,7 +390,7 @@ public final class MatMul implements Op {
      * Whether {@link MmaGemmKernels#gemmMMAStrideKA32} can run an FP32 A x FP16 B product here: CUDA tensor
      * cores and whole tiles. Its MMA intrinsics have no Metal or OpenCL form (TornadoVM TC-E4002 on Metal).
      */
-    static boolean a32TensorCores(Emitter e, int m, int n, int k) {
+    public static boolean a32TensorCores(Emitter e, int m, int n, int k) {
         return useTensorCores(e) && wholeTiles(m, n, k);
     }
 

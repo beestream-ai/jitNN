@@ -388,8 +388,10 @@ public final class Libs {
     }
 
     /**
-     * FP32 C [m, n] = A W^T (+ epilogue) for an FP32 A [m, k] and an FP16 weight W [n, k]: A is
-     * rounded to FP16 (as jitNN's tensor-core kernel does when it stages it), then one cuBLAS call.
+     * FP32 C [m, n] = A W^T (+ epilogue) for an FP32 A [m, k] and an FP16 weight W [n, k], with the
+     * precision of jitNN's own kernel for the shape: where that is the tensor-core kernel (CUDA, whole
+     * tiles) A is rounded to FP16 as the kernel stages it and one cuBLAS FP16 x FP16 -> FP32 call
+     * follows; elsewhere A stays FP32 and the weight is widened for the FP32 product.
      */
     public static boolean gemmA32(Emitter e, FloatArray a, HalfFloatArray w, FloatArray c, FloatArray bias, int m, int n, int k, int epilogue) {
         if (!Native.use("gemm", Lib.CUBLAS)) {
@@ -397,6 +399,14 @@ public final class Libs {
             // Metal path (MatMul.emitGemmA32 without tensor cores), not MLX's FP16 one
             long na = (long) m * k;
             if (!(exact(a, na) || 2L * m * n * k >= MLX_COPY_MIN_FLOPS && a.getSize() >= na) || w.getSize() < (long) n * k || !mlxTakesWidened(c, m, n, k, 0)) {
+                return false;
+            }
+            return gemm(e, a, widen(e, "widenB", w, n * k), c, bias, m, n, k, 0, 1, epilogue);
+        }
+        if (!ai.beestream.jitnn.ops.MatMul.a32TensorCores(e, m, n, k)) {
+            // off the tensor cores jitNN multiplies A as it is by the widened weight (MatMul.emitGemmA32):
+            // rounding A to FP16 here would change that FP32 result
+            if (w.getSize() < (long) n * k) {
                 return false;
             }
             return gemm(e, a, widen(e, "widenB", w, n * k), c, bias, m, n, k, 0, 1, epilogue);
