@@ -59,7 +59,10 @@ public final class Libs {
             return Cuda.probeConvFused(function.equals("convFusedHalf"));
         }
         if (lib == Lib.CUDNN && (function.equals("softmax") || function.equals("softmaxPadded"))) {
-            return Cuda.probeSoftmaxMasked(function.equals("softmax") ? 8 : 5);
+            // a small and a large width of the class: the failure depends on the width
+            boolean pow2 = function.equals("softmax");
+            String small = Cuda.probeSoftmaxMasked(pow2 ? 8 : 5);
+            return small != null ? small : Cuda.probeSoftmaxMasked(pow2 ? 8192 : 1000);
         }
         if (lib == Lib.CUDNN && (function.equals("convNhwc") || function.equals("convNhwcHalf"))) {
             return Cuda.probeConvLast(function.equals("convNhwcHalf"));
