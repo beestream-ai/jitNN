@@ -26,7 +26,7 @@ name: PR tests
 
 on:
   pull_request:
-    branches: [main]
+    branches: [develop, main]
     types: [opened, synchronize, reopened, ready_for_review]
     # Only pull requests that change code run the tests: not ones that touch only Markdown, the
     # docs site, licences or the other workflows. Later patterns override earlier ones.
