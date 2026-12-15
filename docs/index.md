@@ -209,6 +209,7 @@ VALIDATION
 :hidden:
 
 DEVELOPMENT
+RELEASING
 ```
 
 ## License
