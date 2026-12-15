@@ -14,7 +14,8 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 -->
-<project xmlns="http://maven.apache.org/POM/4.0.0"
+<project child.project.url.inherit.append.path="false"
+         xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
@@ -27,6 +28,12 @@
     <name>jitNN</name>
     <description>A machine-learning and deep-learning library for the JVM with every operator written as a TornadoVM kernel</description>
 
+    <url>https://github.com/beestream-ai/jitNN</url>
+    <organization>
+        <name>Beestream Ltd.</name>
+        <url>https://beestream.ai</url>
+    </organization>
+
     <licenses>
         <license>
             <name>Apache License, Version 2.0</name>
@@ -34,6 +41,29 @@
             <distribution>repo</distribution>
         </license>
     </licenses>
+
+    <developers>
+        <developer>
+            <id>beestream</id>
+            <name>Beestream Ltd.</name>
+            <email>info@beestream.ai</email>
+            <organization>Beestream Ltd.</organization>
+            <organizationUrl>https://beestream.ai</organizationUrl>
+        </developer>
+    </developers>
+
+    <scm child.scm.connection.inherit.append.path="false"
+         child.scm.developerConnection.inherit.append.path="false"
+         child.scm.url.inherit.append.path="false">
+        <connection>scm:git:https://github.com/beestream-ai/jitNN.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/beestream-ai/jitNN.git</developerConnection>
+        <url>https://github.com/beestream-ai/jitNN</url>
+    </scm>
+
+    <issueManagement>
+        <system>GitHub</system>
+        <url>https://github.com/beestream-ai/jitNN/issues</url>
+    </issueManagement>
 
     <modules>
         <module>jitnn-core</module>
@@ -312,6 +342,81 @@
     </build>
 
     <profiles>
+        <!-- Maven Central (docs/RELEASING.md): ./mvnw -Pcentral -DskipTests deploy adds the sources and
+             Javadoc jars, signs every file with GPG, and uploads the modules, jitnn-parent and
+             jitnn-bom as one deployment. jitnn-all and jitnn-examples are not published. -->
+        <profile>
+            <id>central</id>
+            <properties>
+                <!-- false: the deployment waits in the Portal for "Publish" or "Drop"; true: published once validated -->
+                <jitnn.central.autoPublish>false</jitnn.central.autoPublish>
+                <jitnn.central.waitUntil>validated</jitnn.central.waitUntil>
+                <!-- true: skip Central altogether (no bundle, no upload); a dry run uses verify instead -->
+                <jitnn.central.skipPublishing>false</jitnn.central.skipPublishing>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-source-plugin</artifactId>
+                        <version>3.3.1</version>
+                        <executions>
+                            <execution>
+                                <id>attach-sources</id>
+                                <goals>
+                                    <goal>jar-no-fork</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-javadoc-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>attach-javadocs</id>
+                                <goals>
+                                    <goal>jar</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.8</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- uploads one bundle of the whole build through the Central Portal; the server
+                         "central" in settings.xml holds the Portal user token -->
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.12.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <deploymentName>jitNN ${project.version}</deploymentName>
+                            <autoPublish>${jitnn.central.autoPublish}</autoPublish>
+                            <waitUntil>${jitnn.central.waitUntil}</waitUntil>
+                            <skipPublishing>${jitnn.central.skipPublishing}</skipPublishing>
+                            <excludeArtifacts>
+                                <artifact>jitnn-all</artifact>
+                                <artifact>jitnn-examples</artifact>
+                            </excludeArtifacts>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
         <!-- Javadoc of every package, the internal ones included, in their own group -->
         <profile>
             <id>javadoc-internals</id>
