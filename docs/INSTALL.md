@@ -206,8 +206,9 @@ Without `--add-modules jdk.incubator.vector`, jitNN uses the `reference` backend
 
 Maintainers release from the Actions tab: Release > Run workflow, with the version (for example
 `0.1.0-alpha`). It sets that version on a commit of its own and tags it `v0.1.0-alpha` (`main` keeps its
-`-SNAPSHOT` version), runs the tests, publishes the modules and the BOM to GitHub Packages and
-creates the GitHub release. "Dry run" stops after building and testing.
+`-SNAPSHOT` version), runs the tests, publishes the modules and the BOM to Maven Central and GitHub
+Packages and creates the GitHub release. "Dry run" stops after building, testing and signing.
+[RELEASING.md](RELEASING.md) covers the Maven Central setup and the workflow's options.
 
 ## Test data
 
