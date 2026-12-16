@@ -7,6 +7,7 @@
 
 <p align="center">
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue.svg"></a>
+  <a href="https://central.sonatype.com/artifact/ai.beestream/jitnn-bom"><img alt="Maven Central" src="https://img.shields.io/maven-central/v/ai.beestream/jitnn-bom?logo=apache-maven"></a>
   <img alt="Java 22+" src="https://img.shields.io/badge/java-22%2B-orange.svg">
   <img alt="TornadoVM" src="https://img.shields.io/badge/TornadoVM-8.3.0-0B1F33.svg">
   <a href="https://jitnn.beestream.ai/"><img alt="Javadoc" src="https://img.shields.io/badge/javadoc-public%20API-4c1.svg"></a>
