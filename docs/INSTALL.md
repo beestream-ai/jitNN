@@ -252,14 +252,20 @@ modules without versions, so they always match:
 
 `jitnn-<version>-<backend>.jar` holds every module except `jitnn-llm`, and TornadoVM for one
 backend: `metal` (Apple silicon), `cuda` (NVIDIA) or `opencl`. It runs with `java` alone, no
-TornadoVM SDK. DJL (only for `jitnn-djl`) comes from your application. Take it from the
-release page, or build it from a checkout:
+TornadoVM SDK. DJL (only for `jitnn-djl`) comes from your application. Build it from the
+checkout, and point `JAR` at the one for your backend:
 
 ```bash
 ./mvnw install -DskipTests       # writes jitnn-all/target/jitnn-<version>-metal.jar, -cuda.jar, -opencl.jar
+VERSION=$(./mvnw -q help:evaluate -Dexpression=project.version -DforceStdout)   # 0.1.0-SNAPSHOT on main
+JAR=jitnn-all/target/jitnn-$VERSION-metal.jar                                    # or -cuda.jar, -opencl.jar
 ```
 
-The commands below use `jitnn-0.1.0-metal.jar` and a program `Hello.java`:
+The same jars, with the release version in their names (`jitnn-0.1.0-metal.jar`), are on the
+[releases page](https://github.com/beestream-ai/jitNN/releases); set `JAR` to the downloaded one
+to use it instead.
+
+The commands below run from the checkout, with a program `Hello.java` there:
 
 ```java
 import ai.beestream.jitnn.JitnnRuntime;
@@ -275,31 +281,31 @@ public class Hello {
 ```
 
 ```bash
-javac -cp jitnn-0.1.0-metal.jar Hello.java
-java --enable-native-access=ALL-UNNAMED -cp jitnn-0.1.0-metal.jar:. Hello
+javac -cp $JAR Hello.java
+java --enable-native-access=ALL-UNNAMED -cp $JAR:. Hello
 # TORNADO: [4.0, 5.0, 10.0, 11.0]
-java -cp jitnn-0.1.0-metal.jar uk.ac.manchester.tornado.drivers.TornadoDeviceQuery    # the devices
+java -cp $JAR uk.ac.manchester.tornado.drivers.TornadoDeviceQuery    # the devices
 ```
 
 `-Djitnn.device=0:<n>` picks another device, `-Djitnn.native=auto` the vendor libraries
-([NATIVE.md](NATIVE.md)). `java --enable-native-access=ALL-UNNAMED -cp jitnn-0.1.0-metal.jar Hello.java`
+([NATIVE.md](NATIVE.md)). `java --enable-native-access=ALL-UNNAMED -cp $JAR Hello.java`
 compiles and runs in one step.
 
 **Run on the CPU.** The same jar runs on jitNN's CPU backend:
 
 ```bash
-java --enable-native-access=ALL-UNNAMED --add-modules jdk.incubator.vector -Djitnn.backend=cpu -cp jitnn-0.1.0-metal.jar:. Hello
+java --enable-native-access=ALL-UNNAMED --add-modules jdk.incubator.vector -Djitnn.backend=cpu -cp $JAR:. Hello
 # CPU: [4.0, 5.0, 10.0, 11.0]
 ```
 
 Without `--add-modules jdk.incubator.vector`, jitNN uses the `reference` backend (scalar Java).
 
-**With a TornadoVM SDK**, use `jitnn-0.1.0.jar`, the one jar without TornadoVM, and the SDK's
-argument file:
+**With a TornadoVM SDK**, use `jitnn-all/target/jitnn-$VERSION.jar`, the one jar without
+TornadoVM, and the SDK's argument file:
 
 ```bash
-javac -cp jitnn-0.1.0.jar:$TORNADOVM_HOME/share/java/tornado/tornado-api-8.3.0.jar Hello.java
-java @$TORNADOVM_HOME/tornado-argfile -cp jitnn-0.1.0.jar:. Hello
+javac -cp jitnn-all/target/jitnn-$VERSION.jar:$TORNADOVM_HOME/share/java/tornado/tornado-api-8.3.0.jar Hello.java
+java @$TORNADOVM_HOME/tornado-argfile -cp jitnn-all/target/jitnn-$VERSION.jar:. Hello
 ```
 
 The argument file puts the current directory on the module path, so run from a directory without

@@ -76,7 +76,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](docs/
 | `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is on the class path) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](jitnn-examples/README.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
-| `jitnn-all` | every module except `jitnn-llm` in one jar, `jitnn-<version>.jar`: the file each [release](https://github.com/beestream-ai/jitNN/releases) ships |
+| `jitnn-all` | every module except `jitnn-llm` in one jar: `jitnn-<version>-metal.jar`, `-cuda.jar` and `-opencl.jar` with TornadoVM for one backend inside, run with `java` alone; `jitnn-<version>.jar` without TornadoVM, for a TornadoVM SDK. Each [release](https://github.com/beestream-ai/jitNN/releases) ships all four |
 
 Which module to depend on for what, and how to use a release from Maven or without a build tool:
 [INSTALL.md](docs/INSTALL.md#releases).
