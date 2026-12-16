@@ -74,7 +74,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](docs/
 | `jitnn-tf` | the TensorFlow importer: `TfModel` |
 | `jitnn-gguf` | the GGUF reader: `GgufFile` |
 | `jitnn-llm` | optional (`-Pllm`): text generation through jitllm, `Llm` |
-| `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is on the class path) |
+| `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is on the class path; [how to use it](docs/DJL.md)) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](jitnn-examples/README.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
 | `jitnn-all` | every module except `jitnn-llm` in one jar: `jitnn-<version>-metal.jar`, `-cuda.jar` and `-opencl.jar` with TornadoVM for one backend inside, run with `java` alone; `jitnn-<version>.jar` without TornadoVM, for a TornadoVM SDK. Each [release](https://github.com/beestream-ai/jitNN/releases) ships all four |
@@ -293,6 +293,7 @@ logs every compiled plan and `-Djitnn.debugKeys=true` shows why a step recompile
 |---|---|
 | [INSTALL.md](docs/INSTALL.md) | TornadoVM, building, test data, the Python environments for the references |
 | [USAGE.md](docs/USAGE.md) | the user guide: tensors, sync points, threads and errors, autograd, modules, training, maths, devices, importers, DJL, custom operators |
+| [DJL.md](docs/DJL.md) | using jitNN as a DJL engine: dependencies, selecting the engine, training, ONNX inference, options, limitations ([#41](https://github.com/beestream-ai/jitNN/issues/41), [#42](https://github.com/beestream-ai/jitNN/issues/42), [#43](https://github.com/beestream-ai/jitNN/issues/43)) |
 | [EXAMPLES](jitnn-examples/README.md) | complete example programs and how to run them |
 | [CONFIGURATION.md](docs/CONFIGURATION.md) | every `jitnn.*` option |
 | [NATIVE.md](docs/NATIVE.md) | vendor libraries: which operators use them, and the fallback |

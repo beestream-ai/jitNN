@@ -210,6 +210,7 @@ logs every compiled plan and `-Djitnn.debugKeys=true` shows why a step recompile
 
 INSTALL
 USAGE
+DJL
 EXAMPLES
 CONFIGURATION
 ```
