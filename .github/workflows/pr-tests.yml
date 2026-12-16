@@ -20,12 +20,22 @@
 #   JITNN_DATA                         staged test data (default ~/jitnn-data)
 #   JITNN_DEVICE_MEMORY                TornadoVM device-memory budget (default 12GB)
 #
-# Self-hosted runners execute the pull request's code, and this repository is public, so jobs run
-# for branches of this repository and for forks whose author has write access to it (admin,
-# maintain or write), which the trust job checks on a GitHub-hosted runner first. author_association
-# is not used: MEMBER and COLLABORATOR also cover people with read access only. A pull request from
-# anyone else is skipped: a maintainer pushes its branch here to test it. Draft pull requests are
-# skipped.
+# Self-hosted runners execute the pull request's code, and this repository is public, so the trust
+# job decides first, on a GitHub-hosted runner, whether they may:
+#   - branches of this repository, workflow_dispatch, and forks whose author has write access here
+#     (admin, maintain or write) run at once;
+#   - any other fork waits for a maintainer's approval in the fork-gpu environment (Settings >
+#     Environments > fork-gpu, with required reviewers): the approve job asks for it, once per run,
+#     and the self-hosted jobs start only once it is approved. Approve only after reading the diff,
+#     scripts and workflows above all: it runs on the self-hosted runners as their user. Without that
+#     environment, or with no required reviewers in it, those jobs are skipped.
+# author_association is not used: MEMBER and COLLABORATOR also cover people with read access only.
+# Draft pull requests are skipped.
+# A pull request runs the workflow file as it is in that pull request, so a fork can edit these jobs
+# away: the boundary is the repository setting Settings > Actions > General > "Approval for running
+# fork pull request workflows from contributors", which must be "Require approval for all external
+# contributors". A maintainer then approves every fork run before anything runs, after checking that
+# it leaves .github/ alone.
 name: PR tests
 
 on:
@@ -62,15 +72,19 @@ env:
   MEMORY_OVERRIDE: ${{ vars.JITNN_DEVICE_MEMORY }}
 
 jobs:
-  # Whether the self-hosted jobs may run this pull request's code: always for branches of this
-  # repository and for workflow_dispatch, and for a fork only when its author has write access here.
+  # Whether the self-hosted jobs may run this pull request's code at once (trusted), or only after a
+  # maintainer approves it in the fork-gpu environment (approval).
   trust:
     name: trust
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read  # the fork-gpu environment's protection rules
     outputs:
-      run: ${{ steps.check.outputs.run }}
+      trusted: ${{ steps.check.outputs.trusted }}
+      approval: ${{ steps.check.outputs.approval }}
     steps:
       - id: check
         shell: bash
@@ -80,21 +94,46 @@ jobs:
           AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           if [ "$FORK" != true ]; then
-              echo "run=true" >> "$GITHUB_OUTPUT"
+              echo "trusted=true" >> "$GITHUB_OUTPUT"
               exit 0
           fi
           permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || echo none)
           echo "$AUTHOR has $permission access to $GITHUB_REPOSITORY"
           case $permission in
-              admin|maintain|write) echo "run=true" >> "$GITHUB_OUTPUT" ;;
-              *) echo "run=false" >> "$GITHUB_OUTPUT"
-                 echo "::notice::skipping the self-hosted jobs: $AUTHOR has no write access; a maintainer can push the branch to this repository to test it" ;;
+              admin|maintain|write)
+                  echo "trusted=true" >> "$GITHUB_OUTPUT"
+                  exit 0 ;;
           esac
+          echo "trusted=false" >> "$GITHUB_OUTPUT"
+          # an environment GitHub creates on first use has no reviewers and would approve by itself
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/fork-gpu" \
+              --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length' 2>/dev/null) || reviewers=0
+          case $reviewers in ''|*[!0-9]*) reviewers=0 ;; esac  # a missing environment prints an error body
+          if [ "$reviewers" -gt 0 ]; then
+              echo "approval=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::$AUTHOR has no write access: the self-hosted jobs wait for a maintainer to approve the fork-gpu environment"
+          else
+              echo "approval=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::skipping the self-hosted jobs: $AUTHOR has no write access and the fork-gpu environment has no required reviewers"
+          fi
+
+  # A maintainer's approval for a fork without write access: this job waits in the fork-gpu
+  # environment until a required reviewer approves it, and runs none of the pull request's code.
+  approve:
+    name: approve (fork-gpu)
+    needs: trust
+    if: needs.trust.outputs.approval == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: fork-gpu
+    steps:
+      - run: echo "approved to run ${{ github.event.pull_request.head.sha }} on the self-hosted runners"
 
   linux-cuda:
     name: linux-x64 / CUDA
-    needs: trust
-    if: needs.trust.outputs.run == 'true'
+    needs: [trust, approve]
+    # trusted at once, or once a maintainer approved the fork-gpu environment
+    if: ${{ !cancelled() && (needs.trust.outputs.trusted == 'true' || needs.approve.result == 'success') }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 180
     steps:
@@ -124,7 +163,7 @@ jobs:
   linux-opencl:
     name: linux-x64 / OpenCL
     needs: linux-cuda
-    # after the CUDA job, pass or fail; skipped with it (outside forks, drafts)
+    # after the CUDA job, pass or fail; skipped with it (untrusted forks not approved, drafts)
     if: ${{ !cancelled() && needs.linux-cuda.result != 'skipped' }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 180
@@ -154,8 +193,9 @@ jobs:
 
   macos-metal:
     name: macos-arm64 / Metal
-    needs: trust
-    if: needs.trust.outputs.run == 'true'
+    needs: [trust, approve]
+    # trusted at once, or once a maintainer approved the fork-gpu environment
+    if: ${{ !cancelled() && (needs.trust.outputs.trusted == 'true' || needs.approve.result == 'success') }}
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
     steps:
@@ -185,7 +225,7 @@ jobs:
   macos-opencl:
     name: macos-arm64 / OpenCL
     needs: macos-metal
-    # after the Metal job, pass or fail; skipped with it (outside forks, drafts)
+    # after the Metal job, pass or fail; skipped with it (untrusted forks not approved, drafts)
     if: ${{ !cancelled() && needs.macos-metal.result != 'skipped' }}
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
