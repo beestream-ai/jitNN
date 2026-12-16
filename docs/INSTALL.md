@@ -66,7 +66,7 @@ and one driver:
 
 ```xml
     <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-metal</artifactId></dependency>      <!-- Apple silicon -->
-    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-cuda</artifactId></dependency>       <!-- NVIDIA (not yet verified on an NVIDIA GPU) -->
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-cuda</artifactId></dependency>       <!-- NVIDIA -->
     <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-opencl</artifactId></dependency>     <!-- OpenCL: Intel, AMD, NVIDIA, Apple -->
 ```
 
@@ -112,8 +112,8 @@ java --enable-native-access=ALL-UNNAMED --add-modules jdk.incubator.vector -Djit
 
 - **One driver per build.** With one `tornado-drivers-*` jar, device `0:0` is that backend's first
   device.
-- **Verified** on Apple silicon with the Metal driver (MLX included) and the OpenCL driver. The
-  CUDA driver is not yet verified on an NVIDIA GPU.
+- **Verified** with the full device test suite, no SDK installed: on an NVIDIA RTX 5080 with the
+  CUDA and OpenCL drivers, and on an Apple M4 Pro with the Metal driver (MLX included).
 - **Upgrading TornadoVM** comes with upgrading jitNN: each `jitnn-bom` manages the TornadoVM its
   jitNN was built against. To try another TornadoVM, give each TornadoVM dependency a `<version>`
   of its own.
