@@ -27,8 +27,9 @@ $ tornado --devices
 $ ./mvnw test -Paccel-tests -Djitnn.test.device=0:0
 ```
 
-The PR tests run the CUDA, OpenCL and Metal suites on our runners for branches of this repository
-(not for forks or drafts).
+The PR tests run the CUDA, OpenCL and Metal suites on our runners for branches of this repository and
+for forks whose author has write access. Other forks wait until a maintainer approves the run (the
+`gpu-runners` environment); drafts are skipped.
 
 Once all tests pass, please fill in the following template for the pull request:
 

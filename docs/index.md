@@ -91,7 +91,7 @@ TornadoVM device with `-Djitnn.device=<driver>:<device>` (the
 
 ## Quick start
 
-You need JDK 22 or newer and your GPU's driver. TornadoVM 8.3.0, which jitNN runs on, comes from
+You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.0, which jitNN runs on, comes from
 Maven Central like any library: there is no TornadoVM SDK to install. [INSTALL.md](INSTALL.md)
 has the details.
 
@@ -165,11 +165,12 @@ OnnxSession session = OnnxSession.load(Path.of("resnet50.onnx"));
 float[] logits = session.run(Map.of("input", Tensor.of(images, 1, 3, 224, 224))).get("output").toFloatArray();
 ```
 
-Run it on a device of your choice:
+Run it on another device, one that the device query lists: `0:1` is the first driver's second device,
+and a machine with one GPU has only `0:0`.
 
 ```bash
-java -cp "target/classes:target/dependency/*" -Djitnn.device=0:1 your.Main                          # TornadoVM from Maven Central
-java @$TORNADOVM_HOME/tornado-argfile -cp <jitnn jars>:<your app> -Djitnn.device=1:0 your.Main   # with an SDK
+java --enable-native-access=ALL-UNNAMED -cp "target/classes:target/dependency/*" -Djitnn.device=0:1 your.Main   # TornadoVM from Maven Central
+java @$TORNADOVM_HOME/tornado-argfile -cp <jitnn jars>:<your app> -Djitnn.device=1:0 your.Main                      # with an SDK
 ```
 
 [USAGE.md](USAGE.md) covers every area above with examples; the

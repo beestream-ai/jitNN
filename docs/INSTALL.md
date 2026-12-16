@@ -7,7 +7,7 @@
 | JDK | 22 or newer | compiled with `--release 22`; tested on JDK 25 |
 | TornadoVM | 8.3.0 (8.1.0 also runs, without the fused cuBLASLt and cuDNN epilogues) | needs `TornadoExecutionPlan.transferToDevice(Object...)`, `withDynamicShapes()` and the library tasks (`TaskGraph.libraryTask`) with their modules (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`, `tornado-mlx`, `tornado-nccl`), all on Maven Central |
 | A device | CUDA, OpenCL or Metal | optional: the reference backend runs on any CPU |
-| CUDA toolkit | 12 or 13; 13 for Blackwell GPUs (RTX 50 series) | optional, for the CUDA backend |
+| CUDA toolkit | 12 or 13; 13 for Blackwell GPUs (RTX 50 series) | for the CUDA backend, which compiles its kernels with the toolkit's NVRTC: the driver alone is not enough |
 | cuDNN, MLX | cuDNN 9; MLX from `brew install mlx` | optional, for `-Djitnn.native` (see [NATIVE.md](NATIVE.md)); cuBLAS, cuFFT and cuSPARSE come with the CUDA toolkit |
 | Python packages | `torch`, `numpy`, `gguf` (llama.cpp's), `onnx`, `onnxruntime`: any recent; `scikit-learn` 1.9.1; `tensorflow` 2.x with Keras 3 | optional, only to regenerate the [references](#regenerating-the-references) |
 
@@ -241,8 +241,10 @@ javac -cp jitnn-all/target/jitnn-$VERSION.jar:$TORNADOVM_HOME/share/java/tornado
 java @$TORNADOVM_HOME/tornado-argfile -cp jitnn-all/target/jitnn-$VERSION.jar:. Hello
 ```
 
-The argument file puts the current directory on the module path, so run from a directory without
-unrelated or damaged jars in it (macOS `._*.jar` files left by copying count too).
+The argument file puts the current directory on the module path, so run from a directory with no
+other jars in it. A per-backend `jitnn-<version>-<backend>.jar` there, or an unrelated or damaged jar
+(macOS `._*.jar` files left by copying count too), stops the JVM at startup with a
+`ResolutionException`.
 
 #### Making a release
 
@@ -329,7 +331,7 @@ that adds every `tornado.*` module there. It then prints the TornadoVM devices. 
 warning for each gate it skips. Each job uploads its reports (`ci-reports/<backend>`). Self-hosted runners execute the pull
 request's code, so a first `trust` job decides on a GitHub-hosted runner: branches of this
 repository and forks whose author has write access run at once; other forks wait until a maintainer
-approves the `fork-gpu` environment (required reviewers, under Settings > Environments), and are
+approves the `gpu-runners` environment (required reviewers, under Settings > Environments), and are
 skipped if it has none. Since a pull request runs its own copy of the workflow, the repository must
 also require approval for every fork run from external contributors (Settings > Actions > General),
 and a maintainer approves only after reading the diff, `.github/` and `scripts/` above all. Draft pull requests are skipped until they are marked ready. The script also runs
