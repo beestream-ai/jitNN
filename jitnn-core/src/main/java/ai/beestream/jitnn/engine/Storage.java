@@ -219,7 +219,22 @@ public final class Storage {
         stale = true;
     }
 
-    TornadoNativeArray allocate() {
+    /**
+     * Marks storage without elements as computed: the operator writing it does not run, and reading
+     * it gives no values.
+     */
+    public void markEmptyComputed() {
+        if (numel != 0) {
+            throw new IllegalStateException("storage of " + numel + " elements is not empty");
+        }
+        if (array == null) {
+            array = newArray(dtype, 0);
+        }
+        hostValid = true;
+        version++;
+    }
+
+        TornadoNativeArray allocate() {
         materialize();
         if (array == null) {
             array = newArray(dtype, numel);

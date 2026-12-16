@@ -939,6 +939,10 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray squeeze(int[] axes) {
+        if (shape.dimension() == 0) {
+            // a scalar has no axis to remove (DJL accepts axis 0 there)
+            return wrap(tensor, dataType);
+        }
         int[] sorted = axes.clone();
         for (int i = 0; i < sorted.length; i++) {
             sorted[i] = axis(sorted[i]);
@@ -1022,6 +1026,13 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray tile(long repeats) {
+        if (shape.size() == 0) {
+            // DJL leaves an empty array as it is
+            return wrap(tensor, dataType);
+        }
+        if (shape.dimension() == 0) {
+            return scalarAsRow().tile(1, repeats);
+        }
         int[] r = ones(shape.dimension());
         Arrays.fill(r, (int) repeats);
         return wrap(tensor.tile(r), dataType);
@@ -1029,6 +1040,9 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray tile(int axis, long repeats) {
+        if (shape.dimension() == 0) {
+            return scalarAsRow().tile(axis, repeats);
+        }
         int[] r = ones(shape.dimension());
         r[axis(axis)] = (int) repeats;
         return wrap(tensor.tile(r), dataType);
@@ -1045,6 +1059,9 @@ public final class JitnnNDArray extends NDArrayAdapter {
         int offset = desired.dimension() - shape.dimension();
         for (int i = 0; i < r.length; i++) {
             long have = i < offset ? 1 : shape.get(i - offset);
+            if (have == 0 || desired.get(i) % have != 0) {
+                throw new IllegalArgumentException("cannot tile " + shape + " to " + desired);
+            }
             r[i] = desired.get(i) / have;
         }
         return tile(r);
@@ -1138,7 +1155,16 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     // ---------------------------------------------------------------- softmax, sorting
 
+    /** A scalar as a [1, 1] array: DJL tiles a scalar as a one-element row. */
+    private JitnnNDArray scalarAsRow() {
+        return wrap(tensor.reshape(1, 1), dataType);
+    }
+
     private Tensor lastAxis(int axis, java.util.function.UnaryOperator<Tensor> f) {
+        if (shape.dimension() == 0) {
+            // a scalar is a one-element vector along the axis
+            return f.apply(tensor.reshape(1)).reshape();
+        }
         int ax = axis(axis);
         int last = shape.dimension() - 1;
         if (ax == last) {
@@ -1164,6 +1190,9 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray sort(int axis) {
+        if (shape.dimension() == 0) {
+            return wrap(tensor, dataType);
+        }
         return wrap(tensor.sort(axis(axis), false)[0], dataType);
     }
 
@@ -1272,6 +1301,9 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray sequenceMask(NDArray sequenceLength, float value) {
+        if (shape.dimension() < 2) {
+            throw new IllegalArgumentException("sequenceMask needs an array of rank 2 or more, got " + shape);
+        }
         int t = (int) shape.get(1);
         int[] md = ones(shape.dimension());
         md[1] = t;

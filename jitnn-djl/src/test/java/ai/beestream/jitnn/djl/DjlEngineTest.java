@@ -92,6 +92,46 @@ class DjlEngineTest {
     }
 
     @Test
+    void emptyArrays() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray e = m.create(new Shape(2, 0, 1));
+            assertEquals(new Shape(2, 0, 1), e.getShape());
+            assertEquals(0, e.toFloatArray().length);
+            assertEquals(new Shape(2, 0, 1), e.add(1).getShape());
+            assertEquals(new Shape(2, 0, 1), e.mul(e).getShape());
+            assertEquals(new Shape(2, 0, 1), e.eq(e).getShape());
+            assertEquals(new Shape(2, 0, 1), e.softmax(0).getShape());
+            assertEquals(new Shape(0, 2), e.reshape(0, 2).getShape());
+            assertEquals(new Shape(2, 0), e.squeeze().getShape());
+            assertEquals(new Shape(10, 0), m.zeros(new Shape(2, 0)).tile(0, 5).getShape());
+            assertEquals(m.create(new Shape(2, 0, 1)), e.exp());
+            assertArrayEquals(new float[] { 0, 0 }, e.sum(new int[] { 1 }).toFloatArray());
+            assertEquals(new Shape(0), m.create(new float[0]).getShape());
+            NDArray full = m.create(new float[] { 1, 2, 3, 4 }, new Shape(2, 2));
+            assertEquals(new Shape(2, 2), NDArrays.concat(new NDList(full, m.create(new Shape(0, 2)))).getShape());
+            // slices past the end stop at the end
+            assertEquals(new Shape(2, 0), full.get(":4, 3:4").getShape());
+            assertEquals(new Shape(0), m.create(new Shape(2)).get("2:3").getShape());
+            assertArrayEquals(new float[] { 3, 4 }, full.get("1:5, :").toFloatArray());
+        }
+    }
+
+    @Test
+    void scalarArrays() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray s = m.create(2f);
+            assertEquals(new Shape(), s.getShape());
+            assertEquals(1f, s.softmax(0).getFloat());
+            assertEquals(0f, s.logSoftmax(0).getFloat());
+            assertEquals(s, s.sort());
+            assertEquals(s, s.squeeze(0));
+            assertEquals(s, s.squeeze(new int[] { 0 }));
+            assertEquals(m.create(new float[] { 2, 2, 2 }, new Shape(1, 3)), s.tile(3));
+            assertEquals(m.create(new float[] { 2, 2, 2 }, new Shape(1, 3)), s.tile(1, 3));
+        }
+    }
+
+    @Test
     void trainsAnMlp() {
         List<Float> losses = DjlWorkloads.trainMlp(60, Optimizer.adam().optLearningRateTracker(Tracker.fixed(0.02f)).build());
         assertTrue(losses.get(losses.size() - 1) < 0.1f * losses.get(0), "loss " + losses.get(0) + " -> " + losses.get(losses.size() - 1));
