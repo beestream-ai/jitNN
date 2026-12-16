@@ -96,6 +96,14 @@
         <jitnn.test.profile>false</jitnn.test.profile>
         <jitnn.test.gemm>auto</jitnn.test.gemm>
         <jitnn.test.extra></jitnn.test.extra>
+        <!-- TornadoVM for the accelerator tests: the argfile of the SDK in TORNADOVM_HOME. Without one
+             (profile tornadovm-central), TornadoVM's runtime and one driver from Maven Central on the
+             test class path instead; tornado-api, which every module already has, stands in here. -->
+        <jitnn.test.tornado>@${env.TORNADOVM_HOME}/tornado-argfile</jitnn.test.tornado>
+        <jitnn.test.tornadovm.runtime>tornado-api</jitnn.test.tornadovm.runtime>
+        <jitnn.test.tornadovm.driver>tornado-api</jitnn.test.tornadovm.driver>
+        <!-- without an SDK, the backend: metal on Apple silicon, cuda with an NVIDIA driver loaded, else opencl -->
+        <jitnn.test.tornadovm.backend>opencl</jitnn.test.tornadovm.backend>
         <jitnn.test.backend>tornado</jitnn.test.backend>
         <!-- TornadoVM's device-memory budget for the accelerator tests (its default is 4GB). -->
         <jitnn.test.deviceMemory>12GB</jitnn.test.deviceMemory>
@@ -119,7 +127,8 @@
                 <scope>provided</scope>
             </dependency>
             
-            <!-- vendor library tasks (-Djitnn.native); the TornadoVM SDK provides them at run time -->
+            <!-- vendor library tasks (-Djitnn.native); at run time they come from the TornadoVM SDK or, without
+                 one, from Maven Central as the application's dependencies (docs/INSTALL.md#tornadovm-from-maven-central) -->
             <dependency>
                 <groupId>io.github.beehive-lab</groupId>
                 <artifactId>tornado-cublas</artifactId>
@@ -271,8 +280,9 @@
                     </configuration>
                 </plugin>
                 <!-- Default tests run on the CPU reference backend and need no accelerator.
-                     *AccelTest classes run under -Paccel-tests, with the tornado-argfile in TORNADOVM_HOME: an
-                     installed SDK's, or the one scripts/ci/accel-tests.sh writes for Maven Central's jars. -->
+                     *AccelTest classes run under -Paccel-tests, with the tornado-argfile in TORNADOVM_HOME (an
+                     installed SDK's, or the one scripts/ci/accel-tests.sh writes for Maven Central's jars) or,
+                     with TORNADOVM_HOME unset, on TornadoVM from Maven Central (profile tornadovm-central). -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
@@ -450,6 +460,82 @@
                 <module>jitnn-llm</module>
             </modules>
         </profile>
+        <!-- No TornadoVM SDK: the accelerator tests take TornadoVM from Maven Central, on the class path -->
+        <profile>
+            <id>tornadovm-central</id>
+            <activation>
+                <property>
+                    <name>!env.TORNADOVM_HOME</name>
+                </property>
+            </activation>
+            <properties>
+                <jitnn.test.tornado>--enable-native-access=ALL-UNNAMED</jitnn.test.tornado>
+                <jitnn.test.tornadovm.runtime>tornado-runtime</jitnn.test.tornadovm.runtime>
+                <jitnn.test.tornadovm.driver>tornado-drivers-${jitnn.test.tornadovm.backend}</jitnn.test.tornadovm.driver>
+            </properties>
+            <!-- jitNN's code refers to every library module on every backend (an SDK has them all);
+                 without the runtime they do not change the default backend of the plain tests -->
+            <dependencies>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cublas</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cudnn</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cufft</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cusparse</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cutlass</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-mlx</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-nccl</artifactId>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>tornadovm-metal</id>
+            <activation>
+                <os>
+                    <family>mac</family>
+                    <arch>aarch64</arch>
+                </os>
+            </activation>
+            <properties>
+                <jitnn.test.tornadovm.backend>metal</jitnn.test.tornadovm.backend>
+            </properties>
+        </profile>
+        <profile>
+            <id>tornadovm-cuda</id>
+            <activation>
+                <file>
+                    <exists>/proc/driver/nvidia/version</exists>
+                </file>
+            </activation>
+            <properties>
+                <jitnn.test.tornadovm.backend>cuda</jitnn.test.tornadovm.backend>
+            </properties>
+        </profile>
         <profile>
             <id>accel-tests</id>
             <build>
@@ -465,7 +551,21 @@
                                 <includes>
                                     <include>**/*AccelTest.java</include>
                                 </includes>
-                                <argLine>@${env.TORNADOVM_HOME}/tornado-argfile --add-modules jdk.incubator.vector
+                                <!-- only in this JVM: plain tests must not see TornadoVM's runtime, which
+                                     makes it jitNN's default backend -->
+                                <additionalClasspathDependencies>
+                                    <dependency>
+                                        <groupId>io.github.beehive-lab</groupId>
+                                        <artifactId>${jitnn.test.tornadovm.runtime}</artifactId>
+                                        <version>${tornadovm.version}</version>
+                                    </dependency>
+                                    <dependency>
+                                        <groupId>io.github.beehive-lab</groupId>
+                                        <artifactId>${jitnn.test.tornadovm.driver}</artifactId>
+                                        <version>${tornadovm.version}</version>
+                                    </dependency>
+                                </additionalClasspathDependencies>
+                                <argLine>${jitnn.test.tornado} --add-modules jdk.incubator.vector
                                     -Dtornado.recover.bailout=False
                                     -Dtornado.device.memory=${jitnn.test.deviceMemory}
                                     -Djitnn.device=${jitnn.test.device}

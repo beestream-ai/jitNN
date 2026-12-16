@@ -8,11 +8,12 @@ code that runs on jitNN unchanged). Each downloads its data on first use and pri
 
 The examples run against a released jitNN jar, `jitnn-<version>.jar` from the
 [releases page](https://github.com/beestream-ai/jitNN/releases): no Maven build. `run.sh` downloads
-it once into `~/.jitnn/releases`, compiles the examples against it and runs one on the TornadoVM
-SDK in `TORNADOVM_HOME`:
+it once into `~/.jitnn/releases`, compiles the examples against it and runs one on TornadoVM: the
+SDK in `TORNADOVM_HOME` or, with none set, TornadoVM's jars from Maven Central, which `run.sh`
+fetches once into `~/.jitnn/tornadovm` (no SDK to install; see
+[TornadoVM from Maven Central](../docs/INSTALL.md#tornadovm-from-maven-central)):
 
 ```bash
-sdk install tornadovm 8.3.0-jdk22plus-metal   # or ...-cuda, ...-opencl; sets TORNADOVM_HOME
 git clone https://github.com/beestream-ai/jitNN && cd jitNN
 jitnn-examples/run.sh                         # lists the examples
 jitnn-examples/run.sh MnistMlp                # runs one; arguments follow the name
@@ -20,14 +21,17 @@ jitnn-examples/run.sh Gpt2TextGeneration "The meaning of life is" 80
 ```
 
 - The release is this checkout's version when it is a release (a `v*` tag), else the newest one on
-  GitHub; `JITNN_VERSION=0.1.0-alpha` picks one, `JITNN_JAR=<file>` uses a jar you have.
-  `git clone --branch v0.1.0-alpha` gives the examples as they were for that release.
+  GitHub; `JITNN_VERSION=0.1.0` picks one, `JITNN_JAR=<file>` uses a jar you have.
+  `git clone --branch v0.1.0` gives the examples as they were for that release.
+- Without an SDK, the backend is Metal on Apple silicon, CUDA where `nvidia-smi` runs and OpenCL
+  elsewhere; `TORNADOVM_BACKEND=opencl` picks one, `TORNADOVM_VERSION` another TornadoVM. With an
+  SDK (`sdk install tornadovm 8.3.0-jdk22plus-metal`, or `...-cuda`, `...-opencl`), `run.sh` uses it.
 - `JITNN_FROM_SOURCE=1` runs against this checkout's own build instead (`./mvnw install -DskipTests`
   first).
 - `djl.TrainMnistDjl` also needs DJL: its jars are resolved once with the Maven wrapper.
 - Downloads go to `~/.jitnn/examples` (`JAVA_OPTS=-Djitnn.examples.data=<dir>` to change it).
-- `JAVA_OPTS` passes JVM flags: `-Djitnn.device=1:0` for another device (`tornado --devices` lists
-  them), `-Djitnn.backend=cpu` for the CPU backend, `-Djitnn.verbose=true` to log every compiled
+- `JAVA_OPTS` passes JVM flags: `-Djitnn.device=0:1` for another device (the
+  [device query](../docs/INSTALL.md#tornadovm-from-maven-central) lists them), `-Djitnn.backend=cpu` for the CPU backend, `-Djitnn.verbose=true` to log every compiled
   plan, `-Djitnn.native=auto` to call the vendor libraries where installed ([NATIVE.md](../docs/NATIVE.md)).
 - `JITNN_DEVICE_MEMORY` sets TornadoVM's device-memory budget (default 12GB).
 
