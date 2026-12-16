@@ -24,8 +24,8 @@
 # job decides first, on a GitHub-hosted runner, whether they may:
 #   - branches of this repository, workflow_dispatch, and forks whose author has write access here
 #     (admin, maintain or write) run at once;
-#   - any other fork waits for a maintainer's approval in the fork-gpu environment (Settings >
-#     Environments > fork-gpu, with required reviewers): the approve job asks for it, once per run,
+#   - any other fork waits for a maintainer's approval in the gpu-runners environment (Settings >
+#     Environments > gpu-runners, with required reviewers): the approve job asks for it, once per run,
 #     and the self-hosted jobs start only once it is approved. Approve only after reading the diff,
 #     scripts and workflows above all: it runs on the self-hosted runners as their user. Without that
 #     environment, or with no required reviewers in it, those jobs are skipped.
@@ -73,7 +73,7 @@ env:
 
 jobs:
   # Whether the self-hosted jobs may run this pull request's code at once (trusted), or only after a
-  # maintainer approves it in the fork-gpu environment (approval).
+  # maintainer approves it in the gpu-runners environment (approval).
   trust:
     name: trust
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -81,7 +81,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: read  # the fork-gpu environment's protection rules
+      actions: read  # the gpu-runners environment's protection rules
     outputs:
       trusted: ${{ steps.check.outputs.trusted }}
       approval: ${{ steps.check.outputs.approval }}
@@ -106,33 +106,33 @@ jobs:
           esac
           echo "trusted=false" >> "$GITHUB_OUTPUT"
           # an environment GitHub creates on first use has no reviewers and would approve by itself
-          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/fork-gpu" \
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/gpu-runners" \
               --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length' 2>/dev/null) || reviewers=0
           case $reviewers in ''|*[!0-9]*) reviewers=0 ;; esac  # a missing environment prints an error body
           if [ "$reviewers" -gt 0 ]; then
               echo "approval=true" >> "$GITHUB_OUTPUT"
-              echo "::notice::$AUTHOR has no write access: the self-hosted jobs wait for a maintainer to approve the fork-gpu environment"
+              echo "::notice::$AUTHOR has no write access: the self-hosted jobs wait for a maintainer to approve the gpu-runners environment"
           else
               echo "approval=false" >> "$GITHUB_OUTPUT"
-              echo "::notice::skipping the self-hosted jobs: $AUTHOR has no write access and the fork-gpu environment has no required reviewers"
+              echo "::notice::skipping the self-hosted jobs: $AUTHOR has no write access and the gpu-runners environment has no required reviewers"
           fi
 
-  # A maintainer's approval for a fork without write access: this job waits in the fork-gpu
+  # A maintainer's approval for a fork without write access: this job waits in the gpu-runners
   # environment until a required reviewer approves it, and runs none of the pull request's code.
   approve:
-    name: approve (fork-gpu)
+    name: approve (gpu-runners)
     needs: trust
     if: needs.trust.outputs.approval == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    environment: fork-gpu
+    environment: gpu-runners
     steps:
       - run: echo "approved to run ${{ github.event.pull_request.head.sha }} on the self-hosted runners"
 
   linux-cuda:
     name: linux-x64 / CUDA
     needs: [trust, approve]
-    # trusted at once, or once a maintainer approved the fork-gpu environment
+    # trusted at once, or once a maintainer approved the gpu-runners environment
     if: ${{ !cancelled() && (needs.trust.outputs.trusted == 'true' || needs.approve.result == 'success') }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 180
@@ -194,7 +194,7 @@ jobs:
   macos-metal:
     name: macos-arm64 / Metal
     needs: [trust, approve]
-    # trusted at once, or once a maintainer approved the fork-gpu environment
+    # trusted at once, or once a maintainer approved the gpu-runners environment
     if: ${{ !cancelled() && (needs.trust.outputs.trusted == 'true' || needs.approve.result == 'success') }}
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
