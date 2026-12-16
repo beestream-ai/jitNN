@@ -47,6 +47,13 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     private Tensor tensor;
 
+    /**
+     * The exact values of a FLOAT64 array created from host data, or null. jitNN computes in FP32;
+     * functions that lose too much there (tan next to its poles) compute from these in double, and
+     * reading the array back returns them. Cleared whenever the tensor can change in place.
+     */
+    private double[] host64;
+
     JitnnNDArray(JitnnNDManager manager, Tensor tensor, DataType dataType) {
         super(manager, manager.alternative(), shapeOf(tensor), dataType, UUID.randomUUID().toString());
         this.tensor = tensor;
@@ -143,6 +150,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     /** Makes this array hold {@code result} (the in-place operators); returns this array. */
     JitnnNDArray replace(JitnnNDArray result) {
         tensor = result.tensor;
+        host64 = result.host64;
         dataType = result.dataType;
         shape = result.shape;
         return this;
@@ -156,6 +164,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (!tensor.isPersistent()) {
             tensor = tensor.requiresGrad() && tensor.isLeaf() ? Tensor.parameter(tensor) : Tensor.persistent(tensor);
         }
+        host64 = null;
         return tensor;
     }
 
@@ -174,8 +183,31 @@ public final class JitnnNDArray extends NDArrayAdapter {
     public void intern(NDArray replaced) {
         JitnnNDArray r = jm().from(replaced);
         tensor = r.tensor;
+        host64 = r.host64;
         dataType = r.dataType;
         shape = r.shape;
+        if (replaced != this) {
+            replaced.close();
+        }
+    }
+
+    @Override
+    public void set(java.nio.Buffer buffer) {
+        long size = shape.size();
+        long need = buffer instanceof ByteBuffer ? size * dataType.getNumOfBytes() : size;
+        if (buffer.remaining() < need) {
+            throw new IllegalArgumentException("The NDArray size is: " + size + ", but buffer size is: " + buffer.remaining());
+        }
+        JitnnNDArray a = jm().create(buffer, shape, dataType);
+        tensor = a.tensor;
+        host64 = a.host64;
+        a.close();
+    }
+
+    private void checkOpen() {
+        if (isReleased()) {
+            throw new IllegalStateException("Native resource has been release already.");
+        }
     }
 
     @Override
@@ -191,6 +223,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public ByteBuffer toByteBuffer(boolean tryDirect) {
+        checkOpen();
         if (dataType == DataType.STRING) {
             throw new UnsupportedOperationException("jitNN arrays hold numbers");
         }
@@ -201,7 +234,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
             float x = v[i];
             switch (dataType) {
                 case FLOAT32 -> bb.putFloat(x);
-                case FLOAT64 -> bb.putDouble(x);
+                case FLOAT64 -> bb.putDouble(host64 != null ? host64[i] : x);
                 case FLOAT16 -> bb.putShort(Float.floatToFloat16(x));
                 case BFLOAT16 -> bb.putShort((short) (Float.floatToRawIntBits(x) >>> 16));
                 case INT32, UINT32 -> bb.putInt((int) (long) x);
@@ -218,6 +251,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public float[] toFloatArray() {
+        checkOpen();
         if (dataType == DataType.FLOAT32) {
             return tensor.toFloatArray();
         }
@@ -261,6 +295,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public void setRequiresGradient(boolean requiresGrad) {
         if (requiresGrad) {
+            host64 = null;
             if (!tensor.isPersistent()) {
                 tensor = Tensor.parameter(tensor);
             } else {
@@ -311,9 +346,12 @@ public final class JitnnNDArray extends NDArrayAdapter {
         return wrap(tensor.detach(), dataType);
     }
 
-    void clearGradient() {
+    void clearGradient(boolean stored) {
         if (!isReleased()) {
             tensor.zeroGrad();
+            if (stored && gradBuffer != null) {
+                gradBuffer.assign(Tensor.zeros(dims(shape)));
+            }
         }
     }
 
@@ -411,7 +449,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public boolean contentEquals(NDArray other) {
-        if (other == null || isReleased() || other.isReleased() || !shape.equals(other.getShape())) {
+        if (other == null || isReleased() || other.isReleased() || !shape.equals(other.getShape()) || dataType != other.getDataType()) {
             return false;
         }
         return Arrays.equals(toFloatArrayAny(this), toFloatArrayAny(other));
@@ -602,7 +640,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray sqrt() {
-        return floating(tensor.sqrt());
+        return exact(Math::sqrt, () -> tensor.sqrt());
     }
 
     @Override
@@ -632,82 +670,106 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray exp() {
-        return floating(tensor.exp());
+        return exact(Math::exp, () -> tensor.exp());
     }
 
     @Override
     public NDArray log() {
-        return floating(tensor.log());
+        return exact(Math::log, () -> tensor.log());
     }
 
     @Override
     public NDArray log10() {
-        return floating(tensor.log().mul((float) (1 / Math.log(10))));
+        return exact(Math::log10, () -> tensor.log().mul((float) (1 / Math.log(10))));
     }
 
     @Override
     public NDArray log2() {
-        return floating(tensor.log().mul((float) (1 / Math.log(2))));
+        return exact(x -> Math.log(x) / Math.log(2), () -> tensor.log().mul((float) (1 / Math.log(2))));
     }
 
     @Override
     public NDArray sin() {
-        return floating(tensor.sin());
+        return exact(Math::sin, () -> tensor.sin());
     }
 
     @Override
     public NDArray cos() {
-        return floating(tensor.cos());
+        return exact(Math::cos, () -> tensor.cos());
     }
 
     @Override
     public NDArray tan() {
-        return floating(tensor.tan());
+        return exact(Math::tan, () -> tensor.tan());
+    }
+
+    /**
+     * An element-wise function: from the exact doubles of a FLOAT64 array created from host data
+     * (FP32 overflows exp(204) and puts pi/2 past the pole of tan), otherwise on the device.
+     */
+    private JitnnNDArray exact(java.util.function.DoubleUnaryOperator f, java.util.function.Supplier<Tensor> fp32) {
+        if (host64 == null) {
+            return floating(fp32.get());
+        }
+        double[] r = new double[host64.length];
+        float[] v = new float[r.length];
+        for (int i = 0; i < r.length; i++) {
+            r[i] = f.applyAsDouble(host64[i]);
+            v[i] = (float) r[i];
+        }
+        JitnnNDArray out = wrap(Tensor.of(v, dims(shape)), dataType);
+        out.host64 = r;
+        return out;
+    }
+
+    /** Keeps the exact values of a FLOAT64 array created from host data. */
+    void keepHost64(double[] values) {
+        host64 = values;
     }
 
     @Override
     public NDArray asin() {
-        return floating(tensor.asin());
+        return exact(Math::asin, () -> tensor.asin());
     }
 
     @Override
     public NDArray acos() {
-        return floating(tensor.acos());
+        return exact(Math::acos, () -> tensor.acos());
     }
 
     @Override
     public NDArray atan() {
-        return floating(tensor.atan());
+        return exact(Math::atan, () -> tensor.atan());
     }
 
     @Override
     public NDArray sinh() {
-        return floating(tensor.sinh());
+        return exact(Math::sinh, () -> tensor.sinh());
     }
 
     @Override
     public NDArray cosh() {
-        return floating(tensor.cosh());
+        return exact(Math::cosh, () -> tensor.cosh());
     }
 
     @Override
     public NDArray tanh() {
-        return floating(tensor.tanh());
+        return exact(Math::tanh, () -> tensor.tanh());
     }
 
     @Override
     public NDArray asinh() {
-        return floating(tensor.asinh());
+        return exact(x -> Math.log(x + Math.sqrt(x * x + 1)), () -> tensor.asinh());
     }
 
     @Override
     public NDArray acosh() {
-        return floating(tensor.acosh());
+        return exact(x -> Math.log(x + Math.sqrt(x * x - 1)), () -> tensor.acosh());
     }
 
     @Override
     public NDArray atanh() {
-        return floating(tensor.atanh());
+        return exact(x -> 0.5 * Math.log((1 + x) / (1 - x)), () -> tensor.atanh());
     }
 
     @Override
@@ -811,7 +873,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     }
 
     private DataType sumType() {
-        return dataType == DataType.BOOLEAN ? DataType.INT64 : dataType;
+        return dataType == DataType.BOOLEAN || dataType.isInteger() ? DataType.INT64 : dataType;
     }
 
     @Override
@@ -1140,7 +1202,32 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (shape.isScalar() || other.getShape().isScalar()) {
             return mul(other);
         }
-        return matMul(other);
+        Tensor b = of(other);
+        if (b.rank() <= 2) {
+            return matMul(other);
+        }
+        // NumPy dot: contract the last axis of this array with the second-to-last axis of other
+        int rb = b.rank();
+        int m = b.dim(rb - 2);
+        int[] order = new int[rb];
+        order[0] = rb - 2;
+        for (int i = 0; i < rb - 2; i++) {
+            order[i + 1] = i;
+        }
+        order[rb - 1] = rb - 1;
+        Tensor b2 = b.permute(order).reshape(m, Math.toIntExact(b.numel() / m));
+        Tensor a2 = tensor.reshape(Math.toIntExact(tensor.numel() / m), m);
+        int ra = tensor.rank();
+        int[] out = new int[ra - 1 + rb - 1];
+        int k = 0;
+        for (int i = 0; i < ra - 1; i++) {
+            out[k++] = tensor.dim(i);
+        }
+        for (int i = 0; i < rb - 2; i++) {
+            out[k++] = b.dim(i);
+        }
+        out[k] = b.dim(rb - 1);
+        return arith(other, a2.matmul(b2).reshape(out));
     }
 
     @Override
@@ -1255,20 +1342,31 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray gather(NDArray index, int axis) {
-        return wrap(tensor.gather(axis(axis), ints(of(index))), dataType);
+        Tensor idx = ints(of(index));
+        int ax = axis(axis);
+        Tensor x = tensor;
+        for (int d = 0; d < Math.min(x.rank(), idx.rank()); d++) {
+            if (d != ax && idx.dim(d) < x.dim(d)) {
+                x = x.narrow(d, 0, idx.dim(d));
+            }
+        }
+        return wrap(x.gather(ax, idx), dataType);
     }
 
     @Override
     public NDArray gatherNd(NDArray index) {
         // DJL indexes with the first axis of index (MXNet's layout); jitNN with the last (ONNX's)
-        Tensor idx = ints(of(index));
+        Tensor idx = of(index);
+        if (idx.dtype() != DType.F32) {
+            idx = idx.to(DType.F32);
+        }
         int r = idx.rank();
         int[] order = new int[r];
         for (int i = 0; i < r - 1; i++) {
             order[i] = i + 1;
         }
         order[r - 1] = 0;
-        return wrap(F.gatherND(tensor, r == 1 ? idx.reshape(1, (int) idx.dim(0)) : idx.permute(order)), dataType);
+        return wrap(F.gatherND(tensor, ints(r == 1 ? idx.reshape(1, (int) idx.dim(0)) : idx.permute(order))), dataType);
     }
 
     @Override
@@ -1287,7 +1385,27 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray scatter(NDArray index, NDArray value, int axis) {
-        return wrap(tensor.scatter(axis(axis), ints(of(index)), of(value)), dataType);
+        Tensor idx = ints(of(index));
+        Tensor src = of(value);
+        for (int d = 0; d < Math.min(src.rank(), idx.rank()); d++) {
+            if (idx.dim(d) < src.dim(d)) {
+                src = src.narrow(d, 0, idx.dim(d));
+            }
+        }
+        return wrap(scatterInto(tensor, axis(axis), idx, src, 0), dataType);
+    }
+
+    /** Scatters into the leading block of {@code base} that the index covers; the rest is kept. */
+    private static Tensor scatterInto(Tensor base, int axis, Tensor idx, Tensor src, int d) {
+        if (d >= base.rank() || d >= idx.rank()) {
+            return base.scatter(axis, idx, src);
+        }
+        int k = idx.dim(d);
+        if (d == axis || k >= base.dim(d)) {
+            return scatterInto(base, axis, idx, src, d + 1);
+        }
+        Tensor head = scatterInto(base.narrow(d, 0, k), axis, idx, src, d + 1);
+        return Tensor.cat(d, head, base.narrow(d, k, base.dim(d) - k));
     }
 
     @Override

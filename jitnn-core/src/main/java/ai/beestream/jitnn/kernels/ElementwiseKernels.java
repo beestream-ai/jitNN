@@ -384,6 +384,9 @@ public final class ElementwiseKernels {
             float half = f * 0.5f;
             r = half == TornadoMath.floor(half) ? f : f + 1.0f;
         }
+        if (r == 0.0f && x < 0.0f) {
+            r = -r; // keep the sign: round(-0.3) is -0
+        }
         return r;
     }
 

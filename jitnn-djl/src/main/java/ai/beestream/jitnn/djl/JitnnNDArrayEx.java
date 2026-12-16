@@ -150,7 +150,24 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     @Override
     public NDArray mish() {
-        return wrap(t().mish());
+        // DJL defines mish with a base-2 softplus: x tanh(log2(1 + e^x))
+        return wrap(t().softplus().mul((float) (1 / Math.log(2))).tanh().mul(t()));
+    }
+
+    @Override
+    public NDArray rsub(Number n) {
+        // n - x as -x + n, so equal operands give +0 as in NumPy
+        return array.wrap(t().neg().add(n.floatValue()), array.getDataType());
+    }
+
+    @Override
+    public NDArray rsubi(Number n) {
+        return array.replace(array.wrap(t().neg().add(n.floatValue()), array.getDataType()));
+    }
+
+    @Override
+    public NDArray rsubi(NDArray b) {
+        return array.replace(array.wrap(of(b).sub(t()), array.getDataType()));
     }
 
     // ---------------------------------------------------------------- pooling
@@ -272,8 +289,10 @@ final class JitnnNDArrayEx implements NDArrayEx {
             float beta2, float epsilon, boolean lazyUpdate, boolean adamw) {
         // DJL folds the bias corrections into the learning rate: lr' m / (sqrt(v) + eps)
         Tensor w = persistent(inputs.get(0));
+        // AdamW decays with the plain learning rate; the step scales the decay by the corrected one
+        float decay = adamw && learningRateBiasCorrection != 0 ? weightDecay * learningRate / learningRateBiasCorrection : weightDecay;
         step(OptimStep.Kind.ADAM, w, grad(inputs.get(1), rescaleGrad, clipGrad), new Tensor[] { persistent(inputs.get(2)), persistent(inputs.get(3)) }, learningRateBiasCorrection,
-                beta1, beta2, epsilon, 1, 1, weightDecay, adamw ? 1 : 0);
+                beta1, beta2, epsilon, 1, 1, decay, adamw ? 1 : 0);
     }
 
     @Override
@@ -307,8 +326,9 @@ final class JitnnNDArrayEx implements NDArrayEx {
         Tensor sq = persistent(inputs.get(2));
         Tensor gavg = centered && inputs.size() > 3 ? persistent(inputs.get(3)) : extra[0];
         Tensor buf = centered && inputs.size() > 4 ? persistent(inputs.get(4)) : extra[1];
-        step(OptimStep.Kind.RMSPROP, w, grad(inputs.get(1), rescaleGrad, clipGrad), new Tensor[] { sq, buf, gavg }, learningRate, rho, epsilon, weightDecay, momentum,
-                centered ? 1 : 0);
+        // DJL uses momentum only in the centered variant
+        step(OptimStep.Kind.RMSPROP, w, grad(inputs.get(1), rescaleGrad, clipGrad), new Tensor[] { sq, buf, gavg }, learningRate, rho, epsilon, weightDecay,
+                centered ? momentum : 0, centered ? 1 : 0);
     }
 
     @Override
@@ -351,13 +371,18 @@ final class JitnnNDArrayEx implements NDArrayEx {
     @Override
     public NDList linear(NDArray input, NDArray weight, NDArray bias) {
         Tensor x = of(input);
-        Tensor y = F.linear(x, of(weight), of(bias));
-        if (x.rank() > 2) {
+        boolean vector = x.rank() == 1;
+        Tensor y = F.linear(vector ? x.reshape(1, x.dim(0)) : x, of(weight), of(bias));
+        if (vector) {
+            y = y.reshape(y.dim(-1));
+        } else if (x.rank() > 2) {
             int[] d = x.shape().dims().clone();
             d[d.length - 1] = y.dim(-1);
             y = y.reshape(d);
         }
-        return new NDList(wrap(y));
+        // the output keeps a floating input's data type (FLOAT64 blocks read doubles back)
+        DataType type = input.getDataType().isFloating() ? input.getDataType() : DataType.FLOAT32;
+        return new NDList(array.wrap(y, type));
     }
 
     @Override
@@ -553,7 +578,18 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     @Override
     public NDArray where(NDArray condition, NDArray other) {
-        return array.wrap(F.where(of(condition), t(), of(other)), array.getDataType());
+        Tensor c = of(condition);
+        Tensor x = t();
+        Tensor y = of(other);
+        Tensor lead = x.rank() >= y.rank() ? x : y;
+        if (c.rank() == 1 && lead.rank() > 1 && c.dim(0) == lead.dim(0)) {
+            // DJL: a 1-D condition the size of the first axis selects whole rows
+            int[] d = new int[lead.rank()];
+            java.util.Arrays.fill(d, 1);
+            d[0] = c.dim(0);
+            c = c.reshape(d);
+        }
+        return array.wrap(F.where(c, x, y), array.getDataType());
     }
 
     @Override

@@ -117,6 +117,39 @@ class DjlEngineTest {
     }
 
     @Test
+    void numpyStyleOperators() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            // reverse subtraction of equal values gives +0
+            float[] r = NDArrays.sub(180, m.create(new float[] { 6, 180 })).toFloatArray();
+            assertEquals(Float.floatToIntBits(0f), Float.floatToIntBits(r[1]));
+            assertEquals(Float.floatToIntBits(-0f), Float.floatToIntBits(m.create(new float[] { -0.3f }).round().toFloatArray()[0]));
+            // dot with an N-D right-hand side contracts its second-to-last axis
+            NDArray d = m.create(new float[] { 1, 2 }, new Shape(2, 1)).dot(m.arange(1f, 5f).reshape(2, 1, 2));
+            assertEquals(new Shape(2, 2, 2), d.getShape());
+            assertArrayEquals(new float[] { 1, 2, 3, 4, 2, 4, 6, 8 }, d.toFloatArray(), 0f);
+            // a 1-D condition the size of the first axis selects rows
+            NDArray w = NDArrays.where(m.create(new boolean[] { false, true }), m.ones(new Shape(2, 2)), m.zeros(new Shape(2, 2)));
+            assertArrayEquals(new float[] { 0, 0, 1, 1 }, w.toFloatArray(), 0f);
+            // gather and scatter with an index smaller than the array
+            NDArray g = m.arange(20f).reshape(-1, 4).gather(m.create(new float[] { 0, 0, 2, 1, 1, 2 }, new Shape(3, 2)), 1);
+            assertArrayEquals(new float[] { 0, 0, 6, 5, 9, 10 }, g.toFloatArray(), 0f);
+            NDArray s = m.zeros(new Shape(3, 5)).scatter(m.create(new float[] { 0, 1, 2, 0 }, new Shape(1, 4)), m.arange(1f, 11f).reshape(2, 5), 0);
+            assertArrayEquals(new float[] { 1, 0, 0, 4, 0, 0, 2, 0, 0, 0, 0, 0, 3, 0, 0 }, s.toFloatArray(), 0f);
+            // FLOAT64 tan next to its pole uses the exact doubles
+            double t = m.create(new double[] { Math.PI / 2 }).tan().toDoubleArray()[0];
+            assertEquals(Math.tan(Math.PI / 2), t, 1e3);
+            // integer sums are INT64; arrays of different types are not equal
+            assertEquals(DataType.INT64, m.ones(new Shape(2), DataType.INT32).sum().getDataType());
+            assertTrue(!m.create(1f).contentEquals(m.create(1d)));
+            // only one gradient collector at a time
+            try (ai.djl.training.GradientCollector gc = Engine.getInstance().newGradientCollector()) {
+                org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> Engine.getInstance().newGradientCollector());
+            }
+            Engine.getInstance().newGradientCollector().close();
+        }
+    }
+
+    @Test
     void scalarArrays() {
         try (NDManager m = NDManager.newBaseManager()) {
             NDArray s = m.create(2f);

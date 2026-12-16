@@ -201,6 +201,11 @@ public final class JitnnEngine extends Engine {
     }
 
     void zeroGradients() {
+        zeroGradients(false);
+    }
+
+    /** Clears every trainable array's gradient; {@code stored} also zeroes the kept copies. */
+    void zeroGradients(boolean stored) {
         synchronized (trainable) {
             Iterator<WeakReference<JitnnNDArray>> it = trainable.iterator();
             while (it.hasNext()) {
@@ -208,7 +213,7 @@ public final class JitnnEngine extends Engine {
                 if (a == null) {
                     it.remove();
                 } else {
-                    a.clearGradient();
+                    a.clearGradient(stored);
                 }
             }
         }
