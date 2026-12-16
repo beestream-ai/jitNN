@@ -20,8 +20,10 @@
 #   JITNN_DATA                         staged test data (default ~/jitnn-data)
 #   JITNN_DEVICE_MEMORY                TornadoVM device-memory budget (default 12GB)
 #
-# Self-hosted runners execute the pull request's code, so jobs run only for branches of this
-# repository, never for forks.
+# Self-hosted runners execute the pull request's code, and this repository is public, so jobs run
+# for branches of this repository and for forks of people with write access or membership
+# (author_association OWNER, MEMBER or COLLABORATOR). A pull request from anyone else is skipped:
+# a maintainer pushes its branch here to test it. Draft pull requests are skipped.
 name: PR tests
 
 on:
@@ -62,7 +64,9 @@ jobs:
     name: linux-x64 / CUDA
     if: >-
       github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+      (!github.event.pull_request.draft &&
+       (github.event.pull_request.head.repo.full_name == github.repository ||
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)))
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 180
     steps:
@@ -92,7 +96,7 @@ jobs:
   linux-opencl:
     name: linux-x64 / OpenCL
     needs: linux-cuda
-    # after the CUDA job, pass or fail; skipped with it (forks, drafts)
+    # after the CUDA job, pass or fail; skipped with it (outside forks, drafts)
     if: ${{ !cancelled() && needs.linux-cuda.result != 'skipped' }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 180
@@ -124,7 +128,9 @@ jobs:
     name: macos-arm64 / Metal
     if: >-
       github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+      (!github.event.pull_request.draft &&
+       (github.event.pull_request.head.repo.full_name == github.repository ||
+        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)))
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
     steps:
@@ -154,7 +160,7 @@ jobs:
   macos-opencl:
     name: macos-arm64 / OpenCL
     needs: macos-metal
-    # after the Metal job, pass or fail; skipped with it (forks, drafts)
+    # after the Metal job, pass or fail; skipped with it (outside forks, drafts)
     if: ${{ !cancelled() && needs.macos-metal.result != 'skipped' }}
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
