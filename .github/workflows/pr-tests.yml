@@ -21,9 +21,11 @@
 #   JITNN_DEVICE_MEMORY                TornadoVM device-memory budget (default 12GB)
 #
 # Self-hosted runners execute the pull request's code, and this repository is public, so jobs run
-# for branches of this repository and for forks of people with write access or membership
-# (author_association OWNER, MEMBER or COLLABORATOR). A pull request from anyone else is skipped:
-# a maintainer pushes its branch here to test it. Draft pull requests are skipped.
+# for branches of this repository and for forks whose author has write access to it (admin,
+# maintain or write), which the trust job checks on a GitHub-hosted runner first. author_association
+# is not used: MEMBER and COLLABORATOR also cover people with read access only. A pull request from
+# anyone else is skipped: a maintainer pushes its branch here to test it. Draft pull requests are
+# skipped.
 name: PR tests
 
 on:
@@ -60,13 +62,39 @@ env:
   MEMORY_OVERRIDE: ${{ vars.JITNN_DEVICE_MEMORY }}
 
 jobs:
+  # Whether the self-hosted jobs may run this pull request's code: always for branches of this
+  # repository and for workflow_dispatch, and for a fork only when its author has write access here.
+  trust:
+    name: trust
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [ "$FORK" != true ]; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+          fi
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || echo none)
+          echo "$AUTHOR has $permission access to $GITHUB_REPOSITORY"
+          case $permission in
+              admin|maintain|write) echo "run=true" >> "$GITHUB_OUTPUT" ;;
+              *) echo "run=false" >> "$GITHUB_OUTPUT"
+                 echo "::notice::skipping the self-hosted jobs: $AUTHOR has no write access; a maintainer can push the branch to this repository to test it" ;;
+          esac
+
   linux-cuda:
     name: linux-x64 / CUDA
-    if: >-
-      github.event_name != 'pull_request' ||
-      (!github.event.pull_request.draft &&
-       (github.event.pull_request.head.repo.full_name == github.repository ||
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)))
+    needs: trust
+    if: needs.trust.outputs.run == 'true'
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 180
     steps:
@@ -126,11 +154,8 @@ jobs:
 
   macos-metal:
     name: macos-arm64 / Metal
-    if: >-
-      github.event_name != 'pull_request' ||
-      (!github.event.pull_request.draft &&
-       (github.event.pull_request.head.repo.full_name == github.repository ||
-        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)))
+    needs: trust
+    if: needs.trust.outputs.run == 'true'
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
     steps:

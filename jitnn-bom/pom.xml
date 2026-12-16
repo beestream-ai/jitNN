@@ -65,7 +65,7 @@
     </issueManagement>
 
     <properties>
-        <!-- The TornadoVM jitNN is built against: keep it equal to tornadovm.version in the root pom.xml.
+        <!-- The TornadoVM jitNN is built against: equal to tornadovm.version in the root pom.xml (BomTornadoVersionTest checks it).
              An application that needs another TornadoVM gives those dependencies a <version> of its own. -->
         <tornadovm.version>8.3.0-jdk22plus</tornadovm.version>
     </properties>

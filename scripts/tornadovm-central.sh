@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Copyright (c) 2026 Beestream Ltd.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -23,11 +24,11 @@
 # A <dir> that already holds a tornado-argfile is kept. Returns 1, with <dir> removed, when Maven
 # Central has no such TornadoVM.
 
-# The backend's driver, plus every library module an SDK ships, whatever its backend. The libraries
-# depend on no driver, and jitNN's code refers to them on every backend (an SDK for Metal has
-# tornado-cublas too), so the jars match an installed SDK's. HIP's driver reaches Maven Central with
-# TornadoVM's next release; its hipBLAS providers are in tornado-cublas.
-TORNADOVM_CENTRAL_LIBRARIES="tornado-clblast tornado-cublas tornado-cudf tornado-cudnn tornado-cufft tornado-curand tornado-cusparse tornado-cutlass tornado-cuvs tornado-mlx tornado-nccl"
+# The backend's driver, plus the library modules jitNN's code refers to, whatever the backend (an
+# SDK for Metal has tornado-cublas too): the same seven as the docs' dependency block, the
+# per-backend one jars and the tornadovm-central test profile, so CI tests what users run. The
+# libraries depend on no driver. HIP's hipBLAS providers are in tornado-cublas.
+TORNADOVM_CENTRAL_LIBRARIES="tornado-cublas tornado-cudnn tornado-cufft tornado-cusparse tornado-cutlass tornado-mlx tornado-nccl"
 
 tornadovm_central() {  # <dir> <version> <backend> <java_home> <root>
     local dir=$1 version=$2 backend=$3 java_home=$4 root=$5 a

@@ -393,9 +393,10 @@ The second job of a chain starts when the first ends, even if the first failed. 
 takes TornadoVM from Maven Central at the pom's `tornadovm.version`: the runtime, the backend's driver
 and its library modules, copied to `target/tornadovm/<version>-<backend>` with a `tornado-argfile`
 that adds every `tornado.*` module there. It then prints the TornadoVM devices. It passes the data gates whose data it finds under `~/jitnn-data`, with a
-warning for each gate it skips. Each job uploads its reports (`ci-reports/<backend>`). Jobs run only
-for branches of this repository, not for forks, because self-hosted runners execute the pull
-request's code. Draft pull requests are skipped until they are marked ready. The script also runs
+warning for each gate it skips. Each job uploads its reports (`ci-reports/<backend>`). Self-hosted runners execute the pull
+request's code, so jobs run for branches of this repository and for forks whose author has write
+access to it, which a first `trust` job checks on a GitHub-hosted runner; other pull requests are
+skipped until a maintainer pushes the branch here. Draft pull requests are skipped until they are marked ready. The script also runs
 locally, after `./mvnw install`.
 
 Each runner needs a JDK 22+ and its GPU drivers (CUDA, OpenCL, Metal), but no TornadoVM SDK: a

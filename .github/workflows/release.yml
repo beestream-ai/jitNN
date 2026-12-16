@@ -164,10 +164,11 @@ jobs:
           done
           cp "$RUNNER_TEMP/jitnn-$VERSION-javadoc.zip" "$RUNNER_TEMP/assets/"
           ls -l "$RUNNER_TEMP/assets"
-          # every one jar must keep every module's service registrations, and each backend's its driver's
+          # every one jar must keep every module's service registrations, and each backend's its driver's and
+          # the library modules' (cuBLAS, cuDNN, MLX, ...)
           for b in "" -metal -cuda -opencl; do
             services="ai.beestream.jitnn.engine.TracePass ai.beestream.jitnn.engine.LibraryProbe ai.djl.engine.EngineProvider"
-            [ -z "$b" ] || services="$services uk.ac.manchester.tornado.runtime.TornadoBackendProvider"
+            [ -z "$b" ] || services="$services uk.ac.manchester.tornado.runtime.TornadoBackendProvider uk.ac.manchester.tornado.runtime.library.spi.TornadoLibraryProvider"
             for f in $services; do
               unzip -p "$RUNNER_TEMP/assets/jitnn-$VERSION$b.jar" "META-INF/services/$f" | grep -q . || { echo "::error::$f missing from jitnn-$VERSION$b.jar"; exit 1; }
             done
