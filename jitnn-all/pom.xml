@@ -27,7 +27,7 @@
 
     <artifactId>jitnn-all</artifactId>
     <name>jitNN (one jar)</name>
-    <description>jitnn-core, -nn, -onnx, -tf, -gguf and -djl in one jar for the class path. TornadoVM comes from its SDK and DJL from the application, so neither is inside.</description>
+    <description>jitnn-core, -nn, -onnx, -tf, -gguf and -djl in one jar for the class path, jitnn-VERSION.jar (TornadoVM and DJL not inside), and per backend with TornadoVM inside, jitnn-VERSION-metal.jar, -cuda.jar and -opencl.jar, which run with no TornadoVM SDK</description>
 
     <properties>
         <!-- attached to GitHub releases only; Maven users depend on the modules -->
@@ -65,6 +65,80 @@
             <artifactId>jitnn-djl</artifactId>
             <version>${project.version}</version>
         </dependency>
+
+        <!-- TornadoVM for the per-backend jars (jitnn-<version>-<backend>.jar); the plain jar leaves it out -->
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-api</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-runtime</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-drivers-metal</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-drivers-cuda</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-drivers-opencl</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-mlx</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-cublas</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-cudnn</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-cufft</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-cusparse</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-cutlass</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-nccl</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -82,6 +156,29 @@
             </resource>
         </resources>
         <plugins>
+            <!-- the TornadoVM notice of the per-backend jars, with the TornadoVM version filled in -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>tornadovm-notice</id>
+                        <phase>prepare-package</phase>
+                        <goals>
+                            <goal>copy-resources</goal>
+                        </goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/notice</outputDirectory>
+                            <resources>
+                                <resource>
+                                    <directory>src/notice</directory>
+                                    <filtering>true</filtering>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
@@ -102,6 +199,150 @@
                             <transformers>
                                 <!-- the modules register passes, library probes and the DJL engine here -->
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                            </transformers>
+                        </configuration>
+                    </execution>
+                    <!-- jitnn-<version>-metal.jar: the jar above with TornadoVM for metal inside -->
+                    <execution>
+                        <id>metal</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <outputFile>${project.build.directory}/jitnn-${project.version}-metal.jar</outputFile>
+                            <artifactSet>
+                                <includes>
+                                    <include>io.github.beehive-lab:tornado-api</include>
+                                    <include>io.github.beehive-lab:tornado-runtime</include>
+                                    <include>io.github.beehive-lab:tornado-drivers-common</include>
+                                    <include>io.github.beehive-lab:tc-*</include>
+                                    <include>io.github.beehive-lab:tornado-drivers-metal</include>
+                                    <include>io.github.beehive-lab:tornado-cublas</include>
+                                    <include>io.github.beehive-lab:tornado-cudnn</include>
+                                    <include>io.github.beehive-lab:tornado-cufft</include>
+                                    <include>io.github.beehive-lab:tornado-cusparse</include>
+                                    <include>io.github.beehive-lab:tornado-cutlass</include>
+                                    <include>io.github.beehive-lab:tornado-mlx</include>
+                                    <include>io.github.beehive-lab:tornado-nccl</include>
+                                </includes>
+                            </artifactSet>
+                            <filters>
+                                <filter>
+                                    <artifact>io.github.beehive-lab:*</artifact>
+                                    <excludes>
+                                        <exclude>module-info.class</exclude>
+                                        <exclude>META-INF/versions/*/module-info.class</exclude>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                            <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/NOTICE-TornadoVM.txt</resource>
+                                    <file>${project.build.directory}/notice/TornadoVM.txt</file>
+                                </transformer>
+                            </transformers>
+                        </configuration>
+                    </execution>
+                    <!-- jitnn-<version>-cuda.jar: the jar above with TornadoVM for cuda inside -->
+                    <execution>
+                        <id>cuda</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <outputFile>${project.build.directory}/jitnn-${project.version}-cuda.jar</outputFile>
+                            <artifactSet>
+                                <includes>
+                                    <include>io.github.beehive-lab:tornado-api</include>
+                                    <include>io.github.beehive-lab:tornado-runtime</include>
+                                    <include>io.github.beehive-lab:tornado-drivers-common</include>
+                                    <include>io.github.beehive-lab:tc-*</include>
+                                    <include>io.github.beehive-lab:tornado-drivers-cuda</include>
+                                    <include>io.github.beehive-lab:tornado-cublas</include>
+                                    <include>io.github.beehive-lab:tornado-cudnn</include>
+                                    <include>io.github.beehive-lab:tornado-cufft</include>
+                                    <include>io.github.beehive-lab:tornado-cusparse</include>
+                                    <include>io.github.beehive-lab:tornado-cutlass</include>
+                                    <include>io.github.beehive-lab:tornado-mlx</include>
+                                    <include>io.github.beehive-lab:tornado-nccl</include>
+                                </includes>
+                            </artifactSet>
+                            <filters>
+                                <filter>
+                                    <artifact>io.github.beehive-lab:*</artifact>
+                                    <excludes>
+                                        <exclude>module-info.class</exclude>
+                                        <exclude>META-INF/versions/*/module-info.class</exclude>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                            <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/NOTICE-TornadoVM.txt</resource>
+                                    <file>${project.build.directory}/notice/TornadoVM.txt</file>
+                                </transformer>
+                            </transformers>
+                        </configuration>
+                    </execution>
+                    <!-- jitnn-<version>-opencl.jar: the jar above with TornadoVM for opencl inside -->
+                    <execution>
+                        <id>opencl</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <outputFile>${project.build.directory}/jitnn-${project.version}-opencl.jar</outputFile>
+                            <artifactSet>
+                                <includes>
+                                    <include>io.github.beehive-lab:tornado-api</include>
+                                    <include>io.github.beehive-lab:tornado-runtime</include>
+                                    <include>io.github.beehive-lab:tornado-drivers-common</include>
+                                    <include>io.github.beehive-lab:tc-*</include>
+                                    <include>io.github.beehive-lab:tornado-drivers-opencl</include>
+                                    <include>io.github.beehive-lab:tornado-cublas</include>
+                                    <include>io.github.beehive-lab:tornado-cudnn</include>
+                                    <include>io.github.beehive-lab:tornado-cufft</include>
+                                    <include>io.github.beehive-lab:tornado-cusparse</include>
+                                    <include>io.github.beehive-lab:tornado-cutlass</include>
+                                    <include>io.github.beehive-lab:tornado-mlx</include>
+                                    <include>io.github.beehive-lab:tornado-nccl</include>
+                                </includes>
+                            </artifactSet>
+                            <filters>
+                                <filter>
+                                    <artifact>io.github.beehive-lab:*</artifact>
+                                    <excludes>
+                                        <exclude>module-info.class</exclude>
+                                        <exclude>META-INF/versions/*/module-info.class</exclude>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                            <transformers>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">
+                                    <resource>META-INF/NOTICE-TornadoVM.txt</resource>
+                                    <file>${project.build.directory}/notice/TornadoVM.txt</file>
+                                </transformer>
                             </transformers>
                         </configuration>
                     </execution>

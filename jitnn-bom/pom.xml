@@ -19,15 +19,15 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <!-- No parent on purpose: importing this BOM brings only jitNN's own module versions, not the
-         parent's managed TornadoVM, DJL and JUnit versions. -->
+    <!-- No parent on purpose: importing this BOM brings jitNN's own module versions and the TornadoVM
+         modules jitNN runs on, not the parent's DJL and JUnit versions or its provided scopes. -->
     <groupId>ai.beestream</groupId>
     <artifactId>jitnn-bom</artifactId>
     <version>0.1.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>jitNN BOM</name>
-    <description>Bill of materials: import it in dependencyManagement to use jitNN modules of one version without repeating it</description>
+    <description>Bill of materials: import it in dependencyManagement to use jitNN modules of one version, and the TornadoVM they run on, without repeating versions</description>
 
     <url>https://github.com/beestream-ai/jitNN</url>
     <organization>
@@ -64,6 +64,12 @@
         <url>https://github.com/beestream-ai/jitNN/issues</url>
     </issueManagement>
 
+    <properties>
+        <!-- The TornadoVM jitNN is built against: keep it equal to tornadovm.version in the root pom.xml.
+             An application that needs another TornadoVM gives those dependencies a <version> of its own. -->
+        <tornadovm.version>8.3.0-jdk22plus</tornadovm.version>
+    </properties>
+
     <dependencyManagement>
         <dependencies>
             <dependency>
@@ -95,6 +101,70 @@
                 <groupId>ai.beestream</groupId>
                 <artifactId>jitnn-djl</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+
+            <!-- TornadoVM from Maven Central, for an application that runs jitNN without a TornadoVM SDK
+                 (docs/INSTALL.md#tornadovm-from-maven-central): the API, the runtime, one driver per
+                 backend and the library modules of -Djitnn.native -->
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-api</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-runtime</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-drivers-cuda</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-drivers-metal</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-drivers-opencl</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cublas</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cudnn</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cufft</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cusparse</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cutlass</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-mlx</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-nccl</artifactId>
+                <version>${tornadovm.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

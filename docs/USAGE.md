@@ -530,8 +530,8 @@ straight-through gradient, to train for FP8.
 
 ## Several devices
 
-`ProcessGroup.run` starts one thread per rank, rank r on `devices[r]` (as `tornado --devices` lists
-them). `DataParallel` keeps the replicas in step: each rank trains on its share of the batch and
+`ProcessGroup.run` starts one thread per rank, rank r on `devices[r]` (as the [device query](INSTALL.md#tornadovm-from-maven-central)
+lists them). `DataParallel` keeps the replicas in step: each rank trains on its share of the batch and
 gradients are averaged before each optimiser step. Build the model inside the rank's body, so it
 lives on that rank's device.
 

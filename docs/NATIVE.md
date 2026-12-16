@@ -9,9 +9,13 @@ device buffers and stream, so nothing is copied to the host between a library ca
 around it.
 
 ```bash
-java @$TORNADOVM_HOME/tornado-argfile -Djitnn.native=auto ...         # every library available
-java @$TORNADOVM_HOME/tornado-argfile -Djitnn.native=cublas,cudnn ...  # only these
+java -Djitnn.native=auto -cp <your class path> ...                    # every library available
+java -Djitnn.native=cublas,cudnn -cp <your class path> ...             # only these
+java @$TORNADOVM_HOME/tornado-argfile -Djitnn.native=auto ...         # with a TornadoVM SDK
 ```
+
+Without an SDK ([TornadoVM from Maven Central](INSTALL.md#tornadovm-from-maven-central)), each
+library needs its module (`tornado-cudnn`, `tornado-mlx`, ...) among your application's dependencies.
 
 ## Detection and fallback
 
@@ -36,10 +40,12 @@ tasks compiled into plans.
 
 ## Requirements
 
-- **TornadoVM** 8.3.0 (or 8.1.0, without the fused epilogues), built with the CUDA or Metal backend
-  (`make jdk22plus BACKEND=cuda`). Its SDK includes the library modules and its `tornado-argfile`
-  adds them. It loads the newest CUDA libraries first, which Blackwell GPUs (RTX 50 series) need:
-  cuBLAS 12.0, found first on many systems, has no kernels for them.
+- **TornadoVM** 8.3.0 (or 8.1.0, without the fused epilogues) with the CUDA or Metal backend, and
+  the backend's library modules: in the one jar for the backend (`jitnn-<version>-cuda.jar`,
+  `-metal.jar`), as Maven dependencies
+  ([TornadoVM from Maven Central](INSTALL.md#tornadovm-from-maven-central)), or in a TornadoVM SDK.
+  It loads the newest CUDA libraries first, which Blackwell GPUs (RTX 50 series) need: cuBLAS 12.0,
+  found first on many systems, has no kernels for them.
 - **cuDNN** 9 (`libcudnn.so.9`) on the library path. cuBLAS, cuFFT and cuSPARSE come with the CUDA
   toolkit.
 - **MLX** needs TornadoVM's Metal backend, `brew install mlx` (for `mlx.metallib`;
