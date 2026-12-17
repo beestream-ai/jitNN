@@ -57,7 +57,7 @@ if [ "${JITNN_FROM_SOURCE:-0}" != 1 ]; then
         version=${JITNN_VERSION:-}
         if [ -z "$version" ]; then
             version=$(awk '/<artifactId>jitnn-parent<\/artifactId>/ {p=1; next} p && /<version>/ {gsub(/.*<version>|<\/version>.*/, ""); print; exit}' "$root/pom.xml")
-            case $version in *SNAPSHOT*|"")
+            case $version in *SNAPSHOT*|*-dev|"")
                 version=$(curl -fsSL "https://api.github.com/repos/beestream-ai/jitNN/releases?per_page=1" \
                     | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1) ;;
             esac
