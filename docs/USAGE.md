@@ -511,8 +511,10 @@ try (Llm llm = Llm.load(Path.of("Llama-3.2-1B-Instruct-Q8_0.gguf"))) {
 ```
 
 `generate(GenerationRequest)` takes jitllm's requests (sampling, stop sequences, chat messages,
-tools); `model()` returns the jitllm model. jitllm runs on TornadoVM's default device, as jitNN does
-without `-Djitnn.device`; backend priorities choose it (e.g. `-Dtornado.cuda.priority=100`).
+tools); `model()` returns the jitllm model. jitllm runs on TornadoVM's default device, the first
+device of the first backend TornadoVM loads (OpenCL's `0:0` when OpenCL is loaded), not on jitNN's
+default device, so on a Mac jitllm can run on OpenCL while jitNN runs on Metal. Backend priorities
+choose it (e.g. `-Dtornado.cuda.priority=100`); `-Djitnn.device` does not.
 
 ## FP8
 

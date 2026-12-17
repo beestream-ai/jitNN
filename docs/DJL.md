@@ -189,7 +189,7 @@ files instead.
 | Option | Default | Effect |
 |---|---|---|
 | `jitnn.backend` | `tornado` with a TornadoVM runtime, else `cpu` with the Vector API, else `reference` | where operators run |
-| `jitnn.device` | TornadoVM's default device | the device, as `<driver>:<device>` from `tornado --devices`; DJL sees it as `gpu(0)` |
+| `jitnn.device` | a Metal device, else a CUDA one, else a HIP one, else an OpenCL one | the device: a backend's name, `metal` or `cuda:1` (the second CUDA GPU), or `<driver>:<device>`, as `java -jar jitnn-<version>.jar` lists them; DJL sees it as `gpu(0)` |
 | `jitnn.djl.fallback` | empty | a DJL engine on the class path (for example `PyTorch`) that runs the operations jitNN lacks; empty: they throw `UnsupportedOperationException` |
 | `jitnn.djl.persistentBytes` | `4194304` (4 MiB) | arrays created from host data at least this large are uploaded once into persistent device storage |
 

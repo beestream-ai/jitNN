@@ -172,11 +172,12 @@ OnnxSession session = OnnxSession.load(Path.of("resnet50.onnx"));
 float[] logits = session.run(Map.of("input", Tensor.of(images, 1, 3, 224, 224))).get("output").toFloatArray();
 ```
 
-Run it on another device, one that the device query lists: `0:1` is the first driver's second device,
-and a machine with one GPU has only `0:0`.
+Run it on another device by name, `opencl` or `cuda:1` (the second CUDA GPU), or by the number
+`java -jar jitnn-<version>.jar` lists. Numbers count every backend TornadoVM loads, so one GPU can have
+several: on a Mac, OpenCL `0:0` and Metal `1:0` are the same GPU.
 
 ```bash
-java --enable-native-access=ALL-UNNAMED -cp "target/classes:target/dependency/*" -Djitnn.device=0:1 your.Main   # TornadoVM from Maven Central
+java --enable-native-access=ALL-UNNAMED -cp "target/classes:target/dependency/*" -Djitnn.device=cuda:1 your.Main   # TornadoVM from Maven Central
 java @$TORNADOVM_HOME/tornado-argfile -cp <jitnn jars>:<your app> -Djitnn.device=1:0 your.Main                      # with an SDK
 ```
 

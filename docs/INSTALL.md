@@ -248,7 +248,9 @@ The default device is a Metal one (Apple silicon), else a CUDA one (NVIDIA), els
 else an OpenCL one. `-Djitnn.device` picks another by name, `opencl`, `cuda:1` (the second CUDA GPU),
 or by number. A backend whose runtime is missing is not loaded: the list says what is missing (an
 NVIDIA driver without the CUDA Toolkit, say), and with no GPU at all jitNN runs on the CPU backend
-and says why. `-Djitnn.native=auto` picks the vendor libraries ([NATIVE.md](NATIVE.md)). `java --enable-native-access=ALL-UNNAMED -cp $JAR Hello.java`
+and says why. When the toolkit is installed but not found, set `CUDA_PATH` to the CUDA Toolkit, or
+`ROCM_PATH` (or `HIP_PATH`) to the ROCm root for hipRTC. `-Djitnn.backend=cpu` or `=reference` runs on
+the host without the message. `-Djitnn.native=auto` picks the vendor libraries ([NATIVE.md](NATIVE.md)). `java --enable-native-access=ALL-UNNAMED -cp $JAR Hello.java`
 compiles and runs in one step.
 
 **Run on the CPU.** The same jar runs on jitNN's CPU backend:
