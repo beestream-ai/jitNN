@@ -293,7 +293,7 @@ logs every compiled plan and `-Djitnn.debugKeys=true` shows why a step recompile
 |---|---|
 | [INSTALL.md](docs/INSTALL.md) | TornadoVM, building, test data, the Python environments for the references |
 | [USAGE.md](docs/USAGE.md) | the user guide: tensors, sync points, threads and errors, autograd, modules, training, maths, devices, importers, DJL, custom operators |
-| [DJL.md](docs/DJL.md) | using jitNN as a DJL engine: dependencies, selecting the engine, training, ONNX inference, options, limitations ([#41](https://github.com/beestream-ai/jitNN/issues/41), [#42](https://github.com/beestream-ai/jitNN/issues/42), [#43](https://github.com/beestream-ai/jitNN/issues/43)) |
+| [DJL.md](docs/DJL.md) | using jitNN as a DJL engine: dependencies, selecting the engine, training, ONNX inference, options, limitations ([#42](https://github.com/beestream-ai/jitNN/issues/42), [#43](https://github.com/beestream-ai/jitNN/issues/43)) |
 | [EXAMPLES](jitnn-examples/README.md) | complete example programs and how to run them |
 | [CONFIGURATION.md](docs/CONFIGURATION.md) | every `jitnn.*` option |
 | [NATIVE.md](docs/NATIVE.md) | vendor libraries: which operators use them, and the fallback |

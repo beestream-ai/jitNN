@@ -158,9 +158,8 @@ try (Model model = Model.newInstance("mlp")) {                    // jitNN is th
 ```
 
 The forward pass, the backward pass and the optimiser step of each training step compile into one
-plan, which later steps replay. DJL's `Sgd` (with momentum), `Nag`, `Adam`, AdamW, `RmsProp` and
-`Adadelta` run as jitNN's fused in-place updates. `Optimizer.adagrad()` does not work yet: DJL's
-Adagrad converts gradients to sparse arrays ([#41](https://github.com/beestream-ai/jitNN/issues/41)).
+plan, which later steps replay. DJL's `Sgd` (with momentum), `Nag`, `Adam`, AdamW, `Adagrad`, `RmsProp`
+and `Adadelta` run as jitNN's fused in-place updates.
 
 ## Run inference on an ONNX model
 
@@ -211,6 +210,15 @@ lists the others, such as profiling and vendor libraries.
 - **NumPy rules.** Empty and rank-0 arrays work. Slices past the end of an axis stop at the end.
   `dot` contracts as NumPy does. A 1-D condition in `where` that matches the first axis selects
   whole rows, as in DJL's other engines.
+- **Indexing.** Integer and boolean index arrays follow NumPy's advanced indexing, alone or mixed
+  with slices, fixed indices and new axes.
+- **Complex numbers.** A COMPLEX64 array holds (real, imaginary) pairs. The Fourier transforms
+  (`fft`, `ifft`, `rfft`, `irfft`, `fft2`, `ifft2`, `stft`), `real`, `conj` and `toType` take
+  complex arrays; other operators need `real()` first.
+- **Sparse arrays.** `createCSR`, `createRowSparse`, `createCoo` and `toSparse` give arrays that
+  report their sparse format but hold their values dense.
+- **Host operators.** `unique`, `median`, `percentile`, the multibox operators and the Poisson and
+  gamma samplers compute on the host, then upload their result.
 - **Gradients.** Only one `GradientCollector` can be open at a time, as on DJL's PyTorch engine.
 - **One device.** DJL sees one GPU, the one `jitnn.device` selects. For training across several
   GPUs, use jitNN's own data-parallel training ([USAGE.md, Several devices](USAGE.md#several-devices)).
@@ -219,13 +227,6 @@ lists the others, such as profiling and vendor libraries.
 
 Open issues for what does not work yet:
 
-- [#41](https://github.com/beestream-ai/jitNN/issues/41): **unsupported NDArray operations.** About 40
-  DJL operations throw `UnsupportedOperationException`: boolean-mask and integer-array indexing,
-  `repeat`, `pad`, `unique`, `roll`, `rotate90`, `diagonal`, `inverse`, `trace`, `diff`, `median`,
-  `percentile`, `gammaln`, `xlogy`, the Fourier transforms and complex numbers, sparse arrays (and so
-  DJL's Adagrad), random sampling, the multibox operators, random image augmentation and 1-D
-  transposed convolution. Set `-Djitnn.djl.fallback=PyTorch` (with DJL's PyTorch engine on the
-  class path) to run them on another engine.
 - [#42](https://github.com/beestream-ai/jitNN/issues/42): **FP32 storage.** FLOAT64 has FP32
   precision outside the element-wise functions, integers are exact only up to 2^24, and string
   arrays are not supported.

@@ -360,12 +360,46 @@ final class JitnnNDArrayEx implements NDArrayEx {
     @Override
     public NDList deconvolution(NDArray input, NDArray weight, NDArray bias, Shape stride, Shape padding, Shape outPadding, Shape dilation, int groups) {
         Tensor w = of(weight);
+        if (w.rank() == 3) {
+            return new NDList(wrap(deconvolution1d(of(input), w, of(bias), (int) stride.get(0), (int) padding.get(0), (int) outPadding.get(0),
+                    (int) dilation.get(0), groups)));
+        }
         if (w.rank() != 4) {
             throw unsupported((w.rank() - 2) + "-D transposed convolution");
         }
         Tensor y = F.convTranspose2d(of(input), w, of(bias), square(stride, "stride"), square(padding, "padding"), square(outPadding, "output padding"),
                 square(dilation, "dilation"), groups);
         return new NDList(wrap(y));
+    }
+
+    /**
+     * 1-D transposed convolution as a 2-D one over a height of 1: computed without padding, then
+     * cut to {@code padding} on each side and extended by {@code outPadding} at the end.
+     */
+    private static Tensor deconvolution1d(Tensor x, Tensor w, Tensor bias, int stride, int padding, int outPadding, int dilation, int groups) {
+        int n = x.dim(0);
+        int length = x.dim(2);
+        Tensor x4 = x.reshape(n, x.dim(1), 1, length);
+        // the 2-D kernel takes square kernels: pad [K] to [K, K] with zero rows below the first;
+        // output row 0 then sees only kernel row 0, which is the 1-D transposed convolution
+        int k = w.dim(2);
+        Tensor w4 = w.reshape(w.dim(0), w.dim(1), 1, k);
+        if (k > 1) {
+            w4 = Tensor.cat(2, w4, Tensor.zeros(w.dim(0), w.dim(1), k - 1, k));
+        }
+        Tensor y = F.convTranspose2d(x4, w4, null, stride, 0, 0, dilation, groups).narrow(2, 0, 1);
+        int full = y.dim(3);
+        int out = (length - 1) * stride - 2 * padding + dilation * (w.dim(2) - 1) + outPadding + 1;
+        if (out <= 0) {
+            throw new IllegalArgumentException("transposed convolution output length " + out + " is not positive");
+        }
+        int keep = Math.min(out, full - padding);
+        y = y.narrow(3, padding, keep);
+        if (keep < out) {
+            y = Tensor.cat(3, y, Tensor.zeros(n, y.dim(1), 1, out - keep));
+        }
+        y = y.reshape(n, y.dim(1), out);
+        return bias == null ? y : y.add(bias.reshape(1, bias.dim(0), 1));
     }
 
     @Override
@@ -544,29 +578,110 @@ final class JitnnNDArrayEx implements NDArrayEx {
         return array.wrap(y, array.getDataType().isFloating() ? array.getDataType() : DataType.FLOAT32);
     }
 
+    // Images are channels-last, [H, W, C] or [N, H, W, C], as DJL's NDImageUtils expects.
+
+    private java.util.Random random() {
+        return new java.util.Random(JitnnEngine.getInstance().nextSeed());
+    }
+
     @Override
     public NDArray randomFlipLeftRight() {
-        throw unsupported("random image augmentation");
+        return random().nextBoolean() ? array.flip(-2) : array.duplicate();
     }
 
     @Override
     public NDArray randomFlipTopBottom() {
-        throw unsupported("random image augmentation");
+        return random().nextBoolean() ? array.flip(-3) : array.duplicate();
     }
 
     @Override
     public NDArray randomBrightness(float brightness) {
-        throw unsupported("random image augmentation");
+        return image(brightness(of(array), random(), brightness));
     }
 
     @Override
     public NDArray randomHue(float hue) {
-        throw unsupported("random image augmentation");
+        return image(hue(of(array), random(), hue));
     }
 
     @Override
     public NDArray randomColorJitter(float brightness, float contrast, float saturation, float hue) {
-        throw unsupported("random image augmentation");
+        java.util.Random r = random();
+        List<Integer> order = new ArrayList<>(List.of(0, 1, 2, 3));
+        java.util.Collections.shuffle(order, r);
+        Tensor t = of(array);
+        for (int k : order) {
+            t = switch (k) {
+                case 0 -> brightness(t, r, brightness);
+                case 1 -> contrast(t, r, contrast);
+                case 2 -> saturation(t, r, saturation);
+                default -> hue(t, r, hue);
+            };
+        }
+        return image(t);
+    }
+
+    private NDArray image(Tensor t) {
+        return array.wrap(t, array.getDataType().isFloating() ? array.getDataType() : DataType.FLOAT32);
+    }
+
+    private static float factor(java.util.Random r, float range) {
+        return 1f + (range <= 0 ? 0f : (float) ((r.nextDouble() * 2 - 1) * range));
+    }
+
+    private static Tensor brightness(Tensor t, java.util.Random r, float range) {
+        return t.mul(factor(r, range));
+    }
+
+    /** The luma of each pixel, keeping a channel axis of 1. */
+    private static Tensor gray(Tensor t) {
+        Tensor coef = Tensor.of(new float[] { 0.299f, 0.587f, 0.114f }, 3);
+        return t.mul(coef).sum(t.rank() - 1, true);
+    }
+
+    private static Tensor contrast(Tensor t, java.util.Random r, float range) {
+        float a = factor(r, range);
+        float mean = gray(t).mean().item();
+        return t.mul(a).add(mean * (1 - a));
+    }
+
+    private static Tensor saturation(Tensor t, java.util.Random r, float range) {
+        float a = factor(r, range);
+        return t.mul(a).add(gray(t).mul(1 - a));
+    }
+
+    /** Rotates the hue in YIQ space by a random fraction of a turn in [-range, range]. */
+    private static Tensor hue(Tensor t, java.util.Random r, float range) {
+        if (range <= 0) {
+            return t;
+        }
+        double theta = (r.nextDouble() * 2 - 1) * range * Math.PI;
+        double u = Math.cos(theta);
+        double w = Math.sin(theta);
+        double[][] toYiq = { { 0.299, 0.587, 0.114 }, { 0.596, -0.274, -0.321 }, { 0.211, -0.523, 0.311 } };
+        double[][] fromYiq = { { 1.0, 0.956, 0.621 }, { 1.0, -0.272, -0.647 }, { 1.0, -1.107, 1.705 } };
+        double[][] rot = { { 1, 0, 0 }, { 0, u, -w }, { 0, w, u } };
+        double[][] m = mul3(fromYiq, mul3(rot, toYiq));
+        float[] mt = new float[9];
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                mt[j * 3 + i] = (float) m[i][j]; // transposed: rows of pixels times M^T
+            }
+        }
+        int[] d = t.shape().dims();
+        return t.reshape(t.numel() / 3, 3).matmul(Tensor.of(mt, 3, 3)).reshape(d);
+    }
+
+    private static double[][] mul3(double[][] a, double[][] b) {
+        double[][] c = new double[3][3];
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                for (int k = 0; k < 3; k++) {
+                    c[i][j] += a[i][k] * b[k][j];
+                }
+            }
+        }
+        return c;
     }
 
     // ---------------------------------------------------------------- misc
@@ -614,19 +729,256 @@ final class JitnnNDArrayEx implements NDArrayEx {
         return array.wrap(Tensor.cat(ax, parts), array.getDataType());
     }
 
+    // Multibox (SSD) operators, with MXNet's semantics, computed on the host.
+
+    private static final float[] VARIANCES = { 0.1f, 0.1f, 0.2f, 0.2f };
+
     @Override
     public NDList multiBoxTarget(NDList inputs, float iouThreshold, float ignoreLabel, float negativeMiningRatio, float negativeMiningThreshold, int minNegativeSamples) {
-        throw unsupported("multibox operators");
+        float[] anchors = of(inputs.get(0)).toFloatArray();
+        Tensor labelT = of(inputs.get(1));
+        Tensor predT = of(inputs.get(2));
+        float[] labels = labelT.toFloatArray();
+        float[] preds = predT.toFloatArray();
+        int a = anchors.length / 4;
+        int n = labelT.dim(0);
+        int m = labelT.dim(1);
+        int width = labelT.dim(2);
+        int classes = predT.dim(1);
+        float[] locTarget = new float[n * a * 4];
+        float[] locMask = new float[n * a * 4];
+        float[] clsTarget = new float[n * a];
+        for (int b = 0; b < n; b++) {
+            int gts = 0;
+            while (gts < m && labels[(b * m + gts) * width] >= 0) {
+                gts++;
+            }
+            float[] iou = new float[a * gts];
+            float[] best = new float[a];
+            for (int i = 0; i < a; i++) {
+                for (int g = 0; g < gts; g++) {
+                    iou[i * gts + g] = iou(anchors, i * 4, labels, (b * m + g) * width + 1);
+                    best[i] = Math.max(best[i], iou[i * gts + g]);
+                }
+            }
+            int[] match = new int[a];
+            java.util.Arrays.fill(match, -1);
+            // each ground truth first takes its best free anchor, by decreasing overlap
+            boolean[] gtDone = new boolean[gts];
+            for (int round = 0; round < gts; round++) {
+                int bi = -1;
+                int bg = -1;
+                float bv = 1e-6f;
+                for (int i = 0; i < a; i++) {
+                    if (match[i] >= 0) {
+                        continue;
+                    }
+                    for (int g = 0; g < gts; g++) {
+                        if (!gtDone[g] && iou[i * gts + g] > bv) {
+                            bv = iou[i * gts + g];
+                            bi = i;
+                            bg = g;
+                        }
+                    }
+                }
+                if (bi < 0) {
+                    break;
+                }
+                match[bi] = bg;
+                gtDone[bg] = true;
+            }
+            // then every other anchor takes its best ground truth above the threshold
+            for (int i = 0; i < a; i++) {
+                if (match[i] >= 0) {
+                    continue;
+                }
+                int bg = -1;
+                float bv = iouThreshold;
+                for (int g = 0; g < gts; g++) {
+                    if (iou[i * gts + g] > bv) {
+                        bv = iou[i * gts + g];
+                        bg = g;
+                    }
+                }
+                match[i] = bg;
+            }
+            int positives = 0;
+            for (int i = 0; i < a; i++) {
+                int o = b * a + i;
+                if (match[i] < 0) {
+                    clsTarget[o] = negativeMiningRatio > 0 ? ignoreLabel : 0;
+                    continue;
+                }
+                positives++;
+                int l = (b * m + match[i]) * width;
+                clsTarget[o] = labels[l] + 1;
+                float aw = anchors[i * 4 + 2] - anchors[i * 4];
+                float ah = anchors[i * 4 + 3] - anchors[i * 4 + 1];
+                float ax = (anchors[i * 4] + anchors[i * 4 + 2]) / 2;
+                float ay = (anchors[i * 4 + 1] + anchors[i * 4 + 3]) / 2;
+                float gw = labels[l + 3] - labels[l + 1];
+                float gh = labels[l + 4] - labels[l + 2];
+                float gx = (labels[l + 1] + labels[l + 3]) / 2;
+                float gy = (labels[l + 2] + labels[l + 4]) / 2;
+                locTarget[o * 4] = (gx - ax) / aw / VARIANCES[0];
+                locTarget[o * 4 + 1] = (gy - ay) / ah / VARIANCES[1];
+                locTarget[o * 4 + 2] = (float) Math.log(gw / aw) / VARIANCES[2];
+                locTarget[o * 4 + 3] = (float) Math.log(gh / ah) / VARIANCES[3];
+                java.util.Arrays.fill(locMask, o * 4, o * 4 + 4, 1f);
+            }
+            if (negativeMiningRatio > 0) {
+                // hard negatives: unmatched anchors with the lowest background probability
+                int want = Math.max(minNegativeSamples, (int) (positives * negativeMiningRatio));
+                want = Math.min(want, a - positives);
+                List<Integer> candidates = new ArrayList<>();
+                float[] background = new float[a];
+                for (int i = 0; i < a; i++) {
+                    if (match[i] >= 0 || best[i] >= negativeMiningThreshold) {
+                        continue;
+                    }
+                    float max = Float.NEGATIVE_INFINITY;
+                    for (int c = 0; c < classes; c++) {
+                        max = Math.max(max, preds[(b * classes + c) * a + i]);
+                    }
+                    double sum = 0;
+                    for (int c = 0; c < classes; c++) {
+                        sum += Math.exp(preds[(b * classes + c) * a + i] - max);
+                    }
+                    background[i] = (float) (Math.exp(preds[b * classes * a + i] - max) / sum);
+                    candidates.add(i);
+                }
+                candidates.sort((p, q) -> Float.compare(background[p], background[q]));
+                for (int k = 0; k < Math.min(want, candidates.size()); k++) {
+                    clsTarget[b * a + candidates.get(k)] = 0;
+                }
+            }
+        }
+        return new NDList(wrap(Tensor.of(locTarget, n, a * 4)), wrap(Tensor.of(locMask, n, a * 4)), wrap(Tensor.of(clsTarget, n, a)));
+    }
+
+    /** Intersection over union of the corner boxes at {@code p[i..i+3]} and {@code q[j..j+3]}. */
+    private static float iou(float[] p, int i, float[] q, int j) {
+        float w = Math.min(p[i + 2], q[j + 2]) - Math.max(p[i], q[j]);
+        float h = Math.min(p[i + 3], q[j + 3]) - Math.max(p[i + 1], q[j + 1]);
+        if (w <= 0 || h <= 0) {
+            return 0;
+        }
+        float inter = w * h;
+        float union = (p[i + 2] - p[i]) * (p[i + 3] - p[i + 1]) + (q[j + 2] - q[j]) * (q[j + 3] - q[j + 1]) - inter;
+        return union <= 0 ? 0 : inter / union;
     }
 
     @Override
     public NDList multiBoxPrior(List<Float> sizes, List<Float> ratios, List<Float> steps, List<Float> offsets, boolean clip) {
-        throw unsupported("multibox operators");
+        Shape s = array.getShape();
+        int h = (int) s.get(s.dimension() - 2);
+        int w = (int) s.get(s.dimension() - 1);
+        float stepY = steps.size() > 0 && steps.get(0) > 0 ? steps.get(0) : 1f / h;
+        float stepX = steps.size() > 1 && steps.get(1) > 0 ? steps.get(1) : 1f / w;
+        float offY = offsets.size() > 0 ? offsets.get(0) : 0.5f;
+        float offX = offsets.size() > 1 ? offsets.get(1) : 0.5f;
+        int per = sizes.size() + ratios.size() - 1;
+        float[] out = new float[h * w * per * 4];
+        int k = 0;
+        for (int r = 0; r < h; r++) {
+            float cy = (r + offY) * stepY;
+            for (int c = 0; c < w; c++) {
+                float cx = (c + offX) * stepX;
+                for (int i = 0; i < sizes.size(); i++) {
+                    float bw = sizes.get(i) * h / w / 2;
+                    float bh = sizes.get(i) / 2;
+                    k = box(out, k, cx, cy, bw, bh, clip);
+                }
+                for (int j = 1; j < ratios.size(); j++) {
+                    float ratio = (float) Math.sqrt(ratios.get(j));
+                    float bw = sizes.get(0) * h / w * ratio / 2;
+                    float bh = sizes.get(0) / ratio / 2;
+                    k = box(out, k, cx, cy, bw, bh, clip);
+                }
+            }
+        }
+        return new NDList(wrap(Tensor.of(out, 1, h * w * per, 4)));
+    }
+
+    private static int box(float[] out, int k, float cx, float cy, float bw, float bh, boolean clip) {
+        float[] b = { cx - bw, cy - bh, cx + bw, cy + bh };
+        for (float v : b) {
+            out[k++] = clip ? Math.max(0f, Math.min(1f, v)) : v;
+        }
+        return k;
     }
 
     @Override
     public NDList multiBoxDetection(NDList inputs, boolean clip, float threshold, int backgroundId, float nmsThreshold, boolean forceSuppress, int nmsTopK) {
-        throw unsupported("multibox operators");
+        Tensor probT = of(inputs.get(0));
+        float[] probs = probT.toFloatArray();
+        float[] offsets = of(inputs.get(1)).toFloatArray();
+        float[] anchors = of(inputs.get(2)).toFloatArray();
+        int n = probT.dim(0);
+        int classes = probT.dim(1);
+        int a = probT.dim(2);
+        float[] out = new float[n * a * 6];
+        for (int b = 0; b < n; b++) {
+            float[] rows = new float[a * 6];
+            Integer[] order = new Integer[a];
+            for (int i = 0; i < a; i++) {
+                order[i] = i;
+                int id = -1;
+                float score = -1;
+                for (int c = 0; c < classes; c++) {
+                    float p = probs[(b * classes + c) * a + i];
+                    if (c != backgroundId && p > score) {
+                        score = p;
+                        id = c < backgroundId ? c : c - 1;
+                    }
+                }
+                if (score < threshold) {
+                    id = -1;
+                }
+                float aw = anchors[i * 4 + 2] - anchors[i * 4];
+                float ah = anchors[i * 4 + 3] - anchors[i * 4 + 1];
+                float ax = (anchors[i * 4] + anchors[i * 4 + 2]) / 2;
+                float ay = (anchors[i * 4 + 1] + anchors[i * 4 + 3]) / 2;
+                int o = (b * a + i) * 4;
+                float ox = offsets[o] * VARIANCES[0] * aw + ax;
+                float oy = offsets[o + 1] * VARIANCES[1] * ah + ay;
+                float ow = (float) Math.exp(offsets[o + 2] * VARIANCES[2]) * aw / 2;
+                float oh = (float) Math.exp(offsets[o + 3] * VARIANCES[3]) * ah / 2;
+                rows[i * 6] = id;
+                rows[i * 6 + 1] = score;
+                box(rows, i * 6 + 2, ox, oy, ow, oh, clip);
+            }
+            // valid detections by decreasing score first, then the rest
+            java.util.Arrays.sort(order, (p, q) -> {
+                boolean vp = rows[p * 6] >= 0;
+                boolean vq = rows[q * 6] >= 0;
+                return vp != vq ? (vp ? -1 : 1) : Float.compare(rows[q * 6 + 1], rows[p * 6 + 1]);
+            });
+            int valid = 0;
+            while (valid < a && rows[order[valid] * 6] >= 0) {
+                valid++;
+            }
+            int keep = nmsTopK > 0 ? Math.min(valid, nmsTopK) : valid;
+            for (int k = keep; k < valid; k++) {
+                rows[order[k] * 6] = -1;
+            }
+            for (int x = 0; x < keep; x++) {
+                int i = order[x];
+                if (rows[i * 6] < 0) {
+                    continue;
+                }
+                for (int y = x + 1; y < keep; y++) {
+                    int j = order[y];
+                    if (rows[j * 6] >= 0 && (forceSuppress || rows[i * 6] == rows[j * 6]) && iou(rows, i * 6 + 2, rows, j * 6 + 2) > nmsThreshold) {
+                        rows[j * 6] = -1;
+                    }
+                }
+            }
+            for (int x = 0; x < a; x++) {
+                System.arraycopy(rows, order[x] * 6, out, (b * a + x) * 6, 6);
+            }
+        }
+        return new NDList(wrap(Tensor.of(out, n, a, 6)));
     }
 
     @Override
