@@ -24,7 +24,7 @@ with `-Djitnn.docs.write=true` to rewrite them).
 <!-- generated: RUNTIME -->
 | Property | Default | Meaning |
 |---|---|---|
-| `jitnn.backend` | `tornado` with a TornadoVM runtime, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference` | where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time) |
+| `jitnn.backend` | `tornado` when TornadoVM lists a GPU or `jitnn.device` is set, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference` (with a message that says what is missing for a GPU) | where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time) |
 | `jitnn.device` | a Metal device, else a CUDA one, else a HIP one, else TornadoVM's default device (with several drivers, not TornadoVM's own default, OpenCL's `0:0`) | the device plans run on: a backend's name, `metal`, `cuda`, `hip` or `opencl`, for its first device, or with the device's number, `cuda:1` for the second CUDA GPU; or `<driver>:<device>`, as `java -jar jitnn-<version>.jar` or `tornado --devices` list them |
 | `jitnn.tornado.backends` | `auto` | the TornadoVM backends jitNN loads. `auto`: those that run on this OS (Metal on macOS; CUDA and HIP elsewhere; OpenCL everywhere) and whose runtime is installed (an OpenCL driver; the NVIDIA driver and CUDA Toolkit; ROCm), so only they are listed and numbered; with none, jitNN runs on the host and says what is missing. `all`: every driver on the class path, as TornadoVM loads them. `tornado.enabled.backends` or a `tornado.<backend>.priority` set by hand always wins |
 | `jitnn.concurrency` | `1` | concurrent execution slots, each with its own plans and device buffers (weights included); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot |
@@ -157,6 +157,7 @@ except where the table says otherwise.
 
 | Property | Set to | Why |
 |---|---|---|
+| `tornado.enabled.backends` | with `jitnn.tornado.backends=auto`, when a driver on the class path has no runtime installed or does not run on this OS: the backends that do; left alone when it, a `tornado.<backend>.priority` or `jitnn.tornado.backends=all` is given | TornadoVM starts and numbers only backends that can run, so device numbers count only those |
 | `tornado.cuda.payloadAlignment` | `128` when `jitnn.native` allows a CUDA library, else TornadoVM's `32` | TornadoVM's alignment of array data on CUDA devices, in bytes. cuBLAS picks different tensor-core kernels for 32-byte-aligned operands |
 | `tornado.mlx.async` | `true` when `jitnn.native` allows MLX | MLX calls commit without waiting for the GPU; TornadoVM still waits before host reads |
 | `tornado.cudnn.deterministic` | `true` at start when `jitnn.deterministic` is `true` (otherwise left as given); `JitnnRuntime.setDeterministic` always overwrites it | cuDNN picks only deterministic algorithms |

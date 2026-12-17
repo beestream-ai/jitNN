@@ -226,7 +226,7 @@ public final class JitnnConfig {
     private static final Section NATIVE_LIBS = Section.NATIVE;
 
     /** {@code jitnn.backend}. */
-    public static final Option<String> BACKEND = choice("jitnn.backend", null, RUNTIME, "`tornado` with a TornadoVM runtime, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference`", new String[] { "tornado", "cpu", "reference" }, "where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time)");
+    public static final Option<String> BACKEND = choice("jitnn.backend", null, RUNTIME, "`tornado` when TornadoVM lists a GPU or `jitnn.device` is set, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference` (with a message that says what is missing for a GPU)", new String[] { "tornado", "cpu", "reference" }, "where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time)");
 
     /** {@code jitnn.device}. */
     public static final Option<String> DEVICE = string("jitnn.device", "", RUNTIME, "a Metal device, else a CUDA one, else a HIP one, else TornadoVM's default device (with several drivers, not TornadoVM's own default, OpenCL's `0:0`)", "the device plans run on: a backend's name, `metal`, `cuda`, `hip` or `opencl`, for its first device, or with the device's number, `cuda:1` for the second CUDA GPU; or `<driver>:<device>`, as `java -jar jitnn-<version>.jar` or `tornado --devices` list them");

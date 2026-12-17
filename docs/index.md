@@ -67,10 +67,13 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 | `jitnn-tf` | the TensorFlow importer: `TfModel` |
 | `jitnn-gguf` | the GGUF reader: `GgufFile` |
 | `jitnn-llm` | optional (`-Pllm`): text generation through jitllm, `Llm` |
-| `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is on the class path) |
+| `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is the only DJL engine on the class path; [how to use it](DJL.md)) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](EXAMPLES.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
 | `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) after 0.1.0 ships it (0.1.0 shipped one per backend instead) |
+
+Which module to depend on for what, and how to use a release from Maven or without a build tool:
+[INSTALL.md](INSTALL.md#releases).
 
 ## Where it runs
 
@@ -183,6 +186,83 @@ java @$TORNADOVM_HOME/tornado-argfile -cp <jitnn jars>:<your app> -Djitnn.device
 
 [USAGE.md](USAGE.md) covers every area above with examples; the
 [examples](EXAMPLES.md) are complete programs to start from.
+
+## Several GPUs
+
+jitNN trains one model on several GPUs at once, in the style of PyTorch's DistributedDataParallel.
+`ProcessGroup.run` starts one rank per device. Each rank builds its own replica and trains on its
+share of the batch. `DataParallel` averages the gradients before every optimiser step. On NVIDIA
+GPUs, `NcclCollective` keeps the gradients on the GPUs: the all-reduce is part of each rank's
+compiled step, one packed NCCL call per step.
+
+Data-parallel training on two GPUs:
+
+```java
+String[] devices = { "cuda:0", "cuda:1" };                   // two CUDA GPUs
+try (NcclCollective nccl = new NcclCollective(devices)) {
+    ProcessGroup.run(devices, nccl, (rank, collective) -> {
+        Sequential model = ResNet.resnet18(3, 10, true, 42);  // built on this rank's device
+        DataParallel dp = new DataParallel(model, rank, collective).broadcastParameters();
+        SGD opt = new SGD(model.parameters(), 0.05f, 0.9f, 5e-4f, false);
+        for (int step = 0; step < steps; step++) {
+            Tensor loss = F.crossEntropy(model.forward(myShareOfBatch(step, rank)), myLabels(step, rank));
+            loss.backward();
+            dp.averageGradients();                            // NCCL all-reduce of every gradient
+            opt.step();
+            loss.item();
+            opt.zeroGrad();
+        }
+        return null;
+    });
+    JitnnRuntime.reset();                                     // release the plans before the communicator
+}
+```
+
+Overlap the all-reduce with the backward pass, and keep BatchNorm statistics over the whole batch:
+
+```java
+DataParallel dp = new DataParallel(model, rank, collective)
+        .broadcastParameters()
+        .overlapGradients(25 << 20);                          // ~25 MB buckets, each on its own CUDA stream
+Module bn = new SyncBatchNorm2d(64, collective, rank);        // in place of BatchNorm2d(64)
+```
+
+Collectives on your own tensors:
+
+```java
+ProcessGroup.run(devices, nccl, (rank, collective) -> {
+    Tensor partial = computeMyPart(rank);
+    Tensor total = collective.allReduced(rank, new Tensor[] { partial }, Collective.ReduceOp.SUM)[0];
+    return total.toFloatArray();                              // the same sum on every rank
+});
+```
+
+`broadcast`, `reduceScatter`, `allGather` and `barrier` work the same way.
+
+Ranks across processes or machines:
+
+```java
+String id = NcclCollective.uniqueId();                        // in one process; send it to the others
+NcclCollective nccl = new NcclCollective(id, 4, firstRank, "cuda:0", "cuda:1");   // 4 ranks in all, 2 here
+ProcessGroup.run(new String[] { "cuda:0", "cuda:1" }, nccl, (rank, collective) -> train(rank, collective));
+```
+
+Without NCCL, `ProcessGroup.run(devices, body)` uses a host collective. It works with any mix of
+devices and backends, but every collective goes through host memory.
+
+The complete program is `DataParallelCifar10` in the [examples](EXAMPLES.md):
+
+```bash
+jitnn-examples/run.sh DataParallelCifar10 --nccl      # the default device's first two GPUs; or name them: cuda:0 cuda:1
+```
+
+NCCL needs CUDA devices. Devices named by backend (`cuda:0`) stay the same whichever other backends
+TornadoVM loads; numbered ones (`1:0`) follow TornadoVM's numbering, as `java -jar jitnn-<version>.jar`
+lists it.
+
+On two NVIDIA A10s with NCCL, ResNet-18 training scales 1.92x over one GPU and ResNet-50 1.91x
+([jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking/blob/main/PERFORMANCE.md#data-parallel-training-2x-a10)).
+[USAGE.md](USAGE.md#several-devices) has the details.
 
 ## Performance flags
 

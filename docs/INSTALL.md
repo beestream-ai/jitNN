@@ -16,7 +16,7 @@ Maven Central; at run time TornadoVM comes from Maven Central too, with no SDK i
 ([TornadoVM](#tornadovm)), or from a TornadoVM SDK. `jitnn-onnx` and `jitnn-tf` use their own protobuf reader, `jitnn-gguf` its own GGUF
 reader. `jitnn-djl` depends on DJL's `ai.djl:api` (0.38.0). The optional `jitnn-llm`
 (`./mvnw -Pllm ...`) takes jitllm from Maven Central; it must be built against jitNN's TornadoVM
-(jitNN uses jitllm 3.1.1, built against TornadoVM 8.3.0).
+(jitNN uses jitllm 3.2.0, built against TornadoVM 8.3.0).
 
 ## TornadoVM
 
@@ -141,8 +141,8 @@ release, pass its version on every Maven command: `-Dtornadovm.version=8.3.1-jdk
 ### Releases
 
 Released versions are on the [GitHub releases page](https://github.com/beestream-ai/jitNN/releases).
-Each release after 0.1.0 has the one jar, `jitnn-<version>.jar` (every module, and TornadoVM with every
-backend), and the Javadoc. jitNN 0.1.0 had one jar per backend instead, `jitnn-0.1.0-metal.jar`,
+Each release after 0.1.0 has the one jar, `jitnn-<version>.jar` (every module but `jitnn-llm`, and TornadoVM with
+every backend), and the Javadoc. jitNN 0.1.0 had one jar per backend instead, `jitnn-0.1.0-metal.jar`,
 `-cuda.jar` and `-opencl.jar`, and a `jitnn-0.1.0.jar` without TornadoVM. The
 modules and `jitnn-bom` are on [Maven Central](https://central.sonatype.com/namespace/ai.beestream)
 under `ai.beestream`, one artifact per module.
@@ -233,6 +233,7 @@ java -jar $JAR                                                       # the GPU r
 `java -jar` prints what jitNN finds: on a Mac
 
 ```
+jitNN on Mac OS X aarch64, Java 25.0.1+8-LTS
 GPU runtimes:
   Metal    found
   CUDA     not on macOS
@@ -332,8 +333,9 @@ It puts everything in `~/jitnn-data` by default, with its own PyTorch venv there
 
 ## Continuous integration
 
-`.github/workflows/pr-tests.yml` builds and tests every pull request to `main` on two self-hosted
-runners. Each TornadoVM backend gets its own job, in two chains that run in parallel:
+`.github/workflows/pr-tests.yml` builds and tests every pull request to `develop` or `main` that
+changes more than Markdown or `docs/`, on two self-hosted runners. Each TornadoVM backend gets its
+own job, in two chains that run in parallel:
 
 | Runner labels | First job | Then |
 |---|---|---|

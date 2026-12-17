@@ -56,13 +56,13 @@ tasks compiled into plans.
 
 | Operator | CUDA | Metal (MLX) | Conditions |
 |---|---|---|---|
-| Matrix products: `matmul`, `linear`, every transpose, the A^T B weight gradients | cuBLAS `Sgemm` | `matmul`, `matmulTransposed` | MLX: A not transposed, arrays of exactly the product's size |
+| Matrix products: `matmul`, `linear`, every transpose, the A^T B weight gradients | cuBLAS `Sgemm` | `matmul`, `matmulTransposed` | MLX: A not transposed, not a 1x1 result; operands in arrays of exactly their size, or in larger ones copied out once the product reaches `jitnn.native.mlxCopyMinFlops` multiply-adds |
 | Batched products, broadcast operands | cuBLAS `SgemmStridedBatched` | `einsumBatchedMatmul` | MLX: no transposes, nothing broadcast |
 | FP16 products (FP32 result) | cuBLAS `GemmEx` FP16 → FP32 | – | both operands FP16 |
 | `linear` with an FP16 weight (autocast) | FP16 cast + cuBLAS `GemmEx` | – | |
 | BF16 products (autocast to BF16, FP32 result) | cuBLAS `GemmEx` BF16 → FP32 | – | a TornadoVM whose cuBLAS binding takes BF16 bits in a `ShortArray` |
-| Convolution forward | cuDNN `conv2d`, channels-last (NHWC) in inference | `conv2d` (channels-last) | one group, no dilation, at least `jitnn.native.convMinFlops` multiply-adds (FP32) |
-| FP16 convolution forward in `Autocast.enableHalf` inference | cuDNN FP16 `conv2d` on the tensor cores, channels-last | `conv2d` FP16 (channels-last) | one group, no dilation |
+| Convolution forward | cuDNN `conv2d`, channels-last (NHWC) in inference | `conv2d` (channels-last) | one group, no dilation. cuDNN (FP32): at least `jitnn.native.convMinFlops` multiply-adds. MLX: at least `jitnn.native.mlxConvMinFlops` multiply-adds, inputs of at most 4 or a multiple of 16 channels, outputs of at most 16 or a multiple of 16, and not the 3x3 stride-1 shapes MLX runs with Winograd |
+| FP16 convolution forward in `Autocast.enableHalf` inference | cuDNN FP16 `conv2d` on the tensor cores, channels-last | `conv2d` FP16 (channels-last) | one group, no dilation. MLX: the sizes and shapes of the FP32 row |
 | Convolution gradients | cuDNN `ConvolutionBackwardData` and `ConvolutionBackwardFilter` | – | FP32 NCHW, one group, no dilation, at least `jitnn.native.convMinFlops` multiply-adds; a TornadoVM whose cuDNN binding has backward convolutions |
 | Other convolution gradients, 1x1 convolutions, Winograd | cuBLAS (the GEMMs jitNN expresses them as) | – | |
 | Bias and activation after any of the above | jitNN kernel, except the cuBLASLt epilogues and fused cuDNN convolutions below | jitNN kernel | |
@@ -95,6 +95,10 @@ Everything else runs on jitNN's kernels, mostly because TornadoVM has no binding
 | `jitnn.native.tf32` | `false` | run cuBLAS FP32 products on TF32 tensor cores; under `auto`, FP32 convolutions go to cuDNN only with this set (or with `cudnn` named in `jitnn.native`) |
 | `jitnn.native.attentionFp16` | `false` | cuDNN fused SDPA in FP32 inference (rounds q, k, v to FP16) |
 | `jitnn.native.approximateGelu` | `true` | let cuBLASLt's tanh GELU stand in for the exact GELU |
+| `jitnn.native.biasEpilogue` | `true` | add the bias and ReLU of linear layers in cuBLASLt's GEMM epilogue: FP16 ones in `Autocast.enableHalf` inference, FP32 ones on a TornadoVM 8.2.0 or newer (GELU too: see [CONFIGURATION.md](CONFIGURATION.md)); `false` runs a separate kernel |
+| `jitnn.native.mlxConvMinFlops` | 2^28 | smallest convolution (multiply-adds) MLX takes, for the shapes it takes |
+| `jitnn.native.mlxCopyMinFlops` | 2^30 | smallest product (multiply-adds) MLX takes when its operands sit in larger reused arrays, through exact-size copies |
+| `jitnn.native.mlxGatherMin` | 2^26 | smallest attention (q k^T multiply-adds) in another layout (packed, or [B, T, H, d]) gathered into [B, H, T, d] for MLX |
 
 ### Long-running services
 
