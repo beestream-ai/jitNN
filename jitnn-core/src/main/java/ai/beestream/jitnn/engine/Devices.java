@@ -101,6 +101,23 @@ final class Devices {
         });
     }
 
+    private static final java.util.Map<String, uk.ac.manchester.tornado.api.types.matrix.MatrixFragmentCaps> FRAGMENTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** How the device plans run on executes matrix fragments (WMMA on AMD RDNA3/RDNA4 under HIP). */
+    static uk.ac.manchester.tornado.api.types.matrix.MatrixFragmentCaps fragmentCaps() {
+        return FRAGMENTS.computeIfAbsent(key(), k -> {
+            String spec = CURRENT.get();
+            TornadoDevice d;
+            if (spec.isEmpty()) {
+                d = TornadoExecutionPlan.getDefaultDevice();
+            } else {
+                String[] parts = spec.split(":");
+                d = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+            }
+            return d.getMatrixFragmentCaps();
+        });
+    }
+
     private static final java.util.Map<String, String> NAMES = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** The name of the device plans run on, as the driver reports it (e.g. "NVIDIA A100 80GB PCIe"). */

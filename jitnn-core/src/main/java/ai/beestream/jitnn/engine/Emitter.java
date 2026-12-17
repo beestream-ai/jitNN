@@ -245,6 +245,23 @@ public final class Emitter {
         return Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA;
     }
 
+    /** True when the plan runs on HIP. */
+    public boolean isHip() {
+        return Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.HIP;
+    }
+
+    /**
+     * True when the plan runs on HIP and TornadoVM's matrix fragments use the device's matrix cores
+     * (WMMA, AMD RDNA3 and RDNA4) in groups of 32 lanes.
+     */
+    public boolean hipMatrixFragments() {
+        if (!isHip()) {
+            return false;
+        }
+        var caps = Devices.fragmentCaps();
+        return caps.matrixUnits() && caps.groupSize() == 32;
+    }
+
     /** A new {@code KernelContext}, the first argument of every kernel. */
     public KernelContext context() {
         return new KernelContext();

@@ -373,7 +373,7 @@ public final class JitnnConfig {
     public static final Option<Integer> SPLIT_K_GROUPS = integer("jitnn.splitK.groups", 256, KERNELS, "`256`", "work-groups a forward product should reach before it stops splitting K");
 
     /** {@code jitnn.tensorCores}. */
-    public static final Option<Boolean> TENSOR_CORES = bool("jitnn.tensorCores", true, KERNELS, "`true`", "on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+)");
+    public static final Option<Boolean> TENSOR_CORES = bool("jitnn.tensorCores", true, KERNELS, "`true`", "on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+); on HIP, FP16 products on whole 128 x 128 tiles run on the WMMA matrix cores of AMD RDNA3 and RDNA4 GPUs");
 
     /** {@code jitnn.transpose}. */
     public static final Option<String> TRANSPOSE = choice("jitnn.transpose", "32", KERNELS, "`32`", new String[] { "32", "16", "naive" }, "transpose kernel: `32` (32x32 tiles), `16` or `naive`").runtime();
