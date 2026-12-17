@@ -1,10 +1,15 @@
-# Releases jitNN: run it from the Actions tab (Release > Run workflow) with a version such as
-# 0.1.0. It sets every module to that version, builds and tests on the reference and CPU
-# backends, commits the version change on its own and tags that commit v<version> (main keeps its
-# -SNAPSHOT version), publishes the modules, jitnn-parent and jitnn-bom to Maven Central and GitHub
-# Packages, and creates a GitHub Release with one jar, jitnn-<version>.jar (every module), and the
-# Javadoc attached. With "dry run" ticked it stops after building, testing, signing and collecting
-# the files; with "packages" unticked it skips GitHub Packages.
+# Releases jitNN from main: run it from the Actions tab (Release > Run workflow). develop, and main
+# once develop is merged into it, carry the next version with -dev, such as 0.2.0-dev; by default
+# the run releases that version without -dev (0.2.0), and "version" picks another, such as 0.1.1 or
+# 0.2.0-rc.1. It sets every module to that version, builds and tests on the reference and CPU
+# backends, commits the version change on its own and tags that commit v<version>, publishes the
+# modules, jitnn-parent and jitnn-bom to Maven Central and GitHub Packages, and creates a GitHub
+# Release with one jar, jitnn-<version>.jar (every module), and the Javadoc attached. Last, it moves
+# develop to the next development version, pushed straight to develop: by default the next minor
+# version with -dev (0.2.0 -> 0.3.0-dev), or "next version". develop only moves forward, so
+# releasing 0.1.1 leaves it at 0.2.0-dev, and a pre-release such as 0.2.0-rc.1 leaves it alone.
+# With "dry run" ticked it stops after building, testing, signing and collecting the files; with
+# "packages" unticked it skips GitHub Packages.
 #
 # "central" picks what happens on Maven Central (docs/RELEASING.md):
 #   publish   upload, wait for Central's checks, publish (permanent: a version cannot be replaced)
@@ -20,8 +25,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, for example 0.1.0 (no leading v)"
-        required: true
+        description: "Version to release, such as 0.2.0 or 0.2.0-rc.1 (no leading v). Empty: main's version without -dev"
+        required: false
+        type: string
+      next_version:
+        description: "Version develop moves to afterwards, such as 0.3.0-dev. Empty: the next minor version with -dev"
+        required: false
         type: string
       dry_run:
         description: "Build, test and package only: no tag, packages or release"
@@ -49,8 +58,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version }}
-      # true when this run publishes: tags, GitHub Packages, the GitHub Release
+      VERSION_INPUT: ${{ inputs.version }}
+      NEXT_VERSION_INPUT: ${{ inputs.next_version }}
+      # true when this run publishes: tags, GitHub Packages, the GitHub Release, develop's next version
       PUBLISH: ${{ !inputs.dry_run && inputs.central != 'validate' }}
     steps:
       - uses: actions/checkout@v4
@@ -58,14 +68,11 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Check the version
+      # sets VERSION (to release), CURRENT_VERSION (main's) and NEXT_VERSION (develop's next; empty: none)
+      - name: Work out the versions
         run: |
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [[ "$VERSION" == *SNAPSHOT* ]]; then
-            echo "::error::'$VERSION' is not a release version such as 0.1.0 or 0.2.0-rc.1"; exit 1
-          fi
-          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
-            echo "::error::tag v$VERSION already exists"; exit 1
-          fi
+          bash scripts/ci/release-versions.sh "$VERSION_INPUT" "$NEXT_VERSION_INPUT" > "$RUNNER_TEMP/versions"
+          tee -a "$GITHUB_ENV" < "$RUNNER_TEMP/versions"
 
       - name: Check the Maven Central secrets
         if: ${{ inputs.central != 'skip' }}
@@ -181,3 +188,25 @@ jobs:
             $([[ "$VERSION" == *-* ]] && echo --prerelease)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Like TornadoVM's release: develop moves to the next version straight away (main gets it when
+      # develop is next merged into it). The release is done by now, so a failure here only warns.
+      - name: Move develop to the next development version
+        if: ${{ env.PUBLISH == 'true' && env.NEXT_VERSION != '' }}
+        run: |
+          for _ in 1 2 3; do
+            git fetch -q origin develop
+            git checkout -q -B develop origin/develop
+            dev=$(awk '/<artifactId>jitnn-parent<\/artifactId>/ {p=1; next} p && /<version>/ {gsub(/.*<version>|<\/version>.*/, ""); print; exit}' pom.xml)
+            # only forward: X.Y.Z of the next version above develop's
+            if [ "${NEXT_VERSION%-dev}" = "${dev%%-*}" ] || [ "$(printf '%s\n%s\n' "${dev%%-*}" "${NEXT_VERSION%-dev}" | sort -V | tail -1)" = "${dev%%-*}" ]; then
+              echo "::notice::develop stays at $dev: it is not below $NEXT_VERSION"; exit 0
+            fi
+            ./mvnw -B -q -Pllm versions:set -DnewVersion="$NEXT_VERSION" -DgenerateBackupPoms=false -DprocessAllModules=true
+            git commit -qam "Start $NEXT_VERSION after releasing $VERSION"
+            if git push -q origin develop; then
+              echo "::notice::develop moved from $dev to $NEXT_VERSION"; exit 0
+            fi
+            sleep 10   # develop moved meanwhile: try again on top of it
+          done
+          echo "::warning::could not push $NEXT_VERSION to develop: run ./mvnw -Pllm versions:set -DnewVersion=$NEXT_VERSION -DgenerateBackupPoms=false -DprocessAllModules=true on develop"
