@@ -96,6 +96,14 @@ Metal one, else a CUDA one, else a HIP one (AMD), else an OpenCL one; pick anoth
 `-Djitnn.device=opencl` or `cuda:1` (the second CUDA GPU). `java -jar jitnn-<version>.jar` lists the
 runtimes and devices (or the [device query](INSTALL.md#tornadovm-from-maven-central), or `tornado --devices` with an SDK).
 
+Choose the CPU or a GPU on the `java` command line:
+
+```bash
+java -Djitnn.backend=tornado -Djitnn.device=cuda -cp ... your.Main            # a GPU: cuda, hip, metal, opencl, or cuda:1 for the second CUDA GPU
+java --add-modules jdk.incubator.vector -Djitnn.backend=cpu -cp ... your.Main  # the CPU, multithreaded with the Vector API
+java -Djitnn.backend=reference -cp ... your.Main                               # the CPU, scalar reference (to check results)
+```
+
 ## Quick start
 
 You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.0, which jitNN runs on, comes from
