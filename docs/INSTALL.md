@@ -6,7 +6,7 @@
 |---|---|---|
 | JDK | 22 or newer | compiled with `--release 22`; tested on JDK 25 |
 | TornadoVM | 8.3.0 (8.1.0 also runs, without the fused cuBLASLt and cuDNN epilogues) | needs `TornadoExecutionPlan.transferToDevice(Object...)`, `withDynamicShapes()` and the library tasks (`TaskGraph.libraryTask`) with their modules (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`, `tornado-mlx`, `tornado-nccl`), all on Maven Central |
-| A device | CUDA, OpenCL or Metal | optional: the reference backend runs on any CPU |
+| A device | CUDA, OpenCL, Metal or HIP | optional: the reference backend runs on any CPU |
 | CUDA toolkit | 12 or 13; 13 for Blackwell GPUs (RTX 50 series) | for the CUDA backend, which compiles its kernels with the toolkit's NVRTC: the driver alone is not enough |
 | cuDNN, MLX | cuDNN 9; MLX from `brew install mlx` | optional, for `-Djitnn.native` (see [NATIVE.md](NATIVE.md)); cuBLAS, cuFFT and cuSPARSE come with the CUDA toolkit |
 | Python packages | `torch`, `numpy`, `gguf` (llama.cpp's), `onnx`, `onnxruntime`: any recent; `scikit-learn` 1.9.1; `tensorflow` 2.x with Keras 3 | optional, only to regenerate the [references](#regenerating-the-references) |
@@ -54,6 +54,7 @@ and one driver:
 ```xml
     <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-metal</artifactId></dependency>      <!-- Apple silicon -->
     <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-cuda</artifactId></dependency>       <!-- NVIDIA -->
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-hip</artifactId></dependency>        <!-- AMD (ROCm) -->
     <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-opencl</artifactId></dependency>     <!-- OpenCL: Intel, AMD, NVIDIA, Apple -->
 ```
 
@@ -120,7 +121,7 @@ git clone https://github.com/beestream-ai/jitNN && cd jitNN
 
 The device tests need no SDK. With `TORNADOVM_HOME` unset, they put TornadoVM from Maven Central on
 the test class path, with the driver for the machine: Metal on Apple silicon, CUDA with an NVIDIA
-driver loaded, else OpenCL (`-Djitnn.test.tornadovm.backend=opencl` picks one). With an SDK in
+driver loaded, else OpenCL (`-Djitnn.test.tornadovm.backend=hip` or `=opencl` picks one). With an SDK in
 `TORNADOVM_HOME`, they run on it. `scripts/ci/accel-tests.sh` runs them as CI does
 ([Continuous integration](#continuous-integration)).
 

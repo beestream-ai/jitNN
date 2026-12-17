@@ -13,8 +13,8 @@
 are plain Java; every operator is a Java kernel that TornadoVM JIT-compiles for the GPU it runs on.
 
 - **Portable.** Every operator has a `KernelContext` kernel, forward and backward, so the same code
-  runs on CUDA, OpenCL and Metal. Backend-specific variants (tensor-core GEMMs on NVIDIA, simdgroup
-  matrices on Apple) sit behind the same operator.
+  runs on CUDA, OpenCL, Metal and HIP. Backend-specific variants (tensor-core GEMMs on NVIDIA, simdgroup
+  matrices on Apple, WMMA matrix cores on AMD) sit behind the same operator.
 - **Compiled whole.** Operators are recorded lazily. At a sync point the forward pass, the backward
   pass and the optimiser step compile into one TornadoVM task graph, which is cached by structure
   and replayed on every later step. Parameters stay on the device.
@@ -78,6 +78,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 |---|---|---|
 | NVIDIA GPUs | CUDA (TornadoVM) | validated on Ampere and Blackwell (A10, A100, RTX 5070 Ti); vendor libraries: cuBLAS, cuDNN, cuFFT, cuSPARSE, CUTLASS, NCCL |
 | NVIDIA GPUs | OpenCL (TornadoVM) | validated (A100) |
+| AMD GPUs | HIP (TornadoVM) | validated (Radeon AI PRO R9700, RDNA4) for the core operators and the `jitnn-nn` device tests that need no staged data; FP16 products on WMMA matrix cores (validated on RDNA4, expected to work on RDNA3) |
 | Apple silicon | Metal (TornadoVM) | validated (M4 Pro) for the core, CNN and transformer operators; vendor library: MLX |
 | Apple silicon | OpenCL (TornadoVM) | validated (M4 Pro) for the core, CNN and transformer operators |
 | Other OpenCL GPUs | OpenCL (TornadoVM) | expected to work, not tested |
@@ -124,7 +125,7 @@ their versions. On Apple silicon:
 <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-metal</artifactId></dependency>
 ```
 
-Then run it like any Java program, from your IDE or with `java` (CUDA and OpenCL:
+Then run it like any Java program, from your IDE or with `java` (CUDA, OpenCL and HIP:
 [TornadoVM from Maven Central](INSTALL.md#tornadovm-from-maven-central)):
 
 ```bash

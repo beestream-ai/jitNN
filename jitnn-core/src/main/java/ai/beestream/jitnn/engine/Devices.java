@@ -101,6 +101,31 @@ final class Devices {
         });
     }
 
+    private static final java.util.Map<String, Boolean> FRAGMENTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * Whether TornadoVM's matrix fragments run on the matrix units of the device plans run on (WMMA on
+     * AMD RDNA3/RDNA4 under HIP) in groups of 32 lanes; false on TornadoVM before 8.3.0, which has none.
+     */
+    static boolean matrixFragments() {
+        return FRAGMENTS.computeIfAbsent(key(), k -> {
+            String spec = CURRENT.get();
+            TornadoDevice d;
+            if (spec.isEmpty()) {
+                d = TornadoExecutionPlan.getDefaultDevice();
+            } else {
+                String[] parts = spec.split(":");
+                d = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+            }
+            try {
+                var caps = d.getMatrixFragmentCaps();
+                return caps.matrixUnits() && caps.groupSize() == 32;
+            } catch (LinkageError e) {
+                return false;
+            }
+        });
+    }
+
     private static final java.util.Map<String, String> NAMES = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** The name of the device plans run on, as the driver reports it (e.g. "NVIDIA A100 80GB PCIe"). */

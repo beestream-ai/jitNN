@@ -2,8 +2,9 @@
 
 Every operator has a forward kernel, a gradient (a backward kernel or a composition of operators)
 and a double-precision host reference. The kernels, in `jitnn-core/.../kernels`, use TornadoVM's
-`KernelContext` API and run on CUDA, OpenCL and Metal. The first three sections are validated on
-all three backends; the sections from "Generative and recurrent models" on, on CUDA and OpenCL only.
+`KernelContext` API and run on CUDA, OpenCL, Metal and HIP. The first three sections are validated on
+CUDA, OpenCL and Metal; the sections from "Generative and recurrent models" on, on CUDA and OpenCL only.
+On HIP (AMD Radeon AI PRO R9700) the device tests of `jitnn-core` pass, and those of `jitnn-nn` that need no staged data.
 
 ## Core operators
 
