@@ -273,8 +273,6 @@ NCCL needs CUDA devices. Devices named by backend (`cuda:0`) stay the same which
 TornadoVM loads; numbered ones (`1:0`) follow TornadoVM's numbering, as `java -jar jitnn-<version>.jar`
 lists it.
 
-On two NVIDIA A10s with NCCL, ResNet-18 training scales 1.92x over one GPU and ResNet-50 1.91x
-([jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking/blob/main/PERFORMANCE.md#data-parallel-training-2x-a10)).
 [USAGE.md](docs/USAGE.md#several-devices) has the details.
 
 ## Performance flags
@@ -302,8 +300,7 @@ read is a sync point, and release what you no longer need: tensors with `release
 `close()`, which also frees their derived weights and idle plans. To see where time
 goes, run with `-Djitnn.profile=true` and print `JitnnRuntime.kernelBreakdown()`; `-Djitnn.verbose=true`
 logs every compiled plan and `-Djitnn.debugKeys=true` shows why a step recompiles.
-[CONFIGURATION.md](docs/CONFIGURATION.md) lists every option. Benchmarks and results are in
-[jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).
+[CONFIGURATION.md](docs/CONFIGURATION.md) lists every option.
 
 ## Documentation
 

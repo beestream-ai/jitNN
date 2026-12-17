@@ -132,7 +132,7 @@ See [NATIVE.md](NATIVE.md) for what each library takes and how jitNN falls back 
 | Property | Default | Meaning |
 |---|---|---|
 | `jitnn.native` | `off` | vendor libraries in place of jitNN kernels: `auto` (every library available on the device) or a list of `cublas`, `cudnn`, `cufft`, `cusparse`, `cutlass`, `mlx`; anything missing falls back to jitNN kernels. Under `auto`, FP32 convolutions use cuDNN only with `jitnn.native.tf32=true`; naming `cudnn` uses it for them regardless |
-| `jitnn.withNative` | `false` | `true` is the same as `jitnn.native=auto` (the `--with-native` option of the [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking) scripts sets it) |
+| `jitnn.withNative` | `false` | `true` is the same as `jitnn.native=auto` |
 | `jitnn.tf32Attention` | `auto` | FP32 attention in inference on the FP16 tensor-core FlashAttention kernel (CUDA, compute capability 8.0+): q, k and v rounded to FP16 (TF32's 10-bit mantissa, a smaller range), softmax and sums in FP32; `auto` does so with `jitnn.native.tf32=true`, `on` always, `off` never (can change at run time) |
 | `jitnn.halfAttention` | `auto` | attention in FP16 inference (`Autocast.enableHalf`): `auto` uses cuDNN's fused attention, else CUTLASS's batched FP16 GEMMs when `jitnn.native` allows them, else the FP16 FlashAttention kernel; `cudnn`, `cutlass` or `flash` forces one |
 | `jitnn.native.approximateGelu` | `true` | with the bias epilogue, exact GELU after an FP16 linear layer runs as cuBLASLt's tanh-approximated GELU (differences up to about 5e-4, below FP16 rounding); `false` keeps exact GELU as a separate kernel |
@@ -179,8 +179,7 @@ All variants take both transposes and an epilogue (bias, ReLU) without materiali
 Half-precision operands (FP16, BF16) run on tensor cores on CUDA (a 128x128 tile when M and N are
 multiples of 128 and K of 16), on simdgroup kernels on Metal, and on 64x64 register-blocked
 kernels elsewhere, converting on load. A^T B products with a long reduction and a small output
-(weight gradients) are split along K into up to 32 slices. The tuning tables are written by
-`scripts/tune.py` in jitNN-benchmarking.
+(weight gradients) are split along K into up to 32 slices.
 
 ## Test properties
 
@@ -205,26 +204,12 @@ latter through `jitnn.test.extra`).
 | `jitnn.transformer.steps` | 300 | training steps of the transformer gates (must match the PyTorch reference) |
 | `jitnn.dist.devices` | empty | comma-separated devices of the collective and data-parallel tests, one rank each, e.g. `0:0,1:0`; empty: two ranks on the test device |
 | `jitnn.dist.nccl` | `false` | `DataParallelAccelTest`: also run on `NcclCollective` (distinct CUDA devices) |
-| `jitnn.bench.dist` | `false` | `DataParallelBenchAccelTest`: training throughput on one device and on `jitnn.dist.devices` with the host collective and NCCL; `jitnn.bench.dist.model` (`resnet18`, `resnet50`), `.batch`, `.steps`, `.modes` |
-| `jitnn.bench.dim`, `.layers`, `.seq`, `.batch` | 128, 4, 128, 16 | model and batch sizes of `TransformerBenchAccelTest` |
-| `jitnn.bench.shapes`, `jitnn.bench.tasks` | `false`, empty | with `jitnn.test.profile`, list device time per GEMM shape, or per task of operators whose name contains the text |
-| `jitnn.bench.inference` | `false` | run `InferenceBenchAccelTest` (ResNet-50 and BERT-base latency) |
-| `jitnn.bench.models` | `resnet50,bert` | models of `InferenceBenchAccelTest` |
-| `jitnn.bench.only` | empty | `InferenceBenchAccelTest`: only configurations whose name contains this text (`bert_b32_s128_fp16h`) |
-| `jitnn.bench.threads` | `1` | `InferenceBenchAccelTest`: also run this many threads at once and print total samples per second (with `jitnn.concurrency` slots) |
-| `jitnn.bench.split` | `false` | `InferenceBenchAccelTest`: also print the split of a call's time (recording, execution, fetching, conversion) |
-| `jitnn.bench.profileTasks` | `false` | `InferenceBenchAccelTest` with `jitnn.profile`: also print device time per task |
-| `jitnn.bench.warmup`, `jitnn.bench.runs` | 10, 50 | warm-up and timed calls of `InferenceBenchAccelTest` |
-| `jitnn.bench.out` | empty | directory where `InferenceBenchAccelTest` writes its outputs, for `scripts/inference.py` in jitNN-benchmarking to compare |
 | `jitnn.onnx.inference` | empty | directory with the exported ResNet-50 and BERT-base ONNX files and ONNX Runtime's outputs; `OnnxInferenceAccelTest` is skipped when empty |
 | `jitnn.onnx.inference.match` | empty | run only the ONNX files whose name contains this text |
 | `jitnn.probe` | `false` | run `GradProbeTest`: MobileNetV2 step-0 gradients on the reference backend against PyTorch FP64, per parameter (needs `jitnn.mnist`) |
 | `jitnn.llm.model` | empty | GGUF file of an instruction-tuned Llama or Qwen model; `LlmAccelTest` (`-Pllm`) is skipped when empty |
 | `jitnn.onnx.bucketModels` | empty | directory written by `scripts/onnx/bucket_models.py`; `OnnxBucketAccelTest` is skipped when empty |
 | `jitnn.castCensus` | `false` | run `CastCensusAccelTest`: the casts of one FP16-activation GPT-2 training step, by direction and producer |
-
-Other benchmark-only `jitnn.bench.*` properties, and the defaults some benchmarks give the shared
-ones above, are documented in their test classes.
 
 `NativeAccelTest` runs only when vendor libraries are requested
 (`-Djitnn.test.extra=-Djitnn.native=auto`).

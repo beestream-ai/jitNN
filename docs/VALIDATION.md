@@ -133,7 +133,7 @@ machine-learning, FP8, collective and ONNX checks yet.
 | PyTorch golden set: 435 operator cases | pass | pass | pass |
 | PyTorch optimiser goldens (14) | pass | pass | pass |
 | ONNX goldens (78 models) against ONNX Runtime (CPU) | pass | pass | pass |
-| Model gates (56; two inference benchmarks skipped by default) | | pass | pass |
+| Model gates | | pass | pass |
 | scikit-learn comparisons (`MlAccelTest`) | | pass | pass |
 | Embedding gates | | pass | pass |
 | Data-parallel gate | | pass | pass |

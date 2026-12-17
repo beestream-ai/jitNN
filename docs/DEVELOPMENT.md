@@ -40,8 +40,7 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
   `jitnn.plan.idleExecutions` executions are closed; an evicted plan fetches only the outputs its
   tasks wrote. `JitnnRuntime.transferStats()` counts the traffic.
 - **Tuning tables**: `engine.Tuning` reads the per-device GEMM tables in
-  `jitnn-core/src/main/resources/tuning`, written by `scripts/tune.py` in
-  [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).
+  `jitnn-core/src/main/resources/tuning`.
 - **Autotuning**: an operator with several kernel variants for a shape calls
   `Autotune.choose(emitter, family, shape, rule, candidates...)` while it emits. With
   `-Djitnn.autotune=on`, an undecided choice uses the rule and is recorded; after the plan runs (no

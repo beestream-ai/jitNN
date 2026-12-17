@@ -86,8 +86,6 @@ Results are with the default arguments.
 | `DataParallelCifar10` | ResNet-18 on several devices at once (`--nccl` on NVIDIA GPUs), 128 images per device, then on one device | test accuracy and the scaling over one device |
 | `djl.TrainMnistDjl` | DJL's TrainMnist: DJL's `Mlp`, dataset and `EasyTrain`, with jitNN as DJL's engine | 96.8% in 2 epochs |
 
-Timings are in [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).
-
 ## Data
 
 The examples download, on first use: MNIST, CIFAR-10, Tiny Shakespeare (from char-rnn), Cora

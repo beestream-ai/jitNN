@@ -629,8 +629,7 @@ traces, compiled at the first sync point and replayed on later steps of the same
 NDArrays follow DJL's types: integer division truncates, and an
 integer array with a floating scalar gives FLOAT32, as in PyTorch. Operators jitNN lacks run on the
 engine named by `-Djitnn.djl.fallback`, when it is on the class path. DJL's examples (`TrainMnist`,
-`TrainResnetWithCifar10`, `ImageClassification`, `YoloDetection`) run unchanged; performance
-results are in [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).
+`TrainResnetWithCifar10`, `ImageClassification`, `YoloDetection`) run unchanged.
 [DJL.md](DJL.md) covers the setup, the options and the open limitations.
 
 `Model.load` and `Criteria` pick the format from the files in the model directory:
@@ -745,6 +744,4 @@ compare the two.
 | `./mvnw test -Paccel-tests [-Djitnn.test.device=d:i]` | every operator, PyTorch and ONNX golden on a device, scikit-learn comparisons, embedding, data-parallel and MLP gates, optimiser goldens |
 | `... -Djitnn.mnist=<dir>` | adds the MNIST gate against PyTorch |
 | `... -Djitnn.dist.devices=0:0,1:0` | runs the collective and data-parallel tests on these devices (default: two ranks on the test device) |
-| `... -Dtest=BaselineBenchAccelTest -Djitnn.test.profile=true` | kernel benchmarks |
-| `... -Dtest=InferenceBenchAccelTest -Djitnn.bench.inference=true` | ResNet-50 and BERT-base inference benchmarks |
 | `... -Djitnn.test.extra=-Djitnn.native=auto` | device tests with the vendor libraries, plus `NativeAccelTest` (each library-backed operator against the reference, and the fallback) |
