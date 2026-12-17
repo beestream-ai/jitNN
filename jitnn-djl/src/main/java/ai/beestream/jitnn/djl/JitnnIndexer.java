@@ -73,25 +73,44 @@ final class JitnnIndexer extends NDArrayIndexer {
         Tensor t = a.tensor();
         long[] min = fullSlice.getMin();
         long[] step = fullSlice.getStep();
+        long[] max = fullSlice.getMax();
         Shape region = fullSlice.getShape();
-        for (int axis = 0; axis < min.length; axis++) {
+        java.util.Set<Integer> fixed = new java.util.HashSet<>();
+        for (int a2 : fullSlice.getToSqueeze()) {
+            fixed.add(a2);
+        }
+        int[] kept = new int[fullSlice.getSqueezedShape().dimension()];
+        for (int axis = 0, k = 0; axis < min.length; axis++) {
             int len = (int) region.get(axis);
-            if (min[axis] == 0 && step[axis] == 1 && len == t.dim(axis)) {
+            long start = min[axis];
+            if (!fixed.contains(axis) && step[axis] > 0) {
+                // a slice past the end stops at the end, as in NumPy ("2:5" of 3 elements is "2:3")
+                long dim = t.dim(axis);
+                start = Math.min(start, dim);
+                long stop = Math.min(max[axis], dim);
+                len = (int) Math.max(0, (stop - start + step[axis] - 1) / step[axis]);
+            }
+            if (!fixed.contains(axis)) {
+                kept[k++] = len;
+            }
+            if (start == 0 && step[axis] == 1 && len == t.dim(axis)) {
                 continue;
             }
-            if (step[axis] == 1 && min[axis] == 0) {
+            if (step[axis] == 1 && start == 0) {
                 t = t.narrow(axis, 0, len);
+            } else if (len == 0) {
+                t = t.narrow(axis, 0, 0);
             } else {
                 // a moving window (a dataset read batch by batch) as an index list, a runtime input:
                 // as narrow's start the offset would be part of the plan, recompiling every batch
                 int[] pos = new int[len];
                 for (int i = 0; i < len; i++) {
-                    pos[i] = (int) (min[axis] + i * step[axis]);
+                    pos[i] = (int) (start + i * step[axis]);
                 }
                 t = t.indexSelect(axis, Tensor.of(pos, len));
             }
         }
-        return a.wrap(t.reshape(JitnnNDArray.dims(fullSlice.getSqueezedShape())), a.getDataType());
+        return a.wrap(t.reshape(kept), a.getDataType());
     }
 
     /** Flat positions of a slice region, in row-major order. */
