@@ -10,7 +10,7 @@ The examples run against a released jitNN jar, `jitnn-<version>.jar` from the
 [releases page](https://github.com/beestream-ai/jitNN/releases): no Maven build. `run.sh` downloads
 it once into `~/.jitnn/releases`, compiles the examples against it and runs one on the TornadoVM
 inside it, which has every backend: nothing else to install. For a jar without TornadoVM inside
-(jitNN 0.1.0's `jitnn-0.1.0.jar`, or a build from source), TornadoVM is the SDK in `TORNADOVM_HOME`
+(a build from source), TornadoVM is the SDK in `TORNADOVM_HOME`
 or, with none set, TornadoVM's jars from Maven Central, which `run.sh` fetches once into
 `~/.jitnn/tornadovm` (see [TornadoVM from Maven Central](../docs/INSTALL.md#tornadovm-from-maven-central)):
 

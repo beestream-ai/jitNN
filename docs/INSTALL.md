@@ -84,9 +84,8 @@ jitNN's CPU backend add `--add-modules jdk.incubator.vector -Djitnn.backend=cpu`
   `0`, CUDA `1`, HIP `2`. jitNN's default device is a Metal one, else a CUDA one, else a HIP one, else
   an OpenCL one, and `-Djitnn.device` takes a backend's name for another: `opencl`, `cuda:1`. With no
   GPU runtime, jitNN runs on the host and says what is missing. This holds for an SDK with several
-  backends too: in releases after jitNN 0.1.0, with OpenCL and CUDA installed and no `-Djitnn.device`,
-  jitNN runs on CUDA where 0.1.0 ran on OpenCL (`0:0`). Set `-Djitnn.device=opencl`, `tornado.enabled.backends`
-  or a `tornado.<backend>.priority` to keep OpenCL; `-Djitnn.tornado.backends=all` loads every driver.
+  backends too: with OpenCL and CUDA installed and no `-Djitnn.device`, jitNN runs on CUDA. Set
+  `-Djitnn.device=opencl`, `tornado.enabled.backends` or a `tornado.<backend>.priority` to use OpenCL; `-Djitnn.tornado.backends=all` loads every driver.
 - **Upgrading TornadoVM** comes with upgrading jitNN: each `jitnn-bom` manages the TornadoVM its
   jitNN was built against. To try another, give each TornadoVM dependency a `<version>` of its own.
 
@@ -141,9 +140,8 @@ release, pass its version on every Maven command: `-Dtornadovm.version=8.3.1-jdk
 ### Releases
 
 Released versions are on the [GitHub releases page](https://github.com/beestream-ai/jitNN/releases).
-Each release after 0.1.0 has the one jar, `jitnn-<version>.jar` (every module but `jitnn-llm`, and TornadoVM with
-every backend), and the Javadoc. jitNN 0.1.0 had one jar per backend instead, `jitnn-0.1.0-metal.jar`,
-`-cuda.jar` and `-opencl.jar`, and a `jitnn-0.1.0.jar` without TornadoVM. The
+Each release has the one jar, `jitnn-<version>.jar` (every module but `jitnn-llm`, and TornadoVM with
+every backend), and the Javadoc. The
 modules and `jitnn-bom` are on [Maven Central](https://central.sonatype.com/namespace/ai.beestream)
 under `ai.beestream`, one artifact per module.
 

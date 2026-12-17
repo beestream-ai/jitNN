@@ -77,7 +77,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](docs/
 | `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is the only DJL engine on the class path; [how to use it](docs/DJL.md)) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](jitnn-examples/README.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
-| `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) after 0.1.0 ships it (0.1.0 shipped one per backend instead) |
+| `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) ships it |
 
 Which module to depend on for what, and how to use a release from Maven or without a build tool:
 [INSTALL.md](docs/INSTALL.md#releases).
@@ -126,8 +126,6 @@ java -jar jitnn-<version>.jar                                                # t
 javac -cp jitnn-<version>.jar Hello.java
 java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else HIP, else OpenCL
 ```
-
-jitNN 0.1.0 had one jar per backend instead, `jitnn-0.1.0-metal.jar`, `-cuda.jar` or `-opencl.jar`.
 
 [INSTALL.md](docs/INSTALL.md#the-one-jar-without-a-build-tool) has a `Hello.java` to try and the details.
 
