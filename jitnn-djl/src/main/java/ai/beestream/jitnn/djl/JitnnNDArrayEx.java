@@ -722,6 +722,10 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     @Override
     public NDArray stack(NDList arrays, int axis) {
+        JitnnNDArray h = HostValues.joined(array, arrays, l -> new JitnnNDArrayEx((JitnnNDArray) l.head()).stack(l.subNDList(1), axis));
+        if (h != null) {
+            return h;
+        }
         Tensor[] parts = new Tensor[arrays.size() + 1];
         parts[0] = t();
         for (int i = 0; i < arrays.size(); i++) {
@@ -733,6 +737,10 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     @Override
     public NDArray concat(NDList arrays, int axis) {
+        JitnnNDArray h = HostValues.joined(array, arrays, l -> new JitnnNDArrayEx((JitnnNDArray) l.head()).concat(l.subNDList(1), axis));
+        if (h != null) {
+            return h;
+        }
         Tensor[] parts = new Tensor[arrays.size() + 1];
         parts[0] = t();
         for (int i = 0; i < arrays.size(); i++) {
