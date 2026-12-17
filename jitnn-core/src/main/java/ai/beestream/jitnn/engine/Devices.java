@@ -23,8 +23,8 @@ import ai.beestream.jitnn.JitnnConfig;
 
 /**
  * The device compiled plans run on: {@code -Djitnn.device=<driver>:<device>} (the numbering of
- * {@code tornado --devices}), else TornadoVM's default device; a thread may run on another device
- * with {@link Engine#onDevice} (one thread per rank in data-parallel training).
+ * {@code tornado --devices}), else the default device ({@link #defaultSpec}); a thread may run on
+ * another device with {@link Engine#onDevice} (one thread per rank in data-parallel training).
  */
 final class Devices {
 
@@ -40,7 +40,7 @@ final class Devices {
         return spec.isEmpty() ? "default" : spec;
     }
 
-    /** The device spec of this thread ("" for TornadoVM's default device). */
+    /** The device spec of this thread ("" for the default device). */
     static String current() {
         return CURRENT.get();
     }
@@ -49,36 +49,32 @@ final class Devices {
         CURRENT.set(spec == null ? SPEC : spec.trim());
     }
 
+    /** The device spec plans run on: this thread's, else the default device's ("" for TornadoVM's own). */
+    private static String resolved() {
+        String spec = CURRENT.get();
+        return spec.isEmpty() ? DefaultDevice.SPEC : spec;
+    }
+
+    /** The device plans run on. */
+    private static TornadoDevice device() {
+        String spec = resolved();
+        if (spec.isEmpty()) {
+            return TornadoExecutionPlan.getDefaultDevice();
+        }
+        String[] parts = spec.split(":");
+        return TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+    }
+
     /** The backend type of the device plans run on. */
     static TornadoVMBackendType backend() {
-        return BACKENDS.computeIfAbsent(key(), k -> {
-            String spec = CURRENT.get();
-            TornadoDevice d;
-            if (spec.isEmpty()) {
-                d = TornadoExecutionPlan.getDefaultDevice();
-            } else {
-                String[] parts = spec.split(":");
-                d = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
-            }
-            return d.getTornadoVMBackend();
-        });
+        return BACKENDS.computeIfAbsent(key(), k -> device().getTornadoVMBackend());
     }
 
     private static final java.util.Map<String, Long> LOCAL_MEMORY = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Bytes of local (shared, threadgroup) memory a work-group may use on the device plans run on. */
     static long localMemory() {
-        return LOCAL_MEMORY.computeIfAbsent(key(), k -> {
-            String spec = CURRENT.get();
-            TornadoDevice d;
-            if (spec.isEmpty()) {
-                d = TornadoExecutionPlan.getDefaultDevice();
-            } else {
-                String[] parts = spec.split(":");
-                d = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
-            }
-            return d.getDeviceLocalMemorySize();
-        });
+        return LOCAL_MEMORY.computeIfAbsent(key(), k -> device().getDeviceLocalMemorySize());
     }
 
     private static final java.util.Map<String, Integer> GROUP_THREADS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -88,17 +84,7 @@ final class Devices {
      * CUDA and Metal, 256 on Apple silicon's OpenCL.
      */
     static int maxGroupThreads() {
-        return GROUP_THREADS.computeIfAbsent(key(), k -> {
-            String spec = CURRENT.get();
-            TornadoDevice d;
-            if (spec.isEmpty()) {
-                d = TornadoExecutionPlan.getDefaultDevice();
-            } else {
-                String[] parts = spec.split(":");
-                d = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
-            }
-            return d.getPhysicalDevice().getMaxThreadsPerBlock();
-        });
+        return GROUP_THREADS.computeIfAbsent(key(), k -> device().getPhysicalDevice().getMaxThreadsPerBlock());
     }
 
     private static final java.util.Map<String, Boolean> FRAGMENTS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -130,17 +116,7 @@ final class Devices {
 
     /** The name of the device plans run on, as the driver reports it (e.g. "NVIDIA A100 80GB PCIe"). */
     static String name() {
-        return NAMES.computeIfAbsent(key(), k -> {
-            String spec = CURRENT.get();
-            TornadoDevice d;
-            if (spec.isEmpty()) {
-                d = TornadoExecutionPlan.getDefaultDevice();
-            } else {
-                String[] parts = spec.split(":");
-                d = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
-            }
-            return d.getPhysicalDevice().getDeviceName();
-        });
+        return NAMES.computeIfAbsent(key(), k -> device().getPhysicalDevice().getDeviceName());
     }
 
     /**
@@ -152,9 +128,68 @@ final class Devices {
      * Metal simdgroup matrix calls, which fail to sketch on OpenCL.
      */
     static void pin(String graphName) {
-        String spec = CURRENT.get();
+        String spec = resolved();
         if (!spec.isEmpty()) {
             System.setProperty(graphName + ".device", spec);
+        }
+    }
+
+    /**
+     * The default device, when {@code -Djitnn.device} is not set: the first device of the first backend
+     * that has one, Metal first, then CUDA, then the others in TornadoVM's order ({@code ""} when that is
+     * TornadoVM's own default device, 0:0).
+     *
+     * <p>TornadoVM's default is backend 0, and OpenCL comes first wherever it is installed: with every
+     * driver on the class path (jitnn-VERSION.jar), Apple silicon would run on Apple's OpenCL instead of
+     * Metal, an NVIDIA GPU on OpenCL instead of CUDA, and a host with CUDA but no OpenCL runtime on
+     * nothing (an installed backend whose vendor runtime is missing has no devices). With one driver,
+     * as with an SDK for one backend, this is TornadoVM's default. Setting {@code tornado.enabled.backends}
+     * or a {@code tornado.<backend>.priority} keeps TornadoVM's default, which that setting chose.
+     */
+    static String defaultSpec() {
+        return DefaultDevice.SPEC;
+    }
+
+    private static final class DefaultDevice {
+        static final String SPEC = find();
+
+        private static String find() {
+            for (String p : new String[] { "tornado.enabled.backends", "tornado.metal.priority", "tornado.cuda.priority", "tornado.opencl.priority", "tornado.hip.priority" }) {
+                if (System.getProperty(p) != null) {
+                    return "";
+                }
+            }
+            String found = "";
+            int rank = Integer.MAX_VALUE;
+            try {
+                uk.ac.manchester.tornado.api.TornadoRuntime runtime = uk.ac.manchester.tornado.api.runtime.TornadoRuntimeProvider.getTornadoRuntime();
+                for (int b = 0; b < runtime.getNumBackends(); b++) {
+                    int r;
+                    try {
+                        uk.ac.manchester.tornado.api.TornadoBackend backend = runtime.getBackend(b);
+                        if (backend.getNumDevices() == 0) {
+                            continue;
+                        }
+                        TornadoVMBackendType type = backend.getDevice(0).getTornadoVMBackend();
+                        r = type == TornadoVMBackendType.METAL ? 0 : type == TornadoVMBackendType.CUDA ? 1 : 2;
+                    } catch (RuntimeException | LinkageError e) {
+                        continue; // a backend that cannot start
+                    }
+                    if (r < rank) {
+                        rank = r;
+                        found = b + ":0";
+                    }
+                }
+            } catch (Throwable e) {
+                return ""; // no TornadoVM runtime: TornadoVM's default reports why
+            }
+            if (found.equals("0:0")) {
+                found = "";
+            }
+            if (!found.isEmpty() && JitnnConfig.current().get(JitnnConfig.VERBOSE)) {
+                System.err.println("[jitnn] default device " + found + " (-Djitnn.device picks another)");
+            }
+            return found;
         }
     }
 
@@ -216,7 +251,7 @@ final class Devices {
     }
 
     static void apply(TornadoExecutionPlan plan) {
-        String spec = CURRENT.get();
+        String spec = resolved();
         if (spec.isEmpty()) {
             return;
         }

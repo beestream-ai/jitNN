@@ -26,7 +26,7 @@
 
 # The backend's driver, plus the library modules jitNN's code refers to, whatever the backend (an
 # SDK for Metal has tornado-cublas too): the same seven as the docs' dependency block, the
-# per-backend one jars and the tornadovm-central test profile, so CI tests what users run. The
+# one jar and the tornadovm-central test profile, so CI tests what users run. The
 # libraries depend on no driver. HIP's hipBLAS providers are in tornado-cublas.
 TORNADOVM_CENTRAL_LIBRARIES="tornado-cublas tornado-cudnn tornado-cufft tornado-cusparse tornado-cutlass tornado-mlx tornado-nccl"
 

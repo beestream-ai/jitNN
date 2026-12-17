@@ -6,9 +6,8 @@ Maintainers release jitNN from the Actions tab: **Release > Run workflow**
 - the modules (`jitnn-core`, `-nn`, `-onnx`, `-tf`, `-gguf`, `-djl`), `jitnn-parent` and `jitnn-bom`
   to **Maven Central**, each jar with its sources and Javadoc jars, every file signed with GPG;
 - the same to **GitHub Packages**;
-- a **GitHub release** with the one jar, `jitnn-<version>.jar` (every module), the one jar with
-  TornadoVM inside for each backend, `jitnn-<version>-metal.jar`, `-cuda.jar` and `-opencl.jar`
-  (these run with no TornadoVM SDK), and the Javadoc.
+- a **GitHub release** with the one jar, `jitnn-<version>.jar` (every module, and TornadoVM with
+  every backend: it runs with no TornadoVM SDK, on any machine), and the Javadoc.
 
 It commits the version on its own and tags that commit `v<version>`; `main` keeps its `-SNAPSHOT`
 version. `jitnn-all`, `jitnn-examples` and `jitnn-llm` do not go to Maven Central.

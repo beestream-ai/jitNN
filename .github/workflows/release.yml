@@ -158,20 +158,21 @@ jobs:
       - name: Collect the release files
         run: |
           mkdir -p "$RUNNER_TEMP/assets"
-          # the one jar, and per backend the one jar with TornadoVM inside (runs with no TornadoVM SDK)
-          for b in "" -metal -cuda -opencl; do
-            cp "jitnn-all/target/jitnn-$VERSION$b.jar" "$RUNNER_TEMP/assets/"
-          done
+          # the one jar: every module, and TornadoVM with every backend (runs with java alone, no TornadoVM SDK)
+          cp "jitnn-all/target/jitnn-$VERSION.jar" "$RUNNER_TEMP/assets/"
           cp "$RUNNER_TEMP/jitnn-$VERSION-javadoc.zip" "$RUNNER_TEMP/assets/"
           ls -l "$RUNNER_TEMP/assets"
-          # every one jar must keep every module's service registrations, and each backend's its driver's and
-          # the library modules' (cuBLAS, cuDNN, MLX, ...)
-          for b in "" -metal -cuda -opencl; do
-            services="ai.beestream.jitnn.engine.TracePass ai.beestream.jitnn.engine.LibraryProbe ai.djl.engine.EngineProvider"
-            [ -z "$b" ] || services="$services uk.ac.manchester.tornado.runtime.TornadoBackendProvider uk.ac.manchester.tornado.runtime.library.spi.TornadoLibraryProvider"
-            for f in $services; do
-              unzip -p "$RUNNER_TEMP/assets/jitnn-$VERSION$b.jar" "META-INF/services/$f" | grep -q . || { echo "::error::$f missing from jitnn-$VERSION$b.jar"; exit 1; }
-            done
+          # it must keep every module's service registrations, TornadoVM's drivers and the library modules'
+          # (cuBLAS, cuDNN, MLX, ...)
+          jar="$RUNNER_TEMP/assets/jitnn-$VERSION.jar"
+          for f in ai.beestream.jitnn.engine.TracePass ai.beestream.jitnn.engine.LibraryProbe ai.djl.engine.EngineProvider \
+                   uk.ac.manchester.tornado.runtime.TornadoBackendProvider uk.ac.manchester.tornado.runtime.library.spi.TornadoLibraryProvider; do
+            unzip -p "$jar" "META-INF/services/$f" | grep -q . || { echo "::error::$f missing from jitnn-$VERSION.jar"; exit 1; }
+          done
+          # and every driver: Metal, CUDA and OpenCL
+          for d in metal.MetalTornadoDriverProvider cuda.CUDATornadoDriverProvider opencl.OCLTornadoDriverProvider; do
+            unzip -p "$jar" META-INF/services/uk.ac.manchester.tornado.runtime.TornadoBackendProvider | grep -qx "uk.ac.manchester.tornado.drivers.$d" \
+              || { echo "::error::the $d driver is missing from jitnn-$VERSION.jar"; exit 1; }
           done
 
       - name: Create the GitHub Release
