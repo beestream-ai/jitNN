@@ -105,7 +105,7 @@ To run an unreleased jitNN, install it into the local Maven repository from a ch
 ./mvnw -B -q install -DskipTests
 ```
 
-Then import `jitnn-bom` at the version in the checkout's `pom.xml` (for example `0.1.0-SNAPSHOT`)
+Then import `jitnn-bom` at the version in the checkout's `pom.xml` (for example `0.2.0-dev` on `develop`)
 instead of `0.1.0`. The jitNN jars on the class path carry that version; the rest is unchanged.
 
 ### DJL's integration suite
