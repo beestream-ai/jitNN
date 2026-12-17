@@ -7,13 +7,12 @@ code that runs on jitNN unchanged). Each downloads its data on first use and pri
 ## Running them
 
 Each example is one `java` command: Java runs the example's source file directly, with the released
-jar on the class path. No `javac`, no Maven, no TornadoVM SDK: `jitnn-<version>.jar`, from the
-[releases page](https://github.com/beestream-ai/jitNN/releases), has TornadoVM with every backend
-inside. You need JDK 22 or newer.
+jar on the class path. No `javac`, no Maven, no TornadoVM SDK: `jitnn-<version>.jar`, from Maven Central
+(`ai.beestream:jitnn`), has TornadoVM with every backend inside. You need JDK 22 or newer.
 
 ```bash
 git clone --branch v0.2.0 https://github.com/beestream-ai/jitNN && cd jitNN/jitnn-examples/src/main/java
-curl -LO https://github.com/beestream-ai/jitNN/releases/download/v0.2.0/jitnn-0.2.0.jar
+curl -O https://repo1.maven.org/maven2/ai/beestream/jitnn/0.2.0/jitnn-0.2.0.jar
 export CLASSPATH=jitnn-0.2.0.jar:../resources
 export JDK_JAVA_OPTIONS="--enable-native-access=ALL-UNNAMED --add-modules jdk.incubator.vector"
 java ai/beestream/jitnn/examples/MnistMlp.java
