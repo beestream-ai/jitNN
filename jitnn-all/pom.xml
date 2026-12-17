@@ -185,6 +185,16 @@
                     </execution>
                 </executions>
             </plugin>
+            <!-- The shaded jar replaces this module's own jar (same name). Without forceCreation, a build
+                 that finds the jar up to date keeps the last shaded one and shades it again, which fails
+                 on the duplicate TornadoVM notice. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <forceCreation>true</forceCreation>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
