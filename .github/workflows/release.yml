@@ -169,8 +169,8 @@ jobs:
                    uk.ac.manchester.tornado.runtime.TornadoBackendProvider uk.ac.manchester.tornado.runtime.library.spi.TornadoLibraryProvider; do
             unzip -p "$jar" "META-INF/services/$f" | grep -q . || { echo "::error::$f missing from jitnn-$VERSION.jar"; exit 1; }
           done
-          # and every driver: Metal, CUDA and OpenCL
-          for d in metal.MetalTornadoDriverProvider cuda.CUDATornadoDriverProvider opencl.OCLTornadoDriverProvider; do
+          # and every driver: Metal, CUDA, HIP and OpenCL
+          for d in metal.MetalTornadoDriverProvider cuda.CUDATornadoDriverProvider hip.HIPTornadoDriverProvider opencl.OCLTornadoDriverProvider; do
             unzip -p "$jar" META-INF/services/uk.ac.manchester.tornado.runtime.TornadoBackendProvider | grep -qx "uk.ac.manchester.tornado.drivers.$d" \
               || { echo "::error::the $d driver is missing from jitnn-$VERSION.jar"; exit 1; }
           done

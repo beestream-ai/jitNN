@@ -70,7 +70,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 | `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is on the class path) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](EXAMPLES.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
-| `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) from 0.1.1 on ships it (0.1.0 shipped one per backend instead) |
+| `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) from 0.1.1 on ships it (0.1.0 shipped one per backend instead) |
 
 ## Where it runs
 
@@ -88,7 +88,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 The backend is `tornado` when a TornadoVM runtime is present, else `cpu` when the JVM runs with
 `--add-modules jdk.incubator.vector`, else `reference`; `-Djitnn.backend` overrides it. Pick the
 TornadoVM device with `-Djitnn.device=<driver>:<device>`; by default it is a Metal device, else a CUDA
-one, else an OpenCL one (the
+one, else a HIP one (AMD), else an OpenCL one (the
 [device query](INSTALL.md#tornadovm-from-maven-central) lists them, or `tornado --devices` with an SDK).
 
 ## Quick start
@@ -103,7 +103,7 @@ and run your program with it, on any machine:
 
 ```bash
 javac -cp jitnn-<version>.jar Hello.java
-java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else OpenCL
+java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else HIP, else OpenCL
 ```
 
 jitNN 0.1.0 has one jar per backend instead, `jitnn-0.1.0-metal.jar`, `-cuda.jar` or `-opencl.jar`.

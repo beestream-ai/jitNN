@@ -15,6 +15,10 @@
  */
 package ai.beestream.jitnn.engine;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.UnaryOperator;
+
 import uk.ac.manchester.tornado.api.TornadoExecutionPlan;
 import uk.ac.manchester.tornado.api.common.TornadoDevice;
 import uk.ac.manchester.tornado.api.enums.TornadoVMBackendType;
@@ -95,14 +99,7 @@ final class Devices {
      */
     static boolean matrixFragments() {
         return FRAGMENTS.computeIfAbsent(key(), k -> {
-            String spec = CURRENT.get();
-            TornadoDevice d;
-            if (spec.isEmpty()) {
-                d = TornadoExecutionPlan.getDefaultDevice();
-            } else {
-                String[] parts = spec.split(":");
-                d = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
-            }
+            TornadoDevice d = device();
             try {
                 var caps = d.getMatrixFragmentCaps();
                 return caps.matrixUnits() && caps.groupSize() == 32;
@@ -135,57 +132,88 @@ final class Devices {
     }
 
     /**
-     * The default device, when {@code -Djitnn.device} is not set: the first device of the first backend
-     * that has one, Metal first, then CUDA, then the others in TornadoVM's order ({@code ""} when that is
-     * TornadoVM's own default device, 0:0).
-     *
-     * <p>TornadoVM's default is backend 0, and OpenCL comes first wherever it is installed: with every
-     * driver on the class path (jitnn-VERSION.jar), Apple silicon would run on Apple's OpenCL instead of
-     * Metal, an NVIDIA GPU on OpenCL instead of CUDA, and a host with CUDA but no OpenCL runtime on
-     * nothing (an installed backend whose vendor runtime is missing has no devices). With one driver,
-     * as with an SDK for one backend, this is TornadoVM's default. Setting {@code tornado.enabled.backends}
-     * or a {@code tornado.<backend>.priority} keeps TornadoVM's default, which that setting chose.
+     * The device spec plans run on unless a thread picks another: {@code -Djitnn.device}, else the
+     * default device, as {@code <driver>:<device>} ("0:0" for TornadoVM's own default).
+     */
+    static String plansDevice() {
+        String spec = SPEC.isEmpty() ? DefaultDevice.SPEC : SPEC;
+        return spec.isEmpty() ? "0:0" : spec;
+    }
+
+    /**
+     * The default device, when {@code -Djitnn.device} is not set ({@code ""} for TornadoVM's own
+     * default device, 0:0): see {@link #pick}.
      */
     static String defaultSpec() {
         return DefaultDevice.SPEC;
+    }
+
+    /** The TornadoVM properties that choose TornadoVM's default backend; any of them set keeps that default. */
+    static final String[] BACKEND_PROPERTIES = { "tornado.enabled.backends", "tornado.metal.priority", "tornado.cuda.priority", "tornado.hip.priority", "tornado.opencl.priority" };
+
+    /**
+     * Picks the default device: the first device of the first backend that has one, Metal first, then
+     * CUDA, then HIP, then the others in TornadoVM's order. Returns {@code ""} when that is TornadoVM's
+     * own default device, 0:0, when no backend has a device, or when one of {@link #BACKEND_PROPERTIES}
+     * is set: that setting chose TornadoVM's default.
+     *
+     * <p>TornadoVM's default is backend 0, and OpenCL comes first wherever it is installed: with every
+     * driver on the class path (jitnn-VERSION.jar, or an SDK with several backends), Apple silicon would
+     * run on Apple's OpenCL instead of Metal, an NVIDIA GPU on OpenCL instead of CUDA, and a host with
+     * CUDA but no OpenCL runtime on nothing (an installed backend whose vendor runtime is missing has no
+     * devices). With one driver this is TornadoVM's default.
+     *
+     * @param backends the backend type of each TornadoVM backend's first device, in TornadoVM's order;
+     *                 null for a backend with no devices or one that cannot start
+     * @param property a system property's value, or null when it is not set
+     */
+    static String pick(List<TornadoVMBackendType> backends, UnaryOperator<String> property) {
+        for (String p : BACKEND_PROPERTIES) {
+            if (property.apply(p) != null) {
+                return "";
+            }
+        }
+        int best = -1;
+        for (int b = 0; b < backends.size(); b++) {
+            if (backends.get(b) != null && (best < 0 || rank(backends.get(b)) < rank(backends.get(best)))) {
+                best = b;
+            }
+        }
+        return best <= 0 ? "" : best + ":0";
+    }
+
+    private static int rank(TornadoVMBackendType type) {
+        return switch (type) {
+            case METAL -> 0;
+            case CUDA -> 1;
+            case HIP -> 2;
+            default -> 3;
+        };
     }
 
     private static final class DefaultDevice {
         static final String SPEC = find();
 
         private static String find() {
-            for (String p : new String[] { "tornado.enabled.backends", "tornado.metal.priority", "tornado.cuda.priority", "tornado.opencl.priority", "tornado.hip.priority" }) {
-                if (System.getProperty(p) != null) {
-                    return "";
-                }
-            }
-            String found = "";
-            int rank = Integer.MAX_VALUE;
+            List<TornadoVMBackendType> backends = new ArrayList<>();
             try {
                 uk.ac.manchester.tornado.api.TornadoRuntime runtime = uk.ac.manchester.tornado.api.runtime.TornadoRuntimeProvider.getTornadoRuntime();
                 for (int b = 0; b < runtime.getNumBackends(); b++) {
-                    int r;
+                    TornadoVMBackendType type = null;
                     try {
                         uk.ac.manchester.tornado.api.TornadoBackend backend = runtime.getBackend(b);
-                        if (backend.getNumDevices() == 0) {
-                            continue;
+                        if (backend.getNumDevices() > 0) {
+                            type = backend.getDevice(0).getTornadoVMBackend();
                         }
-                        TornadoVMBackendType type = backend.getDevice(0).getTornadoVMBackend();
-                        r = type == TornadoVMBackendType.METAL ? 0 : type == TornadoVMBackendType.CUDA ? 1 : 2;
                     } catch (RuntimeException | LinkageError e) {
-                        continue; // a backend that cannot start
+                        // a backend that cannot start
                     }
-                    if (r < rank) {
-                        rank = r;
-                        found = b + ":0";
-                    }
+                    backends.add(type);
                 }
             } catch (Throwable e) {
                 return ""; // no TornadoVM runtime: TornadoVM's default reports why
             }
-            if (found.equals("0:0")) {
-                found = "";
-            }
+            String found = pick(backends, System::getProperty);
             if (!found.isEmpty() && JitnnConfig.current().get(JitnnConfig.VERBOSE)) {
                 System.err.println("[jitnn] default device " + found + " (-Djitnn.device picks another)");
             }

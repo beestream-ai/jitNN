@@ -201,6 +201,11 @@ public final class Engine {
         return CpuExecutor.stats();
     }
 
+    /** The device plans run on unless a thread picks another ({@link Devices#plansDevice}). */
+    public static String device() {
+        return Devices.plansDevice();
+    }
+
     /**
      * The OpenCL device on the host CPU ({@code <driver>:<device>}) where the CPU backend runs the
      * operators it has no kernel for, or null when there is none (no TornadoVM runtime, no OpenCL CPU

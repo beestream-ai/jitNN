@@ -27,7 +27,7 @@
 
     <artifactId>jitnn-all</artifactId>
     <name>jitNN (one jar)</name>
-    <description>jitnn-core, -nn, -onnx, -tf, -gguf and -djl and TornadoVM with every backend (Metal, CUDA, OpenCL) in one jar, jitnn-VERSION.jar, which runs with java alone on any machine (DJL not inside)</description>
+    <description>jitnn-core, -nn, -onnx, -tf, -gguf and -djl and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL) in one jar, jitnn-VERSION.jar, which runs with java alone on any machine (DJL not inside)</description>
 
     <properties>
         <!-- attached to GitHub releases only; Maven users depend on the modules -->
@@ -94,6 +94,12 @@
         <dependency>
             <groupId>io.github.beehive-lab</groupId>
             <artifactId>tornado-drivers-opencl</artifactId>
+            <version>${tornadovm.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.beehive-lab</groupId>
+            <artifactId>tornado-drivers-hip</artifactId>
             <version>${tornadovm.version}</version>
             <scope>compile</scope>
         </dependency>
@@ -184,9 +190,9 @@
                 <artifactId>maven-shade-plugin</artifactId>
                 <version>3.6.0</version>
                 <executions>
-                    <!-- jitnn-<version>.jar: every module but jitnn-llm, and TornadoVM with all three drivers
-                         (Metal, CUDA, OpenCL) and the library modules jitNN's code refers to, for any machine.
-                         The drivers bundle no native code: they bind the system's Metal, CUDA or OpenCL
+                    <!-- jitnn-<version>.jar: every module but jitnn-llm, and TornadoVM with all four drivers
+                         (Metal, CUDA, HIP, OpenCL) and the library modules jitNN's code refers to, for any
+                         machine. The drivers bundle no native code: they bind the system's Metal, CUDA, HIP or OpenCL
                          through the FFM API, and share no classes. A backend whose vendor runtime is missing
                          is listed with no devices, and jitNN's default device skips it. -->
                     <execution>
@@ -206,6 +212,7 @@
                                     <include>io.github.beehive-lab:tornado-drivers-metal</include>
                                     <include>io.github.beehive-lab:tornado-drivers-cuda</include>
                                     <include>io.github.beehive-lab:tornado-drivers-opencl</include>
+                                    <include>io.github.beehive-lab:tornado-drivers-hip</include>
                                     <include>io.github.beehive-lab:tornado-cublas</include>
                                     <include>io.github.beehive-lab:tornado-cudnn</include>
                                     <include>io.github.beehive-lab:tornado-cufft</include>
@@ -230,7 +237,7 @@
                             </filters>
                             <transformers>
                                 <!-- the modules register passes, library probes and the DJL engine here, and
-                                     TornadoVM its three drivers (one TornadoBackendProvider file) and libraries -->
+                                     TornadoVM its four drivers (one TornadoBackendProvider file) and libraries -->
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                                 <!-- the TornadoVM inside, for the record -->
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">

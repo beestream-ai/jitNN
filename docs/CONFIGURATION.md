@@ -25,7 +25,7 @@ with `-Djitnn.docs.write=true` to rewrite them).
 | Property | Default | Meaning |
 |---|---|---|
 | `jitnn.backend` | `tornado` with a TornadoVM runtime, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference` | where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time) |
-| `jitnn.device` | a Metal device, else a CUDA one, else TornadoVM's default device | `<driver>:<device>`, as listed by `tornado --devices` |
+| `jitnn.device` | a Metal device, else a CUDA one, else a HIP one, else TornadoVM's default device (with several drivers, not TornadoVM's own default, OpenCL's `0:0`) | `<driver>:<device>`, as listed by `tornado --devices` |
 | `jitnn.concurrency` | `1` | concurrent execution slots, each with its own plans and device buffers (weights included); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot |
 | `jitnn.cpu.threads` | the physical cores this process may use, at most one socket's; on Apple silicon the performance cores | threads of the `cpu` backend's parallel loops, the calling thread included |
 | `jitnn.cpu.spinMicros` | `200` (`0` on macOS) | how long idle `cpu` backend threads (and a waiting caller) spin before sleeping |

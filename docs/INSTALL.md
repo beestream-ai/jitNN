@@ -77,8 +77,11 @@ jitNN's CPU backend add `--add-modules jdk.incubator.vector -Djitnn.backend=cpu`
 ([CPU_BACKEND.md](CPU_BACKEND.md)).
 
 - **One driver or several.** With one `tornado-drivers-*` jar, device `0:0` is that backend's first
-  device. With several, TornadoVM numbers OpenCL first (`0`), then CUDA (`1`), then Metal (`2`), and
-  jitNN's default device is a Metal one, else a CUDA one, else an OpenCL one.
+  device. With several, TornadoVM numbers OpenCL first (`0`), then CUDA, HIP and Metal in that order,
+  and jitNN's default device is a Metal one, else a CUDA one, else a HIP one, else an OpenCL one. This
+  holds for an SDK with several backends too: from jitNN 0.1.1 on, with OpenCL and CUDA installed and no
+  `-Djitnn.device`, jitNN runs on CUDA (`1:0`) where it ran on OpenCL (`0:0`) before. Set
+  `-Djitnn.device=0:0`, `tornado.enabled.backends` or a `tornado.<backend>.priority` to keep OpenCL.
 - **Upgrading TornadoVM** comes with upgrading jitNN: each `jitnn-bom` manages the TornadoVM its
   jitNN was built against. To try another, give each TornadoVM dependency a `<version>` of its own.
 
@@ -185,8 +188,8 @@ modules without versions, so they always match:
 
 #### The one jar, without a build tool
 
-`jitnn-<version>.jar` holds every module except `jitnn-llm`, and TornadoVM with all three backends:
-Metal (Apple silicon), CUDA (NVIDIA) and OpenCL. It runs with `java` alone, no TornadoVM SDK, on any
+`jitnn-<version>.jar` holds every module except `jitnn-llm`, and TornadoVM with all four backends:
+Metal (Apple silicon), CUDA (NVIDIA), HIP (AMD) and OpenCL. It runs with `java` alone, no TornadoVM SDK, on any
 machine: a backend whose driver is not installed there is listed with no devices. DJL (only for
 `jitnn-djl`) comes from your application. Build it from the checkout:
 
@@ -222,9 +225,9 @@ java --enable-native-access=ALL-UNNAMED -cp $JAR:. Hello
 java -cp $JAR uk.ac.manchester.tornado.drivers.TornadoDeviceQuery    # the devices
 ```
 
-The default device is a Metal one (Apple silicon), else a CUDA one (NVIDIA), else an OpenCL one.
-The device query numbers them OpenCL `0:<n>`, CUDA `1:<n>` and Metal `2:<n>`: `-Djitnn.device=0:0`
-runs on OpenCL, say. `-Djitnn.native=auto` picks the vendor libraries ([NATIVE.md](NATIVE.md)). `java --enable-native-access=ALL-UNNAMED -cp $JAR Hello.java`
+The default device is a Metal one (Apple silicon), else a CUDA one (NVIDIA), else a HIP one (AMD),
+else an OpenCL one. The device query numbers them OpenCL `0:<n>`, CUDA `1:<n>`, HIP `2:<n>` and Metal
+`3:<n>`: `-Djitnn.device=0:0` runs on OpenCL, say. `-Djitnn.native=auto` picks the vendor libraries ([NATIVE.md](NATIVE.md)). `java --enable-native-access=ALL-UNNAMED -cp $JAR Hello.java`
 compiles and runs in one step.
 
 **Run on the CPU.** The same jar runs on jitNN's CPU backend:
