@@ -234,7 +234,7 @@ public final class Storage {
         version++;
     }
 
-        TornadoNativeArray allocate() {
+    TornadoNativeArray allocate() {
         materialize();
         if (array == null) {
             array = newArray(dtype, numel);

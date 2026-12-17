@@ -39,7 +39,12 @@ final class JitnnGradientCollector implements GradientCollector {
             throw new IllegalStateException("A gradient collector is already collecting: only one can be collecting at a time");
         }
         this.engine = engine;
-        engine.zeroGradients();
+        try {
+            engine.zeroGradients();
+        } catch (RuntimeException e) {
+            COLLECTING.set(false);
+            throw e;
+        }
     }
 
     @Override

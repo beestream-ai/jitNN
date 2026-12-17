@@ -199,8 +199,15 @@ public final class JitnnNDArray extends NDArrayAdapter {
             throw new IllegalArgumentException("The NDArray size is: " + size + ", but buffer size is: " + buffer.remaining());
         }
         JitnnNDArray a = jm().create(buffer, shape, dataType);
-        tensor = a.tensor;
-        host64 = a.host64;
+        if (tensor.isPersistent()) {
+            // a parameter or optimiser state: keep the tensor (its gradient, its place in compiled
+            // plans) and write the new values into it
+            tensor.assign(a.tensor);
+            host64 = null;
+        } else {
+            tensor = a.tensor;
+            host64 = a.host64;
+        }
         a.close();
     }
 
@@ -759,17 +766,32 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray asinh() {
-        return exact(x -> Math.log(x + Math.sqrt(x * x + 1)), () -> tensor.asinh());
+        return exact(JitnnNDArray::asinh, () -> tensor.asinh());
     }
 
     @Override
     public NDArray acosh() {
-        return exact(x -> Math.log(x + Math.sqrt(x * x - 1)), () -> tensor.acosh());
+        return exact(JitnnNDArray::acosh, () -> tensor.acosh());
     }
 
     @Override
     public NDArray atanh() {
-        return exact(x -> 0.5 * Math.log((1 + x) / (1 - x)), () -> tensor.atanh());
+        return exact(x -> 0.5 * Math.log1p(2 * x / (1 - x)), () -> tensor.atanh());
+    }
+
+    /** Above this, x^2 + 1 rounds to x^2 and the inverse hyperbolic functions are log(2x). */
+    private static final double LARGE = 1e8;
+
+    /** asinh in double without cancellation for negative x or overflow for large |x|. */
+    static double asinh(double x) {
+        double a = Math.abs(x);
+        double r = a > LARGE ? Math.log(a) + Math.log(2) : Math.log1p(a + a * a / (1 + Math.sqrt(1 + a * a)));
+        return Math.copySign(r, x);
+    }
+
+    /** acosh in double without overflow for large x (NaN below 1). */
+    static double acosh(double x) {
+        return x > LARGE ? Math.log(x) + Math.log(2) : Math.log(x + Math.sqrt(x * x - 1));
     }
 
     @Override
@@ -1121,10 +1143,10 @@ public final class JitnnNDArray extends NDArrayAdapter {
         int offset = desired.dimension() - shape.dimension();
         for (int i = 0; i < r.length; i++) {
             long have = i < offset ? 1 : shape.get(i - offset);
-            if (have == 0 || desired.get(i) % have != 0) {
+            if (have == 0 ? desired.get(i) != 0 : desired.get(i) % have != 0) {
                 throw new IllegalArgumentException("cannot tile " + shape + " to " + desired);
             }
-            r[i] = desired.get(i) / have;
+            r[i] = have == 0 ? 1 : desired.get(i) / have;
         }
         return tile(r);
     }
@@ -1209,6 +1231,9 @@ public final class JitnnNDArray extends NDArrayAdapter {
         // NumPy dot: contract the last axis of this array with the second-to-last axis of other
         int rb = b.rank();
         int m = b.dim(rb - 2);
+        if (tensor.dim(tensor.rank() - 1) != m) {
+            throw new IllegalArgumentException("dot: the last axis of " + shape + " does not match the second-to-last axis of " + other.getShape());
+        }
         int[] order = new int[rb];
         order[0] = rb - 2;
         for (int i = 0; i < rb - 2; i++) {
