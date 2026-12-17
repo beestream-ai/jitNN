@@ -359,18 +359,16 @@ With `jitnn-djl` on the class path, jitNN is DJL's default engine (`jitNN`, rank
 `-Dai.djl.default_engine=...` picks another). NDArrays are jitNN tensors, recorded lazily and
 compiled per step. DJL's blocks (`Linear`, `Conv1d`/`2d`/`3d`, `Conv2dTranspose`,
 `BatchNorm`, `LayerNorm`, `Dropout`, the pooling blocks, `Embedding`, `PReLU`, `LSTM`, `GRU`,
-`RNN`), losses, optimisers (`Sgd` with momentum, `Nag`, `Adam`/AdamW, `RmsProp`, `Adadelta`, all
-as jitNN's fused in-place updates; DJL's `Adagrad` needs sparse arrays) and `Trainer` work;
+`RNN`), losses, optimisers (`Sgd` with momentum, `Nag`, `Adam`/AdamW, `Adagrad`, `RmsProp`, `Adadelta`,
+all as jitNN's fused in-place updates) and `Trainer` work;
 `Model.load` reads ONNX files through jitnn-onnx. [DJL.md](DJL.md) has the setup and the open
-limitations ([#41](https://github.com/beestream-ai/jitNN/issues/41),
-[#42](https://github.com/beestream-ai/jitNN/issues/42),
+limitations ([#42](https://github.com/beestream-ai/jitNN/issues/42),
 [#43](https://github.com/beestream-ai/jitNN/issues/43)).
 
 Every numeric DJL type is held in FP32 (integers exact up to 2^24) and tagged with its DJL type,
 which results and host copies follow: integer division truncates, and an integer array with a
 floating scalar gives FLOAT32, as in PyTorch. Pooling and convolution take sizes per axis, ceil
-mode and LP pooling. Not supported: DJL's random image augmentation (`DataLoader` has its own),
-multibox operators, sparse arrays and strings. Operators jitNN lacks run on the engine named by
+mode and LP pooling. Sparse arrays hold their values dense; strings are not supported. Operators jitNN lacks run on the engine named by
 `-Djitnn.djl.fallback` (for example `PyTorch`) when it is on the class path, else throw.
 
 ## Not yet supported

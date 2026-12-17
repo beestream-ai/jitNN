@@ -197,4 +197,92 @@ class DjlEngineTest {
             }
         }
     }
+
+    @Test
+    void advancedIndexing() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray a = m.arange(12f).reshape(3, 4);
+            // index arrays broadcast together; a slice keeps its axis
+            NDArray rows = m.create(new long[] { 0, 2 });
+            assertArrayEquals(new float[] { 0, 1, 2, 3, 8, 9, 10, 11 }, a.get(new NDIndex("{}", rows)).toFloatArray(), 0f);
+            NDArray p = a.get(new NDIndex("{}, {}", rows, m.create(new long[] { 1, 3 })));
+            assertArrayEquals(new float[] { 1, 11 }, p.toFloatArray(), 0f);
+            NDArray q = a.get(new NDIndex(":, {}", m.create(new long[] { 3, 0 })));
+            assertEquals(new Shape(3, 2), q.getShape());
+            assertArrayEquals(new float[] { 3, 0, 7, 4, 11, 8 }, q.toFloatArray(), 0f);
+            // a boolean mask on one axis
+            NDArray mask = m.create(new boolean[] { true, false, true, false });
+            assertArrayEquals(new float[] { 0, 2, 4, 6, 8, 10 }, a.get(new NDIndex(":, {}", mask)).toFloatArray(), 0f);
+            assertArrayEquals(new float[] { 0, 2, 4, 6, 8, 10 }, a.booleanMask(mask, 1).toFloatArray(), 0f);
+            // set through an index array
+            NDArray b = m.zeros(new Shape(4));
+            b.set(m.create(new long[] { 1, 3 }), 5);
+            assertArrayEquals(new float[] { 0, 5, 0, 5 }, b.toFloatArray(), 0f);
+            NDArray c = m.zeros(new Shape(2, 3));
+            c.set(new NDIndex("{}, {}", m.create(new long[] { 0, 1 }), m.create(new long[] { 2, 0 })), m.create(new float[] { 7, 8 }));
+            assertArrayEquals(new float[] { 0, 0, 7, 8, 0, 0 }, c.toFloatArray(), 0f);
+        }
+    }
+
+    @Test
+    void shapeOperators() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray a = m.create(new float[] { 1, 2, 3, 4 }, new Shape(2, 2));
+            assertArrayEquals(new float[] { 1, 1, 2, 2, 3, 3, 4, 4 }, a.repeat(new Shape(4)).toFloatArray(), 0f);
+            assertArrayEquals(new float[] { 6, 7, 0, 1, 2, 3, 4, 5 }, ((JitnnNDArray) m.arange(8f)).roll(new long[] { 2 }, new int[0]).toFloatArray(), 0f);
+            assertArrayEquals(new float[] { 4, 5, 6, 7, 0, 1, 2, 3 }, ((JitnnNDArray) m.arange(8f).reshape(2, 4)).roll(new long[] { 1 }, new int[] { 0 }).toFloatArray(), 0f);
+            assertArrayEquals(new float[] { 2, 4, 1, 3 }, a.rotate90(1, new int[] { 0, 1 }).toFloatArray(), 0f);
+            assertArrayEquals(new float[] { 4, 3, 2, 1 }, a.rotate90(2, new int[] { 0, 1 }).toFloatArray(), 0f);
+            NDArray n = m.arange(9f).reshape(3, 3);
+            assertArrayEquals(new float[] { 1, 5 }, n.diagonal(1).toFloatArray(), 0f);
+            assertArrayEquals(new float[] { 3, 7 }, n.diagonal(-1).toFloatArray(), 0f);
+            assertArrayEquals(new float[] { 0, 4, 8, 9, 13, 17, 18, 22, 26 }, m.arange(27f).reshape(3, 3, 3).diagonal(0, 1, 2).toFloatArray(), 0f);
+            assertArrayEquals(new float[] { 6, 8 }, m.arange(8f).reshape(2, 2, 2).trace().toFloatArray(), 0f);
+            assertArrayEquals(new float[] { 1, 3, -4 }, m.create(new float[] { 1, 2, 5, 1 }).diff(1, 0).toFloatArray(), 0f);
+            NDArray padded = m.zeros(new Shape(2, 3)).pad(new Shape(1, 1), 1);
+            assertEquals(new Shape(2, 5), padded.getShape());
+            assertArrayEquals(new float[] { 1, 0, 0, 0, 1, 1, 0, 0, 0, 1 }, padded.toFloatArray(), 0f);
+            NDList u = m.create(new float[] { 3, 1, 2, 3, 1, 2, 1, 3, 2 }, new Shape(3, 3)).unique(0, true, true, true);
+            assertArrayEquals(new float[] { 1, 3, 2, 3, 1, 2 }, u.get(0).toFloatArray(), 0f);
+            assertArrayEquals(new long[] { 1, 1, 0 }, u.get(1).toLongArray());
+            assertArrayEquals(new long[] { 1, 2 }, u.get(2).toLongArray());
+        }
+    }
+
+    @Test
+    void mathOperators() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray v = m.create(new float[] { 1, 3, 2, 5, 4 });
+            assertEquals(3f, v.median().getFloat(), 0f);
+            assertEquals(1.4f, v.percentile(10).getFloat(), 1e-5f);
+            NDArray g = m.create(new float[] { 0.1f, 0.5f, 1, 1.3782f, 0.8f }).gammaln();
+            assertArrayEquals(new float[] { 2.2527f, 0.5724f, 0f, -0.1180f, 0.1521f }, g.toFloatArray(), 1e-4f);
+            NDArray x = m.create(new float[] { 6, 0 }).xlogy(m.create(new float[] { 3, 3 }));
+            assertArrayEquals(new float[] { 6.5917f, 0f }, x.toFloatArray(), 1e-4f);
+            NDArray inv = m.create(new float[] { 4, 7, 2, 6 }, new Shape(2, 2)).inverse();
+            assertArrayEquals(new float[] { 0.6f, -0.7f, -0.2f, 0.4f }, inv.toFloatArray(), 1e-5f);
+            NDArray f = m.create(new float[] { 1, 2, 3, 4, 5 }).fft(5);
+            assertEquals(new Shape(5), f.getShape());
+            assertArrayEquals(new float[] { 15, 0, -2.5f, 3.440955f }, java.util.Arrays.copyOf(f.real().toFloatArray(), 4), 1e-4f);
+            assertArrayEquals(new float[] { 1, 2, 3, 4, 5 }, f.ifft(5).real().get(":, 0").toFloatArray(), 1e-4f);
+            assertArrayEquals(new float[] { 1, 2, 3, 4, 5 }, m.create(new float[] { 1, 2, 3, 4, 5 }).rfft(5).irfft(5).toFloatArray(), 1e-4f);
+        }
+    }
+
+    @Test
+    void sparseAndSampling() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray csr = m.createCSR(java.nio.FloatBuffer.wrap(new float[] { 7, 8, 9 }), new long[] { 0, 2, 2, 3 }, new long[] { 0, 2, 1 }, new Shape(3, 4));
+            assertTrue(csr.isSparse());
+            assertArrayEquals(new float[] { 7, 0, 8, 0, 0, 0, 0, 0, 0, 9, 0, 0 }, csr.toDense().toFloatArray(), 0f);
+            NDArray mu = m.create(new float[] { 0, 2.5f });
+            NDArray normal = m.sampleNormal(mu, m.create(new float[] { 1, 3.7f }), new Shape(200, 200));
+            assertEquals(new Shape(2, 200, 200), normal.getShape());
+            assertArrayEquals(new float[] { 0, 2.5f }, normal.mean(new int[] { 1, 2 }).toFloatArray(), 0.1f);
+            NDArray poisson = m.samplePoisson(m.create(new float[] { 1, 30 }), new Shape(200, 200));
+            assertArrayEquals(new float[] { 1, 30 }, poisson.mean(new int[] { 1, 2 }).toFloatArray(), 0.1f);
+            NDArray gamma = m.sampleGamma(m.create(new float[] { 0.5f, 2.5f }), m.create(new float[] { 1, 0.7f }), new Shape(200, 200));
+            assertArrayEquals(new float[] { 0.5f, 1.75f }, gamma.mean(new int[] { 1, 2 }).toFloatArray(), 0.05f);
+        }
+    }
 }

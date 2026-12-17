@@ -17,6 +17,7 @@ package ai.beestream.jitnn.djl;
 
 import ai.djl.ndarray.NDArray;
 import ai.djl.ndarray.index.NDArrayIndexer;
+import ai.djl.ndarray.index.NDIndex;
 import ai.djl.ndarray.index.full.NDIndexFullPick;
 import ai.djl.ndarray.index.full.NDIndexFullSlice;
 import ai.djl.ndarray.index.full.NDIndexFullTake;
@@ -31,6 +32,31 @@ final class JitnnIndexer extends NDArrayIndexer {
 
     JitnnIndexer(JitnnNDManager manager) {
         this.manager = manager;
+    }
+
+    @Override
+    public NDArray get(NDArray array, NDIndex index) {
+        if (AdvancedIndex.applies(index)) {
+            return AdvancedIndex.get(manager, array, index);
+        }
+        return super.get(array, index);
+    }
+
+    @Override
+    public void set(NDArray array, NDIndex index, Object value) {
+        if (AdvancedIndex.applies(index)) {
+            Tensor v;
+            if (value instanceof Number n) {
+                v = Tensor.scalar(n.floatValue());
+            } else if (value instanceof NDArray a) {
+                v = manager.from(a).tensor();
+            } else {
+                throw new IllegalArgumentException("The type of value to assign cannot be other than NDArray and Number.");
+            }
+            AdvancedIndex.set(manager, array, index, v);
+            return;
+        }
+        super.set(array, index, value);
     }
 
     @Override
