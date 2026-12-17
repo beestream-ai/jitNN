@@ -226,6 +226,7 @@ javac -cp $JAR Hello.java
 java --enable-native-access=ALL-UNNAMED -cp $JAR:. Hello
 # TORNADO: [4.0, 5.0, 10.0, 11.0]
 java -jar $JAR                                                       # the GPU runtimes and devices
+java -jar $JAR examples                                              # the examples; java -jar $JAR MnistMlp runs one
 ```
 
 `java -jar` prints what jitNN finds: on a Mac

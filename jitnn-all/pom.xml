@@ -27,7 +27,7 @@
 
     <artifactId>jitnn-all</artifactId>
     <name>jitNN (one jar)</name>
-    <description>jitnn-core, -nn, -onnx, -tf, -gguf and -djl and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL) in one jar, jitnn-VERSION.jar, which runs with java alone on any machine (DJL not inside)</description>
+    <description>jitnn-core, -nn, -onnx, -tf, -gguf, -djl and the examples, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL) in one jar, jitnn-VERSION.jar, which runs with java alone on any machine (DJL not inside)</description>
 
     <properties>
         <!-- attached to GitHub releases only; Maven users depend on the modules -->
@@ -63,6 +63,12 @@
         <dependency>
             <groupId>ai.beestream</groupId>
             <artifactId>jitnn-djl</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <!-- the examples, run as java -jar jitnn-VERSION.jar <Example>; their DJL dependencies stay out -->
+            <groupId>ai.beestream</groupId>
+            <artifactId>jitnn-examples</artifactId>
             <version>${project.version}</version>
         </dependency>
 
@@ -253,7 +259,7 @@
                                 <!-- java -jar jitnn-<version>.jar prints the GPU runtimes and devices it finds; with
                                      java -jar, Enable-Native-Access stands in for enable-native-access=ALL-UNNAMED -->
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
-                                    <mainClass>ai.beestream.jitnn.JitnnInfo</mainClass>
+                                    <mainClass>ai.beestream.jitnn.examples.Main</mainClass>
                                     <manifestEntries>
                                         <TornadoVM-Version>${tornadovm.version}</TornadoVM-Version>
                                         <Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>
