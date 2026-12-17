@@ -9,14 +9,25 @@ Maintainers release jitNN from the Actions tab: **Release > Run workflow**
 - a **GitHub release** with the one jar, `jitnn-<version>.jar` (every module, and TornadoVM with
   every backend: it runs with no TornadoVM SDK, on any machine), and the Javadoc.
 
-It commits the version on its own and tags that commit `v<version>`; `main` keeps its `-SNAPSHOT`
-version. `jitnn-all`, `jitnn-examples` and `jitnn-llm` do not go to Maven Central.
+It commits the version on its own and tags that commit `v<version>`. `jitnn-all`, `jitnn-examples`
+and `jitnn-llm` do not go to Maven Central.
+
+## Versions
+
+`develop`, and `main` once `develop` is merged into it, carry the next release's version with
+`-dev`, such as `0.2.0-dev`, as TornadoVM does. A run releases that version without `-dev`
+(`0.2.0`) unless `version` names another, then pushes the next minor version with `-dev`
+(`0.3.0-dev`) to `develop`, or `next version` if given. `develop` only moves forward: releasing
+`0.1.1` from `0.2.0-dev` leaves it at `0.2.0-dev`, and a pre-release such as `0.2.0-rc.1` leaves it
+alone. `scripts/ci/release-versions.sh` works the versions out; run it at the checkout's root to
+see what a run would do.
 
 ## The workflow's inputs
 
 | Input | Meaning |
 |---|---|
-| `version` | the version to release, such as `0.1.0` or `0.2.0-rc.1` (no leading `v`, no `-SNAPSHOT`) |
+| `version` | the version to release, such as `0.2.0` or `0.2.0-rc.1` (no leading `v`, no `-dev` or `-SNAPSHOT`). Empty: `main`'s version without `-dev` |
+| `next version` | the version `develop` moves to afterwards, such as `0.3.0-dev`. Empty: the next minor version with `-dev` |
 | `dry run` | build, test and sign only: nothing is uploaded, tagged or released |
 | `packages` | also publish to GitHub Packages |
 | `central` | `publish`: upload to Maven Central, wait for its checks, publish. `validate`: upload and wait for the checks, then stop, with nothing tagged or published anywhere. `skip`: leave Maven Central out |
@@ -74,7 +85,7 @@ These steps need the Beestream accounts and are done once.
 
 1. Merge `develop` into `main`.
 2. Optional: run the workflow with `dry run` ticked, to build, test and sign.
-3. Run it with the version and `central: publish`. Central usually shows the version on
+3. Run it with `central: publish`, and the version if not `main`'s without `-dev`. Central usually shows the version on
    [central.sonatype.com](https://central.sonatype.com/namespace/ai.beestream) within half an hour;
    `repo1.maven.org` and Maven's search can take a few hours longer.
 
@@ -93,4 +104,5 @@ GPG keyring:
 `./mvnw -Pcentral -DskipTests deploy` uploads to Maven Central, with the token in a `<server>`
 with id `central` in `~/.m2/settings.xml`. It leaves the deployment unpublished
 (`jitnn.central.autoPublish` is `false` unless set), so it can be dropped in the Portal. Run it on
-a release version only: the Portal does not take `-SNAPSHOT` versions this way.
+a release version only: a `-dev` version such as `0.2.0-dev` is not a snapshot to Maven, and the
+Portal would take it as a release.
