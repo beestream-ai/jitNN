@@ -22,7 +22,7 @@
     <parent>
         <groupId>ai.beestream</groupId>
         <artifactId>jitnn-parent</artifactId>
-        <version>0.2.0-dev</version>
+        <version>0.3.0-dev</version>
     </parent>
 
     <artifactId>jitnn-djl</artifactId>

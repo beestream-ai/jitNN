@@ -23,7 +23,7 @@
          modules jitNN runs on, not the parent's DJL and JUnit versions or its provided scopes. -->
     <groupId>ai.beestream</groupId>
     <artifactId>jitnn-bom</artifactId>
-    <version>0.2.0-dev</version>
+    <version>0.3.0-dev</version>
     <packaging>pom</packaging>
 
     <name>jitNN BOM</name>

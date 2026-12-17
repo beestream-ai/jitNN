@@ -22,7 +22,7 @@
 
     <groupId>ai.beestream</groupId>
     <artifactId>jitnn-parent</artifactId>
-    <version>0.2.0-dev</version>
+    <version>0.3.0-dev</version>
     <packaging>pom</packaging>
 
     <name>jitNN</name>
@@ -89,7 +89,7 @@
         <junit.version>5.10.1</junit.version>
         <djl.version>0.38.0</djl.version>
         <!-- reproducible jars: a fixed timestamp in every archive entry -->
-        <project.build.outputTimestamp>2026-11-08T00:00:00Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-17T15:13:49Z</project.build.outputTimestamp>
         <!-- Device for accelerator tests, as <driver>:<device> listed by the tornado devices command. -->
         <jitnn.test.device>0:0</jitnn.test.device>
         <jitnn.test.verbose>false</jitnn.test.verbose>
