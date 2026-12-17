@@ -137,7 +137,14 @@ public class JitnnNDManager extends BaseNDManager {
         Tensor t = Tensor.of(values, JitnnNDArray.dims(shape));
         // large arrays (datasets) stay on the device: an ordinary host tensor is uploaded by every
         // step that reads it, a persistent one once
-        return wrap((long) size * 4 >= PERSISTENT_BYTES ? Tensor.persistent(t) : t, dataType);
+        boolean persistent = (long) size * 4 >= PERSISTENT_BYTES;
+        JitnnNDArray array = wrap(persistent ? Tensor.persistent(t) : t, dataType);
+        if (!persistent && dataType == DataType.FLOAT64 && b instanceof DoubleBuffer d) {
+            double[] exact = new double[size];
+            d.get(0, exact, 0, size);
+            array.keepHost64(exact);
+        }
+        return array;
     }
 
     /** Arrays created from host data at least this large are kept in persistent device storage. */
@@ -287,5 +294,221 @@ public class JitnnNDManager extends BaseNDManager {
         @Override
         public void close() {
         }
+    }
+
+    // ---------------------------------------------------------------- sparse arrays (held dense)
+
+    private static float[] floats(Buffer data, int n) {
+        float[] v = new float[n];
+        ai.djl.ndarray.types.DataType type = ai.djl.ndarray.types.DataType.fromBuffer(data);
+        Buffer b = data.duplicate().rewind();
+        for (int i = 0; i < n; i++) {
+            v[i] = switch (type) {
+                case FLOAT64 -> (float) ((DoubleBuffer) b).get(i);
+                case INT32 -> ((IntBuffer) b).get(i);
+                case INT64 -> ((LongBuffer) b).get(i);
+                case FLOAT16 -> Float.float16ToFloat(((java.nio.ShortBuffer) b).get(i));
+                case INT8 -> ((java.nio.ByteBuffer) b).get(i);
+                default -> ((FloatBuffer) b).get(i);
+            };
+        }
+        return v;
+    }
+
+    private JitnnNDArray dense(float[] v, Shape shape, Buffer data, ai.djl.ndarray.types.SparseFormat fmt) {
+        DataType type = DataType.fromBuffer(data);
+        return wrap(onHost(() -> Tensor.of(v, JitnnNDArray.dims(shape))), type == DataType.FLOAT64 ? DataType.FLOAT32 : type).sparse(fmt);
+    }
+
+    @Override
+    public NDArray createCSR(Buffer data, long[] indptr, long[] indices, Shape shape) {
+        int cols = (int) shape.get(1);
+        float[] values = floats(data, indices.length);
+        float[] v = new float[(int) shape.size()];
+        for (int r = 0; r + 1 < indptr.length; r++) {
+            for (long k = indptr[r]; k < indptr[r + 1]; k++) {
+                v[r * cols + (int) indices[(int) k]] = values[(int) k];
+            }
+        }
+        return dense(v, shape, data, ai.djl.ndarray.types.SparseFormat.CSR);
+    }
+
+    @Override
+    public NDArray createRowSparse(Buffer data, Shape dataShape, long[] indices, Shape shape) {
+        int row = (int) (shape.size() / shape.get(0));
+        float[] values = floats(data, (int) dataShape.size());
+        float[] v = new float[(int) shape.size()];
+        for (int i = 0; i < indices.length; i++) {
+            System.arraycopy(values, i * row, v, (int) indices[i] * row, row);
+        }
+        return dense(v, shape, data, ai.djl.ndarray.types.SparseFormat.ROW_SPARSE);
+    }
+
+    @Override
+    public NDArray createCoo(Buffer data, long[][] indices, Shape shape) {
+        int n = indices[0].length;
+        float[] values = floats(data, n);
+        float[] v = new float[(int) shape.size()];
+        for (int k = 0; k < n; k++) {
+            int off = 0;
+            for (int d = 0; d < indices.length; d++) {
+                off = off * (int) shape.get(d) + (int) indices[d][k];
+            }
+            v[off] = values[k];
+        }
+        return dense(v, shape, data, ai.djl.ndarray.types.SparseFormat.COO);
+    }
+
+    // ---------------------------------------------------------------- sampling: shape = parameter shape + shape
+
+    /** The values of parameter {@code a} broadcast to {@code to}. */
+    private float[] params(NDArray a, Shape to) {
+        NDArray p = from(a);
+        return (p.getShape().equals(to) ? p : p.broadcast(to)).toType(DataType.FLOAT32, false).toFloatArray();
+    }
+
+    /** The shape two parameter arrays broadcast to. */
+    private static Shape broadcastShape(NDArray a, NDArray b) {
+        Shape x = a.getShape();
+        Shape y = b.getShape();
+        int r = Math.max(x.dimension(), y.dimension());
+        long[] d = new long[r];
+        for (int i = 0; i < r; i++) {
+            long p = i < r - x.dimension() ? 1 : x.get(i - (r - x.dimension()));
+            long q = i < r - y.dimension() ? 1 : y.get(i - (r - y.dimension()));
+            if (p != q && p != 1 && q != 1) {
+                throw new IllegalArgumentException("the parameter shapes " + x + " and " + y + " do not broadcast");
+            }
+            d[i] = p == 1 ? q : p;
+        }
+        return new Shape(d);
+    }
+
+    private static int[] sampleDims(Shape param, Shape shape) {
+        return JitnnNDArray.dims(param.addAll(shape));
+    }
+
+    @Override
+    public NDArray sampleNormal(NDArray mu, NDArray sigma) {
+        return sampleNormal(mu, sigma, new Shape());
+    }
+
+    @Override
+    public NDArray sampleNormal(NDArray mu, NDArray sigma, Shape shape) {
+        Shape ps = broadcastShape(mu, sigma);
+        float[] m = params(mu, ps);
+        float[] sd = params(sigma, ps);
+        int per = (int) shape.size();
+        long seed = seed();
+        float[] z = onHost(() -> Tensor.normal(seed, 0f, 1f, m.length * per)).toFloatArray();
+        for (int i = 0; i < z.length; i++) {
+            z[i] = m[i / per] + sd[i / per] * z[i];
+        }
+        return wrap(onHost(() -> Tensor.of(z, sampleDims(ps, shape))), DataType.FLOAT32);
+    }
+
+    @Override
+    public NDArray samplePoisson(NDArray lam) {
+        return samplePoisson(lam, new Shape());
+    }
+
+    @Override
+    public NDArray samplePoisson(NDArray lam, Shape shape) {
+        float[] l = params(lam, lam.getShape());
+        int per = (int) shape.size();
+        java.util.SplittableRandom r = new java.util.SplittableRandom(seed());
+        float[] v = new float[l.length * per];
+        for (int i = 0; i < v.length; i++) {
+            v[i] = poisson(r, l[i / per]);
+        }
+        return wrap(onHost(() -> Tensor.of(v, sampleDims(lam.getShape(), shape))), DataType.FLOAT32);
+    }
+
+    /** Knuth's method for small rates, Hormann's transformed rejection (PTRS) for large ones. */
+    static int poisson(java.util.SplittableRandom r, double lam) {
+        if (lam <= 0) {
+            return 0;
+        }
+        if (lam < 10) {
+            double limit = Math.exp(-lam);
+            double p = r.nextDouble();
+            int k = 0;
+            while (p > limit) {
+                p *= r.nextDouble();
+                k++;
+            }
+            return k;
+        }
+        double slam = Math.sqrt(lam);
+        double loglam = Math.log(lam);
+        double b = 0.931 + 2.53 * slam;
+        double a = -0.059 + 0.02483 * b;
+        double invalpha = 1.1239 + 1.1328 / (b - 3.4);
+        double vr = 0.9277 - 3.6224 / (b - 2);
+        while (true) {
+            double u = r.nextDouble() - 0.5;
+            double v = r.nextDouble();
+            double us = 0.5 - Math.abs(u);
+            long k = (long) Math.floor((2 * a / us + b) * u + lam + 0.43);
+            if (us >= 0.07 && v <= vr) {
+                return (int) k;
+            }
+            if (k < 0 || (us < 0.013 && v > us)) {
+                continue;
+            }
+            if (Math.log(v) + Math.log(invalpha) - Math.log(a / (us * us) + b) <= -lam + k * loglam - JitnnNDArray.lgamma(k + 1.0)) {
+                return (int) k;
+            }
+        }
+    }
+
+    @Override
+    public NDArray sampleGamma(NDArray alpha, NDArray beta) {
+        return sampleGamma(alpha, beta, new Shape());
+    }
+
+    @Override
+    public NDArray sampleGamma(NDArray alpha, NDArray beta, Shape shape) {
+        Shape ps = broadcastShape(alpha, beta);
+        float[] k = params(alpha, ps);
+        float[] theta = params(beta, ps);
+        int per = (int) shape.size();
+        java.util.SplittableRandom r = new java.util.SplittableRandom(seed());
+        float[] v = new float[k.length * per];
+        for (int i = 0; i < v.length; i++) {
+            v[i] = (float) (gamma(r, k[i / per]) * theta[i / per]);
+        }
+        return wrap(onHost(() -> Tensor.of(v, sampleDims(ps, shape))), DataType.FLOAT32);
+    }
+
+    /** Marsaglia and Tsang's method; shape below 1 is boosted by U^(1/shape). */
+    static double gamma(java.util.SplittableRandom r, double shape) {
+        if (shape <= 0) {
+            return 0;
+        }
+        if (shape < 1) {
+            return gamma(r, shape + 1) * Math.pow(r.nextDouble(), 1 / shape);
+        }
+        double d = shape - 1.0 / 3;
+        double c = 1 / Math.sqrt(9 * d);
+        while (true) {
+            double x;
+            double v;
+            do {
+                x = normal(r);
+                v = 1 + c * x;
+            } while (v <= 0);
+            v = v * v * v;
+            double u = r.nextDouble();
+            if (u < 1 - 0.0331 * x * x * x * x || Math.log(u) < 0.5 * x * x + d * (1 - v + Math.log(v))) {
+                return d * v;
+            }
+        }
+    }
+
+    private static double normal(java.util.SplittableRandom r) {
+        double u1 = 1 - r.nextDouble();
+        double u2 = r.nextDouble();
+        return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
     }
 }

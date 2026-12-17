@@ -621,6 +621,7 @@ integer array with a floating scalar gives FLOAT32, as in PyTorch. Operators jit
 engine named by `-Djitnn.djl.fallback`, when it is on the class path. DJL's examples (`TrainMnist`,
 `TrainResnetWithCifar10`, `ImageClassification`, `YoloDetection`) run unchanged; performance
 results are in [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).
+[DJL.md](DJL.md) covers the setup, the options and the open limitations.
 
 ## Custom operators
 
