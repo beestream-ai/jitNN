@@ -70,7 +70,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 | `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is on the class path) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](EXAMPLES.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
-| `jitnn-all` | every module except `jitnn-llm` in one jar: `jitnn-<version>-metal.jar`, `-cuda.jar` and `-opencl.jar` with TornadoVM for one backend inside, run with `java` alone; `jitnn-<version>.jar` without TornadoVM, for a TornadoVM SDK. Each [release](https://github.com/beestream-ai/jitNN/releases) ships all four |
+| `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) from 0.1.1 on ships it (0.1.0 shipped one per backend instead) |
 
 ## Where it runs
 
@@ -87,7 +87,8 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 
 The backend is `tornado` when a TornadoVM runtime is present, else `cpu` when the JVM runs with
 `--add-modules jdk.incubator.vector`, else `reference`; `-Djitnn.backend` overrides it. Pick the
-TornadoVM device with `-Djitnn.device=<driver>:<device>` (the
+TornadoVM device with `-Djitnn.device=<driver>:<device>`; by default it is a Metal device, else a CUDA
+one, else a HIP one (AMD), else an OpenCL one (the
 [device query](INSTALL.md#tornadovm-from-maven-central) lists them, or `tornado --devices` with an SDK).
 
 ## Quick start
@@ -96,14 +97,16 @@ You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit
 Maven Central like any library: there is no TornadoVM SDK to install. [INSTALL.md](INSTALL.md)
 has the details.
 
-Without a build tool: take the one jar for your backend, `jitnn-0.1.0-metal.jar`, `-cuda.jar` or
-`-opencl.jar` (every module but `jitnn-llm`, and TornadoVM), from the
-[releases page](https://github.com/beestream-ai/jitNN/releases), and run your program with it:
+Without a build tool: take the one jar, `jitnn-<version>.jar` (every module but `jitnn-llm`, and
+TornadoVM with every backend), from the [releases page](https://github.com/beestream-ai/jitNN/releases),
+and run your program with it, on any machine:
 
 ```bash
-javac -cp jitnn-0.1.0-metal.jar Hello.java
-java --enable-native-access=ALL-UNNAMED -cp jitnn-0.1.0-metal.jar:. Hello      # on the GPU, device 0:0
+javac -cp jitnn-<version>.jar Hello.java
+java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else HIP, else OpenCL
 ```
+
+jitNN 0.1.0 has one jar per backend instead, `jitnn-0.1.0-metal.jar`, `-cuda.jar` or `-opencl.jar`.
 
 [INSTALL.md](INSTALL.md#the-one-jar-without-a-build-tool) has a `Hello.java` to try and the details.
 

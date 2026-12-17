@@ -8,10 +8,11 @@ code that runs on jitNN unchanged). Each downloads its data on first use and pri
 
 The examples run against a released jitNN jar, `jitnn-<version>.jar` from the
 [releases page](https://github.com/beestream-ai/jitNN/releases): no Maven build. `run.sh` downloads
-it once into `~/.jitnn/releases`, compiles the examples against it and runs one on TornadoVM: the
-SDK in `TORNADOVM_HOME` or, with none set, TornadoVM's jars from Maven Central, which `run.sh`
-fetches once into `~/.jitnn/tornadovm` (no SDK to install; see
-[TornadoVM from Maven Central](../docs/INSTALL.md#tornadovm-from-maven-central)):
+it once into `~/.jitnn/releases`, compiles the examples against it and runs one on the TornadoVM
+inside it, which has every backend: nothing else to install. For a jar without TornadoVM inside
+(jitNN 0.1.0's `jitnn-0.1.0.jar`, or a build from source), TornadoVM is the SDK in `TORNADOVM_HOME`
+or, with none set, TornadoVM's jars from Maven Central, which `run.sh` fetches once into
+`~/.jitnn/tornadovm` (see [TornadoVM from Maven Central](../docs/INSTALL.md#tornadovm-from-maven-central)):
 
 ```bash
 git clone https://github.com/beestream-ai/jitNN && cd jitNN
@@ -23,9 +24,9 @@ jitnn-examples/run.sh Gpt2TextGeneration "The meaning of life is" 80
 - The release is this checkout's version when it is a release (a `v*` tag), else the newest one on
   GitHub; `JITNN_VERSION=0.1.0` picks one, `JITNN_JAR=<file>` uses a jar you have.
   `git clone --branch v0.1.0` gives the examples as they were for that release.
-- Without an SDK, the backend is Metal on Apple silicon, CUDA where `nvidia-smi` runs and OpenCL
-  elsewhere; `TORNADOVM_BACKEND=opencl` picks one, `TORNADOVM_VERSION` another TornadoVM. With an
-  SDK (`sdk install tornadovm 8.3.0-jdk22plus-metal`, or `...-cuda`, `...-opencl`), `run.sh` uses it.
+- The device is a Metal one on Apple silicon, else a CUDA one, else a HIP one, else an OpenCL one;
+  `JAVA_OPTS=-Djitnn.device=<driver>:<device>` picks another. For a jar without TornadoVM inside and
+  no SDK, `TORNADOVM_BACKEND=opencl` picks the backend fetched, `TORNADOVM_VERSION` another TornadoVM.
 - `JITNN_FROM_SOURCE=1` runs against this checkout's own build instead (`./mvnw install -DskipTests`
   first).
 - `djl.TrainMnistDjl` also needs DJL: its jars are resolved once with the Maven wrapper.

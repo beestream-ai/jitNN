@@ -16,19 +16,20 @@
 #   e.g. jitnn-examples/run.sh MnistMlp 3, or jitnn-examples/run.sh djl.TrainMnistDjl
 # Runs one example on TornadoVM against a released jitNN jar, jitnn-<version>.jar: no build needed.
 # The jar is downloaded once into ~/.jitnn/releases and the examples are compiled against it once.
-# TornadoVM is the SDK in TORNADOVM_HOME or, when that is not set, TornadoVM's jars from Maven Central,
-# fetched once into ~/.jitnn/tornadovm and put on the class path: no SDK needed.
+# The jar has TornadoVM inside, with every backend: nothing else to install. For a jar without it (a
+# build from source, or a release before TornadoVM went inside), TornadoVM is the SDK in TORNADOVM_HOME
+# or, when that is not set, TornadoVM's jars from Maven Central, fetched once into ~/.jitnn/tornadovm.
 #   JITNN_VERSION        the release (default: this checkout's version when it is a release, else
 #                        the newest release on GitHub)
-#   JITNN_JAR            a jitnn-<version>.jar to use instead of downloading one; a per-backend
-#                        jitnn-<version>-metal.jar, -cuda.jar or -opencl.jar runs on the TornadoVM inside it
+#   JITNN_JAR            a jitnn-<version>.jar to use instead of downloading one
 #   JITNN_FROM_SOURCE=1  use this checkout's own build instead (./mvnw install -DskipTests first)
-#   JAVA_OPTS            JVM flags, such as -Djitnn.device=1:0 or -Djitnn.backend=cpu
+#   JAVA_OPTS            JVM flags, such as -Djitnn.device=1:0 or -Djitnn.backend=cpu (the default device
+#                        is a Metal one, else a CUDA one, else a HIP one, else OpenCL's)
 #   JITNN_DEVICE_MEMORY  TornadoVM's device-memory budget (default 12GB)
-#   TORNADOVM_HOME       a TornadoVM SDK (default: none, TornadoVM from Maven Central)
-#   TORNADOVM_BACKEND    without an SDK, the backend: metal, cuda or opencl (default: metal on Apple
+#   TORNADOVM_HOME       for a jar without TornadoVM, a TornadoVM SDK (default: none, Maven Central)
+#   TORNADOVM_BACKEND    for a jar without TornadoVM and no SDK, the backend: metal, cuda or opencl (default: metal on Apple
 #                        silicon, cuda where nvidia-smi runs, else opencl)
-#   TORNADOVM_VERSION    without an SDK, the TornadoVM version (default: the one the jitNN jar was built
+#   TORNADOVM_VERSION    for a jar without TornadoVM and no SDK, the TornadoVM version (default: the one the jitNN jar was built
 #                        against, from its manifest; for a build from source or an older jar, the pom's)
 # djl.TrainMnistDjl also needs DJL: its jars are resolved once with the Maven wrapper.
 set -e
@@ -45,6 +46,33 @@ fi
 example=$1
 shift
 cache=${JITNN_CACHE:-$HOME/.jitnn}
+
+# Reads a jar with unzip, else with the JDK's jar tool: true when jar $1 holds entry $2
+jar_has() {
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -l "$1" "$2" >/dev/null 2>&1
+    elif command -v jar >/dev/null 2>&1; then
+        jar tf "$1" | grep -x "$2" >/dev/null
+    else
+        echo "run.sh reads $(basename "$1") with unzip or the JDK's jar tool: put one on the PATH" >&2; exit 1
+    fi
+}
+
+# prints entry $2 of jar $1 (nothing when it has none)
+jar_entry() {
+    if command -v unzip >/dev/null 2>&1; then
+        unzip -p "$1" "$2" 2>/dev/null || true
+    elif command -v jar >/dev/null 2>&1; then
+        local dir file
+        dir=$(mktemp -d)
+        file=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+        (cd "$dir" && jar xf "$file" "$2") 2>/dev/null || true
+        cat "$dir/$2" 2>/dev/null || true
+        rm -rf "$dir"
+    else
+        echo "run.sh reads $(basename "$1") with unzip or the JDK's jar tool: put one on the PATH" >&2; exit 1
+    fi
+}
 
 # The jitNN jar, unless built from source: JITNN_JAR, or a release downloaded once
 jar=""
@@ -71,13 +99,15 @@ if [ "${JITNN_FROM_SOURCE:-0}" != 1 ]; then
             mv "$jar.part" "$jar"
         fi
     fi
-    # a per-backend one jar (jitnn-<version>-metal.jar, -cuda.jar or -opencl.jar) has TornadoVM inside
-    case $version in *-metal|*-cuda|*-opencl) bundled=${version##*-}; version=${version%-*} ;; esac
+    # older releases had a jar per backend: jitnn-<version>-metal.jar, -cuda.jar, -opencl.jar
+    case $version in *-metal|*-cuda|*-opencl) version=${version%-*} ;; esac
+    # TornadoVM inside the jar: every backend in jitnn-<version>.jar, one in an older per-backend jar
+    if jar_has "$jar" uk/ac/manchester/tornado/runtime/TornadoCoreRuntime.class; then bundled=1; fi
 fi
 
 if [ -n "$bundled" ]; then
     # TornadoVM is inside the jar: nothing to fetch, and an SDK would put a second copy next to it
-    [ -z "${TORNADOVM_HOME:-}" ] || echo "$(basename "$jar") has TornadoVM ($bundled) inside: TORNADOVM_HOME is not used" >&2
+    [ -z "${TORNADOVM_HOME:-}" ] || echo "$(basename "$jar") has TornadoVM inside: TORNADOVM_HOME is not used" >&2
     tvm_jars=""
     launch=(--enable-native-access=ALL-UNNAMED)
     tvm_cp=""
@@ -92,7 +122,7 @@ elif [ -z "${TORNADOVM_HOME:-}" ]; then
     # the TornadoVM the jitNN jar was built against (its manifest), else this checkout's
     tvm_version=${TORNADOVM_VERSION:-}
     if [ -z "$tvm_version" ] && [ -n "$jar" ]; then
-        tvm_version=$(unzip -p "$jar" META-INF/MANIFEST.MF 2>/dev/null | tr -d '\r' | sed -n 's/^TornadoVM-Version: *//p')
+        tvm_version=$(jar_entry "$jar" META-INF/MANIFEST.MF | tr -d '\r' | sed -n 's/^TornadoVM-Version: *//p')
     fi
     if [ -z "$tvm_version" ]; then
         tvm_version=$(sed -n 's:.*<tornadovm.version>\(.*\)</tornadovm.version>.*:\1:p' "$root/pom.xml" | head -1)
@@ -148,7 +178,7 @@ if [ "${JITNN_FROM_SOURCE:-0}" = 1 ]; then
     # TornadoVM from Maven Central: its jars come from $tvm_jars, not from the build's class path
     [ -z "$tvm_cp" ] || cp=$(tr ':' '\n' <<< "$cp" | grep -v '/io/github/beehive-lab/' | paste -sd: -)
 else
-    # TornadoVM's API to compile against: in the jar itself for a per-backend jar
+    # TornadoVM's API to compile against: in the jar itself when TornadoVM is inside
     api=""
     [ -z "$tvm_jars" ] || api=$(ls "$tvm_jars"/tornado-api-*.jar | head -1)
     extra=""

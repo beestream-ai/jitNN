@@ -229,7 +229,7 @@ public final class JitnnConfig {
     public static final Option<String> BACKEND = choice("jitnn.backend", null, RUNTIME, "`tornado` with a TornadoVM runtime, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference`", new String[] { "tornado", "cpu", "reference" }, "where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time)");
 
     /** {@code jitnn.device}. */
-    public static final Option<String> DEVICE = string("jitnn.device", "", RUNTIME, "TornadoVM's default device", "`<driver>:<device>`, as listed by `tornado --devices`");
+    public static final Option<String> DEVICE = string("jitnn.device", "", RUNTIME, "a Metal device, else a CUDA one, else a HIP one, else TornadoVM's default device (with several drivers, not TornadoVM's own default, OpenCL's `0:0`)", "`<driver>:<device>`, as listed by `tornado --devices`");
 
     /** {@code jitnn.concurrency}. */
     public static final Option<Integer> CONCURRENCY = integer("jitnn.concurrency", 1, RUNTIME, "`1`", "concurrent execution slots, each with its own plans and device buffers (weights included); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot");

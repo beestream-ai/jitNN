@@ -41,8 +41,7 @@ tasks compiled into plans.
 ## Requirements
 
 - **TornadoVM** 8.3.0 (or 8.1.0, without the fused epilogues) with the CUDA or Metal backend, and
-  the backend's library modules: in the one jar for the backend (`jitnn-<version>-cuda.jar`,
-  `-metal.jar`), as Maven dependencies
+  the backend's library modules: in the one jar (`jitnn-<version>.jar`), as Maven dependencies
   ([TornadoVM from Maven Central](INSTALL.md#tornadovm-from-maven-central)), or in a TornadoVM SDK.
   It loads the newest CUDA libraries first, which Blackwell GPUs (RTX 50 series) need: cuBLAS 12.0,
   found first on many systems, has no kernels for them.
