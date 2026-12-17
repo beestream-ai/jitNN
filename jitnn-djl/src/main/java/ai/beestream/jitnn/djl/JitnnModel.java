@@ -15,9 +15,14 @@
  */
 package ai.beestream.jitnn.djl;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
@@ -36,12 +41,23 @@ import ai.djl.util.Pair;
 import ai.beestream.jitnn.onnx.OnnxSession;
 
 /**
- * A DJL model on jitNN. {@code load} reads an ONNX file ({@code <prefix>.onnx} in the model
- * directory, the file itself, or the directory's only {@code .onnx} file) through jitnn-onnx; the
- * option {@code "fp16" = "true"} runs its products in half precision. A model whose block was set
- * in Java loads DJL's own parameter files instead.
+ * A DJL model on jitNN. {@code load} picks the format from the files it is given:
+ * <ul>
+ * <li>ONNX ({@code <prefix>.onnx} in the model directory, a {@code .onnx} file, or the directory's
+ * only {@code .onnx} file), through jitnn-onnx;</li>
+ * <li>a TensorFlow SavedModel (a directory with {@code saved_model.pb}) or a frozen GraphDef
+ * ({@code <prefix>.pb}, a {@code .pb} file, or the directory's only {@code .pb} file), through
+ * jitnn-tf, which must be on the class path; the option {@code "signature"} names the SavedModel's
+ * signature ({@code serving_default} by default);</li>
+ * <li>DJL's own parameter files, for a model whose block was set in Java.</li>
+ * </ul>
+ * {@code load(InputStream)} reads an ONNX model, or DJL parameters for a model with a block. The option
+ * {@code "fp16" = "true"} runs an ONNX or TensorFlow model's products in half precision. TorchScript,
+ * MXNet, TensorFlow Lite and GGUF files fail with an error that says how to export them to ONNX.
  */
 public final class JitnnModel extends BaseModel {
+
+    private static final byte[] DJL_MAGIC = "DJL@".getBytes(StandardCharsets.US_ASCII);
 
     JitnnModel(String name, Device device) {
         super(name);
@@ -61,9 +77,41 @@ public final class JitnnModel extends BaseModel {
             wasLoaded = true;
             return;
         }
-        Path file = onnxFile(modelPath, prefix);
-        boolean half = options != null && Boolean.parseBoolean(String.valueOf(options.get("fp16")));
-        block = new JitnnSymbolBlock((JitnnNDManager) manager, OnnxSession.load(file, half));
+        block = new JitnnSymbolBlock((JitnnNDManager) manager, session(modelPath, prefix, options));
+        wasLoaded = true;
+    }
+
+    /**
+     * Reads DJL parameters into the model's block when it has one, and an ONNX model otherwise. The
+     * stream is read to its end.
+     */
+    @Override
+    public void load(InputStream is, Map<String, ?> options) throws IOException, MalformedModelException {
+        BufferedInputStream in = new BufferedInputStream(is);
+        in.mark(DJL_MAGIC.length);
+        boolean djl = Arrays.equals(DJL_MAGIC, in.readNBytes(DJL_MAGIC.length));
+        in.reset();
+        if (block != null) {
+            if (!djl || !readParameters(in, options)) {
+                throw new MalformedModelException("not a DJL parameter file: a model with a block loads DJL parameters");
+            }
+            wasLoaded = true;
+            return;
+        }
+        if (djl) {
+            throw new MalformedModelException("DJL parameters need the model's block: set it with Model.setBlock before loading them");
+        }
+        Path tmp = Files.createTempFile("jitnn-model", ".onnx");
+        try {
+            Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+            block = new JitnnSymbolBlock((JitnnNDManager) manager, OnnxSession.load(tmp, half(options)));
+        } finally {
+            try {
+                Files.deleteIfExists(tmp);
+            } catch (IOException e) {
+                tmp.toFile().deleteOnExit();
+            }
+        }
         wasLoaded = true;
     }
 
@@ -101,20 +149,109 @@ public final class JitnnModel extends BaseModel {
         return new Trainer(this, config);
     }
 
-    private Path onnxFile(Path modelPath, String prefix) throws IOException {
-        if (Files.isRegularFile(modelPath)) {
-            return modelPath;
-        }
-        Path named = modelDir.resolve(prefix.endsWith(".onnx") ? prefix : prefix + ".onnx");
-        if (Files.isRegularFile(named)) {
-            return named;
-        }
-        try (Stream<Path> files = Files.list(modelDir)) {
-            List<Path> onnx = files.filter(p -> p.toString().endsWith(".onnx")).toList();
-            if (onnx.size() == 1) {
-                return onnx.get(0);
+    private static boolean half(Map<String, ?> options) {
+        return options != null && Boolean.parseBoolean(String.valueOf(options.get("fp16")));
+    }
+
+    private static String signature(Map<String, ?> options) {
+        if (options != null) {
+            for (String key : new String[] { "signature", "SignatureDefKey" }) {
+                if (options.get(key) != null) {
+                    return String.valueOf(options.get(key));
+                }
             }
-            throw new IOException("no " + prefix + ".onnx in " + modelDir + (onnx.isEmpty() ? "" : ", and several other .onnx files: " + onnx));
+        }
+        return "serving_default";
+    }
+
+    /** The session for the model at {@code modelPath}, read in the format its files are in. */
+    private OnnxSession session(Path modelPath, String prefix, Map<String, ?> options) throws IOException {
+        Path file = Files.isRegularFile(modelPath) ? modelPath : modelFile(prefix);
+        String name = file.getFileName().toString();
+        if (name.equals("saved_model.pb")) {
+            return tensorFlow(file.toAbsolutePath().getParent(), options);
+        }
+        if (name.endsWith(".pb")) {
+            return tensorFlow(file, options);
+        }
+        rejectUnsupported(file);
+        if (name.endsWith(".params")) {
+            throw noBlock(List.of(file));
+        }
+        return OnnxSession.load(file, half(options));
+    }
+
+    private IOException noBlock(List<Path> params) {
+        return new IOException("found DJL parameter files " + params + " in " + modelDir
+                + " but no block: set the model's block (Model.setBlock, or a block factory in Criteria) before loading them");
+    }
+
+    private static OnnxSession tensorFlow(Path path, Map<String, ?> options) throws IOException {
+        if (!TfLoader.available()) {
+            throw new UnsupportedOperationException("loading the TensorFlow model " + path + " needs ai.beestream:jitnn-tf on the class path");
+        }
+        return TfLoader.load(path, signature(options), half(options));
+    }
+
+    /**
+     * The model file in the model directory: {@code <prefix>.onnx}, then a SavedModel's
+     * {@code saved_model.pb}, then {@code <prefix>.pb}, then the only {@code .onnx} or {@code .pb} file.
+     */
+    private Path modelFile(String prefix) throws IOException {
+        for (String candidate : new String[] { prefix.endsWith(".onnx") ? prefix : prefix + ".onnx", "saved_model.pb", prefix + ".pb" }) {
+            Path p = modelDir.resolve(candidate);
+            if (Files.isRegularFile(p)) {
+                return p;
+            }
+        }
+        List<Path> files;
+        try (Stream<Path> list = Files.list(modelDir)) {
+            files = list.filter(Files::isRegularFile).sorted().toList();
+        }
+        List<Path> onnx = withSuffix(files, ".onnx");
+        List<Path> pb = withSuffix(files, ".pb");
+        if (onnx.size() == 1) {
+            return onnx.get(0);
+        }
+        if (onnx.isEmpty() && pb.size() == 1) {
+            return pb.get(0);
+        }
+        if (onnx.size() > 1) {
+            throw new IOException("no " + prefix + ".onnx in " + modelDir + ", and several other .onnx files: " + onnx);
+        }
+        for (Path f : files) {
+            rejectUnsupported(f);
+        }
+        List<Path> params = withSuffix(files, ".params");
+        if (!params.isEmpty()) {
+            throw noBlock(params);
+        }
+        throw new IOException("no model in " + modelDir + ": jitNN loads " + prefix + ".onnx or another single .onnx file, "
+                + "a TensorFlow SavedModel (saved_model.pb) or a frozen GraphDef (.pb), or DJL parameters into a block set in Java");
+    }
+
+    private static List<Path> withSuffix(List<Path> files, String suffix) {
+        return files.stream().filter(p -> p.getFileName().toString().endsWith(suffix)).toList();
+    }
+
+    /** Fails with an explanation for the formats jitNN does not read, and names the way to ONNX. */
+    private static void rejectUnsupported(Path file) {
+        String name = file.getFileName().toString();
+        if (name.endsWith(".pt") || name.endsWith(".pth") || name.endsWith(".torchscript")) {
+            throw new UnsupportedOperationException("TorchScript models (" + file + ") do not run on jitNN: export the model to ONNX "
+                    + "with torch.onnx.export and load the .onnx file");
+        }
+        if (name.endsWith("-symbol.json")) {
+            throw new UnsupportedOperationException("MXNet models (" + file + ") do not run on jitNN: export the model to ONNX "
+                    + "with mxnet.onnx.export_model and load the .onnx file");
+        }
+        if (name.endsWith(".tflite")) {
+            throw new UnsupportedOperationException("TensorFlow Lite models (" + file + ") do not run on jitNN: load the SavedModel "
+                    + "they were converted from, or export it to ONNX with tf2onnx");
+        }
+        if (name.endsWith(".gguf")) {
+            throw new UnsupportedOperationException("GGUF files (" + file + ") hold weights without a graph, so they do not load as "
+                    + "a DJL model: read them with jitnn-gguf, run language models with jitnn-llm, or export the model to ONNX");
         }
     }
 }
