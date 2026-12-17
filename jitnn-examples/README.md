@@ -22,8 +22,8 @@ jitnn-examples/run.sh Gpt2TextGeneration "The meaning of life is" 80
 ```
 
 - The release is this checkout's version when it is a release (a `v*` tag), else the newest one on
-  GitHub; `JITNN_VERSION=0.1.0` picks one, `JITNN_JAR=<file>` uses a jar you have.
-  `git clone --branch v0.1.0` gives the examples as they were for that release.
+  GitHub; `JITNN_VERSION=0.2.0` picks one, `JITNN_JAR=<file>` uses a jar you have.
+  `git clone --branch v0.2.0` gives the examples as they were for that release.
 - The device is a Metal one on Apple silicon, else a CUDA one, else a HIP one, else an OpenCL one;
   `JAVA_OPTS=-Djitnn.device=opencl` (or `cuda:1`, or `<driver>:<device>`) picks another, and
   `java -jar <the jar>` lists them. For a jar without TornadoVM inside and

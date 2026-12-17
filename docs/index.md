@@ -120,7 +120,7 @@ javac -cp jitnn-<version>.jar Hello.java
 java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else HIP, else OpenCL
 ```
 
-jitNN 0.1.0 has one jar per backend instead, `jitnn-0.1.0-metal.jar`, `-cuda.jar` or `-opencl.jar`.
+jitNN 0.1.0 had one jar per backend instead, `jitnn-0.1.0-metal.jar`, `-cuda.jar` or `-opencl.jar`.
 
 [INSTALL.md](INSTALL.md#the-one-jar-without-a-build-tool) has a `Hello.java` to try and the details.
 

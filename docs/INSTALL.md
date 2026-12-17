@@ -176,7 +176,7 @@ modules without versions, so they always match:
         <dependency>
             <groupId>ai.beestream</groupId>
             <artifactId>jitnn-bom</artifactId>
-            <version>0.1.0</version>
+            <version>0.2.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -200,7 +200,7 @@ machine: a backend whose driver is not installed there is listed with no devices
 
 ```bash
 ./mvnw install -DskipTests       # writes jitnn-all/target/jitnn-<version>.jar
-VERSION=$(./mvnw -q help:evaluate -Dexpression=project.version -DforceStdout)   # 0.2.0-dev on develop
+VERSION=$(./mvnw -q help:evaluate -Dexpression=project.version -DforceStdout)   # 0.3.0-dev on develop
 JAR=jitnn-all/target/jitnn-$VERSION.jar
 ```
 
@@ -271,10 +271,10 @@ an SDK, such as a TornadoVM `develop` build, use the modules from Maven or from 
 #### Making a release
 
 Maintainers release from the Actions tab: Release > Run workflow. `develop` and `main` carry the
-next version with `-dev` (for example `0.2.0-dev`), and the run releases it without `-dev` unless
-given another. It sets that version on a commit of its own and tags it `v0.2.0`, runs the tests,
+next version with `-dev` (for example `0.3.0-dev`), and the run releases it without `-dev` unless
+given another. It sets that version on a commit of its own and tags it `v0.3.0`, runs the tests,
 publishes the modules and the BOM to Maven Central and GitHub Packages, creates the GitHub release
-and moves `develop` to the next version (`0.3.0-dev`). "Dry run" stops after building, testing and
+and moves `develop` to the next version (`0.4.0-dev`). "Dry run" stops after building, testing and
 signing.
 [RELEASING.md](RELEASING.md) covers the Maven Central setup and the workflow's options.
 
