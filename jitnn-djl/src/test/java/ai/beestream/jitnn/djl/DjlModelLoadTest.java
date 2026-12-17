@@ -48,8 +48,10 @@ import org.junit.jupiter.api.io.TempDir;
 /** {@code Model.load} on jitNN: the formats it reads, streams, and the errors for the formats it does not. */
 class DjlModelLoadTest {
 
-    private static final Path ONNX = Path.of("../jitnn-onnx/src/test/resources/onnx/torch_cnn.onnx");
-    private static final Path TF = Path.of("../jitnn-tf/src/test/resources/tf");
+    /** The repository root, found from this module's compiled test classes, whatever the working directory. */
+    private static final Path ROOT = root();
+    private static final Path ONNX = ROOT.resolve("jitnn-onnx/src/test/resources/onnx/torch_cnn.onnx");
+    private static final Path TF = ROOT.resolve("jitnn-tf/src/test/resources/tf");
 
     @TempDir
     Path tmp;
@@ -174,6 +176,54 @@ class DjlModelLoadTest {
         try (Model model = Model.newInstance("none")) {
             IOException e = assertThrows(IOException.class, () -> model.load(tmp));
             assertTrue(e.getMessage().contains("SavedModel"), e.getMessage());
+        }
+    }
+
+    @Test
+    void loadsAFrozenGraphDefFromAStream() throws Exception {
+        Path file = TF.resolve("mlp_frozen.pb");
+        float[] x = Tensor.uniform(9, -1, 1, 3, 12).toFloatArray();
+        float[] expected;
+        try (TfModel direct = TfModel.load(file)) {
+            expected = direct.run(Map.of(direct.inputNames().get(0), Tensor.of(x, 3, 12))).values().iterator().next().toFloatArray();
+        }
+        try (Model model = Model.newInstance("frozen"); InputStream in = Files.newInputStream(file)) {
+            model.load(in);
+            assertArrayEquals(expected, predict(model, x, new Shape(3, 12)), 1e-5f);
+        }
+    }
+
+    @Test
+    void anUnknownStreamSaysWhatLoads() {
+        try (Model model = Model.newInstance("junk")) {
+            MalformedModelException e = assertThrows(MalformedModelException.class,
+                    () -> model.load(new ByteArrayInputStream(new byte[] { 0x0a, 0x7f, 1, 2, 3 })));
+            assertTrue(e.getMessage().contains("GraphDef"), e.getMessage());
+        }
+    }
+
+    @Test
+    void aSavedModelNextToOnnxFilesIsAmbiguous() throws IOException {
+        Files.write(tmp.resolve("saved_model.pb"), new byte[16]);
+        Files.write(tmp.resolve("exported.onnx"), new byte[16]);
+        try (Model model = Model.newInstance("classifier")) {
+            IOException e = assertThrows(IOException.class, () -> model.load(tmp));
+            assertTrue(e.getMessage().contains("saved_model.pb") && e.getMessage().contains("exported.onnx"), e.getMessage());
+        }
+    }
+
+    private static Path root() {
+        try {
+            Path dir = Path.of(DjlModelLoadTest.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toAbsolutePath();
+            while (dir != null && !Files.isDirectory(dir.resolve("jitnn-tf"))) {
+                dir = dir.getParent();
+            }
+            if (dir == null) {
+                throw new IllegalStateException("cannot find the repository root above " + DjlModelLoadTest.class.getProtectionDomain().getCodeSource());
+            }
+            return dir;
+        } catch (java.net.URISyntaxException e) {
+            throw new IllegalStateException(e);
         }
     }
 

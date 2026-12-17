@@ -34,7 +34,7 @@ Five layers of checks run on the host and on every device.
    | `OnnxGoldenTest`, `OnnxGoldenAccelTest` | ONNX models against ONNX Runtime's outputs (`scripts/onnx/onnx_goldens.py`) |
    | `TfGoldenTest`, `TfGoldenAccelTest` | TensorFlow SavedModels (MLP, CNN, transformer block, operator mix) and a frozen GraphDef against TensorFlow (`scripts/tf/tf_goldens.py`) |
    | `DjlEngineTest`, `DjlEngineAccelTest` | DJL programs as DJL users write them (MLPs with Adam and SGD, a CNN with BatchNorm, an LSTM, NDArray semantics, ONNX through `Model.load`) on the reference, then step by step against it on a device |
-   | `DjlModelLoadTest` | DJL's `Model.load` on ONNX (from a path and a stream), TensorFlow SavedModels and GraphDefs, and DJL parameter files, against the models run directly; the errors for TorchScript, MXNet and GGUF files |
+   | `DjlModelLoadTest` | DJL's `Model.load` on ONNX and frozen GraphDefs (from a path and a stream), TensorFlow SavedModels, and DJL parameter files, against the models run directly; the errors for TorchScript, MXNet and GGUF files |
    | `NativeAccelTest` | with `-Djitnn.native`: every operator that calls a vendor library, forward and backward, and the fallback on shapes the libraries cannot take |
    | `HalfInferenceAccelTest` | FP16 inference (`Autocast.enableHalf`: encoder blocks, attention) against the FP32 host reference, with or without vendor libraries |
    | `FusionAccelTest` | fused inference (convolution + BatchNorm, residual add + ReLU, linear + GELU) against the unfused host reference |

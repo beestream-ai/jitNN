@@ -636,7 +636,10 @@ results are in [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchm
 
 `jitnn-tf` is an optional dependency of `jitnn-djl`: add it to load TensorFlow models. The option
 `"fp16" = "true"` runs an ONNX or TensorFlow model's products in half precision.
-`Model.load(InputStream)` reads an ONNX model, or DJL parameters into the model's block.
+`Model.load(InputStream)` reads an ONNX model or a frozen GraphDef, or DJL parameters into the
+model's block; SavedModels are directories, so they load from a path only. A directory with both
+`saved_model.pb` and `.onnx` files not named after the model is refused as ambiguous: pass the file
+to load.
 TorchScript (`.pt`), MXNet (`-symbol.json`), TensorFlow Lite and GGUF files fail with an error that
 names the way forward: export the model to ONNX (`torch.onnx.export`, `mxnet.onnx.export_model`,
 `tf2onnx`) and load the `.onnx` file. GGUF files hold weights without a graph; run them with
