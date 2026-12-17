@@ -40,6 +40,13 @@
             <artifactId>jitnn-onnx</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <!-- Model.load reads TensorFlow models when jitnn-tf is on the class path -->
+        <dependency>
+            <groupId>ai.beestream</groupId>
+            <artifactId>jitnn-tf</artifactId>
+            <version>${project.version}</version>
+            <optional>true</optional>
+        </dependency>
         <dependency>
             <groupId>io.github.beehive-lab</groupId>
             <artifactId>tornado-api</artifactId>

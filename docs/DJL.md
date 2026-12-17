@@ -94,6 +94,7 @@ Leave `TORNADOVM_HOME` unset: the TornadoVM jars on the class path bring the run
 | TornadoVM compiler | `tc-codegen`, `tc-debug`, `tc-frontend`, `tc-ir`, `tc-lower`, `tc-opt`, `tc-runtime`, `tc-tornado` (each `-8.3.0-jdk22plus`) |
 | Other | `gson-2.13.1`, `jna-5.17.0`, `commons-codec-1.17.1`, `commons-compress-1.27.1`, `commons-csv-1.14.1`, `commons-io-2.16.1`, `error_prone_annotations-2.38.0`, `slf4j-api-2.0.17`, plus an SLF4J binding such as `slf4j-simple-2.0.17` |
 
+To load TensorFlow models, add `jitnn-tf-0.1.0` (an optional dependency of `jitnn-djl`).
 On Apple silicon or OpenCL, `tornado-drivers-metal` or `tornado-drivers-opencl` replaces
 `tornado-drivers-cuda`. Without a GPU, only `tornado-api` remains of TornadoVM.
 
@@ -161,9 +162,10 @@ The forward pass, the backward pass and the optimiser step of each training step
 plan, which later steps replay. DJL's `Sgd` (with momentum), `Nag`, `Adam`, AdamW, `Adagrad`, `RmsProp`
 and `Adadelta` run as jitNN's fused in-place updates.
 
-## Run inference on an ONNX model
+## Run inference on an ONNX or TensorFlow model
 
-`Model.load` and `Criteria` read ONNX files through `jitnn-onnx`:
+`Model.load` and `Criteria` read ONNX files through `jitnn-onnx`, and TensorFlow models through
+`jitnn-tf`:
 
 ```java
 Criteria<Image, Classifications> criteria = Criteria.builder()
@@ -179,10 +181,26 @@ try (ZooModel<Image, Classifications> model = criteria.loadModel();
 }
 ```
 
-The model directory may hold `<model name>.onnx`, or a single `.onnx` file. The option `"fp16" =
-"true"` (`Criteria.builder().optOption("fp16", "true")`) runs the model's products in half
-precision. A model whose block is built in Java (`model.setBlock(...)`) loads DJL's own parameter
-files instead.
+The format comes from the files in the model directory:
+
+| Files | Read through |
+|---|---|
+| `<model name>.onnx`, a `.onnx` file, or the directory's only `.onnx` file | `jitnn-onnx` |
+| `saved_model.pb` (a TensorFlow SavedModel; option `"signature"`, default `serving_default`) | `jitnn-tf` |
+| `<model name>.pb`, a `.pb` file, or the directory's only `.pb` file (a frozen GraphDef) | `jitnn-tf` |
+| `<model name>-NNNN.params`, for a model whose block is built in Java (`model.setBlock(...)`) | DJL |
+
+`jitnn-tf` is an optional dependency of `jitnn-djl`: add it to load TensorFlow models. TensorFlow
+images stay NHWC. The option `"fp16" = "true"` (`Criteria.builder().optOption("fp16", "true")`)
+runs an ONNX or TensorFlow model's products in half precision. `Model.load(InputStream)` reads an
+ONNX model or a frozen GraphDef, or DJL parameters into the model's block; SavedModels are
+directories, so they load from a path only. A directory with both `saved_model.pb` and `.onnx` files
+not named after the model is refused as ambiguous: pass the file to load.
+
+TorchScript (`.pt`), MXNet (`-symbol.json`) and TensorFlow Lite files fail with an error that names
+the way forward: export the model to ONNX (`torch.onnx.export`, `mxnet.onnx.export_model`,
+`tf2onnx`) and load the `.onnx` file. GGUF files hold weights without a graph, so they do not load
+as a DJL model; run them with `jitnn-llm`.
 
 ## Options
 
@@ -230,6 +248,7 @@ Open issues for what does not work yet:
 - [#42](https://github.com/beestream-ai/jitNN/issues/42): **FP32 storage.** FLOAT64 has FP32
   precision outside the element-wise functions, integers are exact only up to 2^24, and string
   arrays are not supported.
-- [#43](https://github.com/beestream-ai/jitNN/issues/43): **model formats.** `Model.load` reads ONNX
-  files and DJL parameter files only. TorchScript, TensorFlow and MXNet models must be exported to
-  ONNX first, and loading from an `InputStream` is not supported.
+- **Model formats.** TorchScript and MXNet models, including DJL model-zoo artifacts published in
+  those formats, must be exported to ONNX first. DJL's `BlockFactoryTest` needs a ResNet-50 v2
+  for the `jitNN` engine in DJL's model zoo (`ai.djl.jitnn/resnet`), which DJL does not publish, so
+  it reports the test as unsupported.

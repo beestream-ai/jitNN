@@ -618,12 +618,32 @@ EasyTrain.fit(trainer, epochs, trainSet, validateSet);
 The engine is named `jitNN` with rank 0, so it is DJL's default; `-Dai.djl.default_engine=PyTorch`
 or naming an engine in `Model.newInstance` picks another. DJL operators are recorded as jitNN
 traces, compiled at the first sync point and replayed on later steps of the same shape.
-`Model.load` reads ONNX files. NDArrays follow DJL's types: integer division truncates, and an
+NDArrays follow DJL's types: integer division truncates, and an
 integer array with a floating scalar gives FLOAT32, as in PyTorch. Operators jitNN lacks run on the
 engine named by `-Djitnn.djl.fallback`, when it is on the class path. DJL's examples (`TrainMnist`,
 `TrainResnetWithCifar10`, `ImageClassification`, `YoloDetection`) run unchanged; performance
 results are in [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).
 [DJL.md](DJL.md) covers the setup, the options and the open limitations.
+
+`Model.load` and `Criteria` pick the format from the files in the model directory:
+
+| Files | Read through |
+| --- | --- |
+| `<model name>.onnx`, a `.onnx` file, or the directory's only `.onnx` file | jitnn-onnx |
+| `saved_model.pb` (a TensorFlow SavedModel; option `"signature"`, default `serving_default`) | jitnn-tf |
+| `<model name>.pb`, a `.pb` file, or the directory's only `.pb` file (a frozen GraphDef) | jitnn-tf |
+| `<model name>-NNNN.params`, for a model whose block is set in Java | DJL |
+
+`jitnn-tf` is an optional dependency of `jitnn-djl`: add it to load TensorFlow models. The option
+`"fp16" = "true"` runs an ONNX or TensorFlow model's products in half precision.
+`Model.load(InputStream)` reads an ONNX model or a frozen GraphDef, or DJL parameters into the
+model's block; SavedModels are directories, so they load from a path only. A directory with both
+`saved_model.pb` and `.onnx` files not named after the model is refused as ambiguous: pass the file
+to load.
+TorchScript (`.pt`), MXNet (`-symbol.json`), TensorFlow Lite and GGUF files fail with an error that
+names the way forward: export the model to ONNX (`torch.onnx.export`, `mxnet.onnx.export_model`,
+`tf2onnx`) and load the `.onnx` file. GGUF files hold weights without a graph; run them with
+`jitnn-llm`.
 
 ## Custom operators
 

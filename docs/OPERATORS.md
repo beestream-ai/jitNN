@@ -361,9 +361,11 @@ compiled per step. DJL's blocks (`Linear`, `Conv1d`/`2d`/`3d`, `Conv2dTranspose`
 `BatchNorm`, `LayerNorm`, `Dropout`, the pooling blocks, `Embedding`, `PReLU`, `LSTM`, `GRU`,
 `RNN`), losses, optimisers (`Sgd` with momentum, `Nag`, `Adam`/AdamW, `Adagrad`, `RmsProp`, `Adadelta`,
 all as jitNN's fused in-place updates) and `Trainer` work;
-`Model.load` reads ONNX files through jitnn-onnx. [DJL.md](DJL.md) has the setup and the open
-limitations ([#42](https://github.com/beestream-ai/jitNN/issues/42),
-[#43](https://github.com/beestream-ai/jitNN/issues/43)).
+`Model.load` reads ONNX files through jitnn-onnx, TensorFlow SavedModels and frozen GraphDefs
+through jitnn-tf, and DJL parameter files; ONNX models, frozen GraphDefs and DJL parameters also
+load from an `InputStream`. TorchScript, MXNet, TensorFlow Lite and GGUF files fail with an error that names the
+ONNX export. [DJL.md](DJL.md) has the setup and the open limitations
+([#42](https://github.com/beestream-ai/jitNN/issues/42)).
 
 Every numeric DJL type is held in FP32 (integers exact up to 2^24) and tagged with its DJL type,
 which results and host copies follow: integer division truncates, and an integer array with a

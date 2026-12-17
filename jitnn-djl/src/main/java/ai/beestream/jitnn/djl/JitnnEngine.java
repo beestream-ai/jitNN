@@ -37,7 +37,8 @@ import ai.beestream.jitnn.Backend;
 /**
  * A DJL engine that runs DJL code on jitNN: NDArray operators become lazy jitNN operators,
  * compiled into one TornadoVM plan per step and replayed; DJL's blocks, losses, optimisers and
- * trainers work on top, and {@code Model.load} reads ONNX files through jitnn-onnx.
+ * trainers work on top, and {@code Model.load} reads ONNX files through jitnn-onnx and TensorFlow
+ * models through jitnn-tf (see {@link JitnnModel}).
  *
  * <p>Its rank (0) makes it DJL's default engine when it is on the class path; set
  * {@code ai.djl.default_engine} to choose another. Operators jitNN lacks run on the engine named by
