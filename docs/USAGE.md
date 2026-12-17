@@ -571,7 +571,7 @@ per step. `SyncBatchNorm2d(channels, collective, rank)` replaces `BatchNorm2d` w
 statistics across ranks (one differentiable NCCL all-reduce per layer).
 
 Ranks may span processes and machines: one process calls `NcclCollective.uniqueId()` and passes
-the id on; each process creates `new NcclCollective(id, worldSize, firstRank, "1:0")` and calls
+the id on; each process creates `new NcclCollective(id, worldSize, firstRank, "cuda:0")` and calls
 `ProcessGroup.run` for its own ranks. Tensors belong to the device they were computed on, so pass
 them between ranks only through the collective. `JitnnRuntime.onDevice(spec, body)` runs a block on
 another device from any thread.

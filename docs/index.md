@@ -85,11 +85,13 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 | Any CPU | `cpu` backend | Java Vector API kernels, multithreaded; optional BLAS, oneDNN or BNNS ([CPU_BACKEND.md](CPU_BACKEND.md)) |
 | Any CPU | `reference` backend | scalar Java with double accumulation: the oracle the tests check against |
 
-The backend is `tornado` when a TornadoVM runtime is present, else `cpu` when the JVM runs with
-`--add-modules jdk.incubator.vector`, else `reference`; `-Djitnn.backend` overrides it. Pick the
-TornadoVM device with `-Djitnn.device=<driver>:<device>`; by default it is a Metal device, else a CUDA
-one, else a HIP one (AMD), else an OpenCL one (the
-[device query](INSTALL.md#tornadovm-from-maven-central) lists them, or `tornado --devices` with an SDK).
+The backend is `tornado` when TornadoVM finds a GPU, else `cpu` when the JVM runs with
+`--add-modules jdk.incubator.vector`, else `reference`; `-Djitnn.backend` overrides it. jitNN loads only
+the TornadoVM backends that run on the OS and whose runtime is installed, and when there is none it
+says what is missing (an OpenCL driver, the CUDA Toolkit, ROCm) and runs on the host. The device is a
+Metal one, else a CUDA one, else a HIP one (AMD), else an OpenCL one; pick another by name,
+`-Djitnn.device=opencl` or `cuda:1` (the second CUDA GPU). `java -jar jitnn-<version>.jar` lists the
+runtimes and devices (or the [device query](INSTALL.md#tornadovm-from-maven-central), or `tornado --devices` with an SDK).
 
 ## Quick start
 
@@ -102,6 +104,7 @@ TornadoVM with every backend), from the [releases page](https://github.com/beest
 and run your program with it, on any machine:
 
 ```bash
+java -jar jitnn-<version>.jar                                                # the GPU runtimes and devices it finds
 javac -cp jitnn-<version>.jar Hello.java
 java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else HIP, else OpenCL
 ```

@@ -250,9 +250,13 @@
                                      TornadoVM its four drivers (one TornadoBackendProvider file) and libraries -->
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                                 <!-- the TornadoVM inside, for the record -->
+                                <!-- java -jar jitnn-<version>.jar prints the GPU runtimes and devices it finds; with
+                                     java -jar, Enable-Native-Access stands in for enable-native-access=ALL-UNNAMED -->
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                                    <mainClass>ai.beestream.jitnn.JitnnInfo</mainClass>
                                     <manifestEntries>
                                         <TornadoVM-Version>${tornadovm.version}</TornadoVM-Version>
+                                        <Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>
                                     </manifestEntries>
                                 </transformer>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.IncludeResourceTransformer">

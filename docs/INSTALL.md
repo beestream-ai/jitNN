@@ -77,11 +77,16 @@ jitNN's CPU backend add `--add-modules jdk.incubator.vector -Djitnn.backend=cpu`
 ([CPU_BACKEND.md](CPU_BACKEND.md)).
 
 - **One driver or several.** With one `tornado-drivers-*` jar, device `0:0` is that backend's first
-  device. With several, TornadoVM numbers OpenCL first (`0`), then CUDA, HIP and Metal in that order,
-  and jitNN's default device is a Metal one, else a CUDA one, else a HIP one, else an OpenCL one. This
-  holds for an SDK with several backends too: from jitNN 0.1.1 on, with OpenCL and CUDA installed and no
-  `-Djitnn.device`, jitNN runs on CUDA (`1:0`) where it ran on OpenCL (`0:0`) before. Set
-  `-Djitnn.device=0:0`, `tornado.enabled.backends` or a `tornado.<backend>.priority` to keep OpenCL.
+  device. With several, jitNN loads only those that run on the OS (Metal on macOS; CUDA and HIP
+  elsewhere; OpenCL everywhere) and whose runtime is installed: an OpenCL driver; the NVIDIA driver
+  and the CUDA Toolkit; ROCm with hipRTC. TornadoVM numbers the loaded ones OpenCL first (`0`), then
+  CUDA, HIP and Metal in that order: on macOS OpenCL `0` and Metal `1`, on Linux and Windows OpenCL
+  `0`, CUDA `1`, HIP `2`. jitNN's default device is a Metal one, else a CUDA one, else a HIP one, else
+  an OpenCL one, and `-Djitnn.device` takes a backend's name for another: `opencl`, `cuda:1`. With no
+  GPU runtime, jitNN runs on the host and says what is missing. This holds for an SDK with several
+  backends too: from jitNN 0.1.1 on, with OpenCL and CUDA installed and no `-Djitnn.device`, jitNN runs
+  on CUDA where it ran on OpenCL (`0:0`) before. Set `-Djitnn.device=opencl`, `tornado.enabled.backends`
+  or a `tornado.<backend>.priority` to keep OpenCL; `-Djitnn.tornado.backends=all` loads every driver.
 - **Upgrading TornadoVM** comes with upgrading jitNN: each `jitnn-bom` manages the TornadoVM its
   jitNN was built against. To try another, give each TornadoVM dependency a `<version>` of its own.
 
@@ -222,12 +227,28 @@ public class Hello {
 javac -cp $JAR Hello.java
 java --enable-native-access=ALL-UNNAMED -cp $JAR:. Hello
 # TORNADO: [4.0, 5.0, 10.0, 11.0]
-java -cp $JAR uk.ac.manchester.tornado.drivers.TornadoDeviceQuery    # the devices
+java -jar $JAR                                                       # the GPU runtimes and devices
+```
+
+`java -jar` prints what jitNN finds: on a Mac
+
+```
+GPU runtimes:
+  Metal    found
+  CUDA     not on macOS
+  HIP      not on macOS
+  OpenCL   found
+Devices (-Djitnn.device=<name> or <number>):
+  opencl:0   0:0   Apple M4 Pro
+  metal:0    1:0   Apple M4 Pro   <- plans run here
+Backend: tornado, on metal:0 (1:0)
 ```
 
 The default device is a Metal one (Apple silicon), else a CUDA one (NVIDIA), else a HIP one (AMD),
-else an OpenCL one. The device query numbers them OpenCL `0:<n>`, CUDA `1:<n>`, HIP `2:<n>` and Metal
-`3:<n>`: `-Djitnn.device=0:0` runs on OpenCL, say. `-Djitnn.native=auto` picks the vendor libraries ([NATIVE.md](NATIVE.md)). `java --enable-native-access=ALL-UNNAMED -cp $JAR Hello.java`
+else an OpenCL one. `-Djitnn.device` picks another by name, `opencl`, `cuda:1` (the second CUDA GPU),
+or by number. A backend whose runtime is missing is not loaded: the list says what is missing (an
+NVIDIA driver without the CUDA Toolkit, say), and with no GPU at all jitNN runs on the CPU backend
+and says why. `-Djitnn.native=auto` picks the vendor libraries ([NATIVE.md](NATIVE.md)). `java --enable-native-access=ALL-UNNAMED -cp $JAR Hello.java`
 compiles and runs in one step.
 
 **Run on the CPU.** The same jar runs on jitNN's CPU backend:

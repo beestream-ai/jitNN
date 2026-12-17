@@ -24,7 +24,7 @@
 #   JITNN_JAR            a jitnn-<version>.jar to use instead of downloading one
 #   JITNN_FROM_SOURCE=1  use this checkout's own build instead (./mvnw install -DskipTests first)
 #   JAVA_OPTS            JVM flags, such as -Djitnn.device=1:0 or -Djitnn.backend=cpu (the default device
-#                        is a Metal one, else a CUDA one, else a HIP one, else OpenCL's)
+#                        is a Metal one, else a CUDA one, else a HIP one, else OpenCL's; -Djitnn.device=opencl picks one)
 #   JITNN_DEVICE_MEMORY  TornadoVM's device-memory budget (default 12GB)
 #   TORNADOVM_HOME       for a jar without TornadoVM, a TornadoVM SDK (default: none, Maven Central)
 #   TORNADOVM_BACKEND    for a jar without TornadoVM and no SDK, the backend: metal, cuda or opencl (default: metal on Apple

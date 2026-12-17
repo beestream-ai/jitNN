@@ -95,11 +95,13 @@ Which module to depend on for what, and how to use a release from Maven or witho
 | Any CPU | `cpu` backend | Java Vector API kernels, multithreaded; optional BLAS, oneDNN or BNNS ([CPU_BACKEND.md](docs/CPU_BACKEND.md)) |
 | Any CPU | `reference` backend | scalar Java with double accumulation: the oracle the tests check against |
 
-The backend is `tornado` when a TornadoVM runtime is present, else `cpu` when the JVM runs with
-`--add-modules jdk.incubator.vector`, else `reference`; `-Djitnn.backend` overrides it. Pick the
-TornadoVM device with `-Djitnn.device=<driver>:<device>`; by default it is a Metal device, else a CUDA
-one, else a HIP one (AMD), else an OpenCL one (the
-[device query](docs/INSTALL.md#tornadovm-from-maven-central) lists them, or `tornado --devices` with an SDK).
+The backend is `tornado` when TornadoVM finds a GPU, else `cpu` when the JVM runs with
+`--add-modules jdk.incubator.vector`, else `reference`; `-Djitnn.backend` overrides it. jitNN loads only
+the TornadoVM backends that run on the OS and whose runtime is installed, and when there is none it
+says what is missing (an OpenCL driver, the CUDA Toolkit, ROCm) and runs on the host. The device is a
+Metal one, else a CUDA one, else a HIP one (AMD), else an OpenCL one; pick another by name,
+`-Djitnn.device=opencl` or `cuda:1` (the second CUDA GPU). `java -jar jitnn-<version>.jar` lists the
+runtimes and devices (or the [device query](docs/INSTALL.md#tornadovm-from-maven-central), or `tornado --devices` with an SDK).
 
 ## Quick start
 
@@ -112,6 +114,7 @@ TornadoVM with every backend), from the [releases page](https://github.com/beest
 and run your program with it, on any machine:
 
 ```bash
+java -jar jitnn-<version>.jar                                                # the GPU runtimes and devices it finds
 javac -cp jitnn-<version>.jar Hello.java
 java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else HIP, else OpenCL
 ```
@@ -201,7 +204,7 @@ compiled step, one packed NCCL call per step.
 Data-parallel training on two GPUs:
 
 ```java
-String[] devices = { "1:0", "1:1" };                         // two CUDA GPUs, as the device query lists them
+String[] devices = { "cuda:0", "cuda:1" };                   // two CUDA GPUs
 try (NcclCollective nccl = new NcclCollective(devices)) {
     ProcessGroup.run(devices, nccl, (rank, collective) -> {
         Sequential model = ResNet.resnet18(3, 10, true, 42);  // built on this rank's device
@@ -246,8 +249,8 @@ Ranks across processes or machines:
 
 ```java
 String id = NcclCollective.uniqueId();                        // in one process; send it to the others
-NcclCollective nccl = new NcclCollective(id, 4, firstRank, "1:0", "1:1");   // 4 ranks in all, 2 here
-ProcessGroup.run(new String[] { "1:0", "1:1" }, nccl, (rank, collective) -> train(rank, collective));
+NcclCollective nccl = new NcclCollective(id, 4, firstRank, "cuda:0", "cuda:1");   // 4 ranks in all, 2 here
+ProcessGroup.run(new String[] { "cuda:0", "cuda:1" }, nccl, (rank, collective) -> train(rank, collective));
 ```
 
 Without NCCL, `ProcessGroup.run(devices, body)` uses a host collective. It works with any mix of
@@ -256,11 +259,12 @@ devices and backends, but every collective goes through host memory.
 The complete program is `DataParallelCifar10` in the [examples](jitnn-examples/README.md):
 
 ```bash
-jitnn-examples/run.sh DataParallelCifar10 --nccl      # the default device's first two GPUs: 1:0 1:1 on NVIDIA
+jitnn-examples/run.sh DataParallelCifar10 --nccl      # the default device's first two GPUs; or name them: cuda:0 cuda:1
 ```
 
-NCCL needs CUDA devices. With `jitnn-<version>.jar`, or any TornadoVM with several backends, CUDA's
-are `1:<n>`, as the device query lists them; `0:<n>` are OpenCL's.
+NCCL needs CUDA devices. Devices named by backend (`cuda:0`) stay the same whichever other backends
+TornadoVM loads; numbered ones (`1:0`) follow TornadoVM's numbering, as `java -jar jitnn-<version>.jar`
+lists it.
 
 On two NVIDIA A10s with NCCL, ResNet-18 training scales 1.92x over one GPU and ResNet-50 1.91x
 ([jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking/blob/main/PERFORMANCE.md#data-parallel-training-2x-a10)).

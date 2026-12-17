@@ -89,6 +89,24 @@ class DefaultDeviceTest {
     }
 
     @Test
+    void backendNamesPickThatBackendsDevice() {
+        List<TornadoVMBackendType> oneJarOnMac = backends(OPENCL, METAL);
+        assertEquals("1:0", Devices.resolve("metal", oneJarOnMac));
+        assertEquals("0:0", Devices.resolve("opencl", oneJarOnMac));
+        assertEquals("0:0", Devices.resolve("OpenCL:0", oneJarOnMac));
+        List<TornadoVMBackendType> rog = backends(OPENCL, CUDA, HIP);
+        assertEquals("1:1", Devices.resolve("cuda:1", rog));
+        assertEquals("2:0", Devices.resolve("hip", rog));
+        assertEquals("1:0", Devices.resolve("cuda", backends(null, CUDA)));   // OpenCL loaded, without devices
+    }
+
+    @Test
+    void aBackendWithoutDevicesCannotBeNamed() {
+        IllegalArgumentException e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> Devices.resolve("cuda", backends(OPENCL, METAL)));
+        assertEquals("no CUDA device for -Djitnn.device=cuda", e.getMessage());
+    }
+
+    @Test
     void otherPropertiesDoNotMatter() {
         UnaryOperator<String> set = Map.of("tornado.device.memory", "4GB")::get;
         assertEquals("1:0", Devices.pick(backends(OPENCL, CUDA), set));
