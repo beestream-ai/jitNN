@@ -52,6 +52,7 @@ Mark the backends this PR was tested on.
 - [ ] Reference
 - [ ] CPU (Vector API)
 - [ ] TornadoVM CUDA
+- [ ] TornadoVM HIP
 - [ ] TornadoVM OpenCL
 - [ ] TornadoVM Metal
 
