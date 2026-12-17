@@ -60,6 +60,16 @@ final class HostValues {
         this.strings = strings;
     }
 
+    /** Whether a result of {@code size} values is small enough to compute on the host. */
+    static boolean fits(long size) {
+        return size <= MAX_POSITIONS;
+    }
+
+    /** {@code v} read as an unsigned 64-bit integer. */
+    static double unsignedToDouble(long v) {
+        return v >= 0 ? v : ((double) ((v >>> 1) | (v & 1))) * 2.0;
+    }
+
     static HostValues ofDoubles(double[] values) {
         return new HostValues(values, null, null);
     }
@@ -134,20 +144,26 @@ final class HostValues {
         return doubles != null ? doubles[i] : longs[i];
     }
 
+    /** Element {@code i} as a double; {@code unsigned}: the longs are UINT64. */
+    private double asDouble(int i, boolean unsigned) {
+        return doubles == null && unsigned ? unsignedToDouble(longs[i]) : asDouble(i);
+    }
+
     private long asLong(int i) {
         return longs != null ? longs[i] : (long) doubles[i];
     }
 
-    /** The values of the FP32 tensor beside these values (zeros for strings). */
-    float[] floats() {
+    /** The values of the FP32 tensor beside these values of {@code type} (zeros for strings). */
+    float[] floats(DataType type) {
         float[] v = new float[length()];
+        boolean unsigned = type == DataType.UINT64;
         if (doubles != null) {
             for (int i = 0; i < v.length; i++) {
                 v[i] = (float) doubles[i];
             }
         } else if (longs != null) {
             for (int i = 0; i < v.length; i++) {
-                v[i] = longs[i];
+                v[i] = unsigned ? (float) unsignedToDouble(longs[i]) : longs[i];
             }
         }
         return v;
@@ -177,8 +193,8 @@ final class HostValues {
         return ofStrings(v);
     }
 
-    /** These values as {@code type}, or null if that type keeps none. */
-    HostValues to(DataType type) {
+    /** These values, of type {@code from}, as {@code type}, or null if that type keeps none. */
+    HostValues to(DataType from, DataType type) {
         if (!numeric() || type == DataType.STRING) {
             return !numeric() && type == DataType.STRING ? this : null;
         }
@@ -188,7 +204,7 @@ final class HostValues {
             }
             double[] v = new double[longs.length];
             for (int i = 0; i < v.length; i++) {
-                v[i] = longs[i];
+                v[i] = asDouble(i, from == DataType.UINT64);
             }
             return ofDoubles(v);
         }
@@ -215,7 +231,7 @@ final class HostValues {
 
     /** An array of {@code like}'s manager holding {@code values}. */
     static JitnnNDArray array(JitnnNDArray like, HostValues values, Shape shape, DataType type) {
-        JitnnNDArray out = like.jm().wrap(Tensor.of(values.floats(), JitnnNDArray.dims(shape)), type);
+        JitnnNDArray out = like.jm().wrap(Tensor.of(values.floats(type), JitnnNDArray.dims(shape)), type);
         out.keepHost(values);
         return out;
     }
@@ -237,7 +253,7 @@ final class HostValues {
     /** {@code a} as {@code type}, or null if either has no host values. */
     static JitnnNDArray convert(JitnnNDArray a, DataType type) {
         HostValues x = a.host();
-        HostValues v = x == null ? null : x.to(type);
+        HostValues v = x == null ? null : x.to(a.getDataType(), type);
         return v == null ? null : array(a, v, a.getShape(), type);
     }
 
@@ -316,17 +332,20 @@ final class HostValues {
             };
         }
 
-        /** Throws ArithmeticException where the result is not an integer (division by zero, negative powers). */
-        long apply(long x, long y) {
+        /**
+         * Throws ArithmeticException where the result is not an integer (division by zero, negative
+         * powers). {@code unsigned}: both are UINT64.
+         */
+        long apply(long x, long y, boolean unsigned) {
             return switch (this) {
                 case ADD -> x + y;
                 case SUB -> x - y;
                 case MUL -> x * y;
-                case DIV -> x / y;
-                case MOD -> Math.floorMod(x, y);
+                case DIV -> unsigned ? Long.divideUnsigned(x, y) : x / y;
+                case MOD -> unsigned ? Long.remainderUnsigned(x, y) : Math.floorMod(x, y);
                 case POW -> pow(x, y);
-                case MAX -> Math.max(x, y);
-                case MIN -> Math.min(x, y);
+                case MAX -> (unsigned ? Long.compareUnsigned(x, y) : Long.compare(x, y)) >= 0 ? x : y;
+                case MIN -> (unsigned ? Long.compareUnsigned(x, y) : Long.compare(x, y)) <= 0 ? x : y;
             };
         }
 
@@ -354,7 +373,7 @@ final class HostValues {
             return null;
         }
         HostValues s = type.isFloating() ? ofDoubles(new double[] { n.doubleValue() }) : ofLongs(new long[] { n.longValue() });
-        return apply(a, x, a.getShape(), s, new Shape(), type, op);
+        return apply(a, x, a.getShape(), a.getDataType(), s, new Shape(), type, type, op);
     }
 
     /** {@code a op b} on the host, or null if either has no numeric host values or the result type keeps none. */
@@ -365,7 +384,7 @@ final class HostValues {
             return null;
         }
         DataType type = promote(a.getDataType(), b.getDataType());
-        return kept(type) ? apply(a, x, a.getShape(), y, b.getShape(), type, op) : null;
+        return kept(type) ? apply(a, x, a.getShape(), a.getDataType(), y, b.getShape(), b.getDataType(), type, op) : null;
     }
 
     /** The result type of arithmetic, as {@link JitnnNDArray} gives it. */
@@ -376,12 +395,24 @@ final class HostValues {
         if (b.isFloating()) {
             return b;
         }
-        return a == DataType.BOOLEAN ? b : a;
+        return wider(a, b);
     }
 
-    private static JitnnNDArray apply(JitnnNDArray like, HostValues x, Shape xs, HostValues y, Shape ys, DataType type, Op op) {
+    /** Of two non-floating types, the one integer arithmetic results take: the wider (a BOOLEAN takes the other's). */
+    static DataType wider(DataType a, DataType b) {
+        if (a == DataType.BOOLEAN) {
+            return b;
+        }
+        if (b == DataType.BOOLEAN) {
+            return a;
+        }
+        return b.getNumOfBytes() > a.getNumOfBytes() ? b : a;
+    }
+
+    private static JitnnNDArray apply(JitnnNDArray like, HostValues x, Shape xs, DataType xt, HostValues y, Shape ys, DataType yt, DataType type,
+            Op op) {
         Shape out = broadcast(xs, ys);
-        if (out == null) {
+        if (out == null || !fits(out.size())) {
             return null;
         }
         int[] px = positions(xs, out);
@@ -389,15 +420,18 @@ final class HostValues {
         int n = px.length;
         if (type == DataType.FLOAT64) {
             double[] v = new double[n];
+            boolean ux = xt == DataType.UINT64;
+            boolean uy = yt == DataType.UINT64;
             for (int i = 0; i < n; i++) {
-                v[i] = op.apply(x.asDouble(px[i]), y.asDouble(py[i]));
+                v[i] = op.apply(x.asDouble(px[i], ux), y.asDouble(py[i], uy));
             }
             return array(like, ofDoubles(v), out, type);
         }
+        boolean unsigned = type == DataType.UINT64 && xt == DataType.UINT64 && yt == DataType.UINT64;
         long[] v = new long[n];
         try {
             for (int i = 0; i < n; i++) {
-                v[i] = wrap(type, op.apply(x.asLong(px[i]), y.asLong(py[i])));
+                v[i] = wrap(type, op.apply(x.asLong(px[i]), y.asLong(py[i]), unsigned));
             }
         } catch (ArithmeticException e) {
             // no integer result: computed in FP32 as before
@@ -440,8 +474,12 @@ final class HostValues {
         if (x == null) {
             return null;
         }
-        HostValues s = x.longs != null && integral(n) ? ofLongs(new long[] { n.longValue() }) : ofDoubles(new double[] { n.doubleValue() });
-        return compare(a, x, a.getShape(), s, new Shape(), c);
+        // a whole double within long range compares as a long, so large INT64 values stay exact
+        double d = n.doubleValue();
+        boolean asLong = x.longs != null && (integral(n) || (d == Math.rint(d) && Math.abs(d) < 0x1p63));
+        HostValues s = asLong ? ofLongs(new long[] { integral(n) ? n.longValue() : (long) d }) : ofDoubles(new double[] { d });
+        boolean unsigned = a.getDataType() == DataType.UINT64 && asLong && s.longs[0] >= 0;
+        return compare(a, x, a.getShape(), s, new Shape(), c, unsigned);
     }
 
     /** {@code a cmp b} on the host (strings: equality only), or null if either has no host values. */
@@ -451,12 +489,13 @@ final class HostValues {
         if (x == null || y == null || x.numeric() != y.numeric() || (!x.numeric() && c != Cmp.EQ && c != Cmp.NE)) {
             return null;
         }
-        return compare(a, x, a.getShape(), y, b.getShape(), c);
+        boolean unsigned = a.getDataType() == DataType.UINT64 && b.getDataType() == DataType.UINT64;
+        return compare(a, x, a.getShape(), y, b.getShape(), c, unsigned);
     }
 
-    private static JitnnNDArray compare(JitnnNDArray like, HostValues x, Shape xs, HostValues y, Shape ys, Cmp c) {
+    private static JitnnNDArray compare(JitnnNDArray like, HostValues x, Shape xs, HostValues y, Shape ys, Cmp c, boolean unsigned) {
         Shape out = broadcast(xs, ys);
-        if (out == null) {
+        if (out == null || !fits(out.size())) {
             return null;
         }
         int[] px = positions(xs, out);
@@ -466,9 +505,11 @@ final class HostValues {
             if (!x.numeric()) {
                 v[i] = c.test(x.strings[px[i]].equals(y.strings[py[i]]) ? 0 : 1);
             } else if (x.longs != null && y.longs != null) {
-                v[i] = c.test(Long.compare(x.longs[px[i]], y.longs[py[i]]));
+                long p = x.longs[px[i]];
+                long q = y.longs[py[i]];
+                v[i] = c.test(unsigned ? Long.compareUnsigned(p, q) : Long.compare(p, q));
             } else {
-                v[i] = c.test(x.asDouble(px[i]), y.asDouble(py[i]));
+                v[i] = c.test(x.asDouble(px[i], unsigned), y.asDouble(py[i], unsigned));
             }
         }
         return bools(like, v, out);
@@ -480,6 +521,15 @@ final class HostValues {
         HostValues y = b instanceof JitnnNDArray j ? j.host() : null;
         if (x == null || y == null) {
             return null;
+        }
+        if (x.doubles != null && y.doubles != null) {
+            // as torch.equal: 0.0 equals -0.0, NaN equals nothing
+            for (int i = 0; i < x.doubles.length; i++) {
+                if (!(x.doubles[i] == y.doubles[i])) {
+                    return false;
+                }
+            }
+            return x.doubles.length == y.doubles.length;
         }
         return Arrays.equals(x.doubles, y.doubles) && Arrays.equals(x.longs, y.longs) && Arrays.equals(x.strings, y.strings);
     }
@@ -552,7 +602,7 @@ final class HostValues {
         }
         long[] v = new long[x.longs.length];
         for (int i = 0; i < v.length; i++) {
-            v[i] = Math.min(Math.max(x.longs[i], min.longValue()), max.longValue());
+            v[i] = wrap(a.getDataType(), Math.min(Math.max(x.longs[i], min.longValue()), max.longValue()));
         }
         return array(a, ofLongs(v), a.getShape(), a.getDataType());
     }
@@ -609,7 +659,7 @@ final class HostValues {
             Arrays.fill(v, r == Reduce.PROD ? 1 : 0);
             for (int i = 0; i < target.length; i++) {
                 int t = target[i];
-                double e = x.asDouble(i);
+                double e = x.asDouble(i, a.getDataType() == DataType.UINT64);
                 v[t] = switch (r) {
                     case SUM -> v[t] + e;
                     case PROD -> v[t] * e;
@@ -625,14 +675,16 @@ final class HostValues {
         }
         long[] v = new long[n];
         Arrays.fill(v, r == Reduce.PROD ? 1 : 0);
+        boolean unsigned = type == DataType.UINT64;
         for (int i = 0; i < target.length; i++) {
             int t = target[i];
             long e = x.asLong(i);
+            int c = seen[t] ? (unsigned ? Long.compareUnsigned(e, v[t]) : Long.compare(e, v[t])) : 0;
             v[t] = switch (r) {
                 case SUM -> v[t] + e;
                 case PROD -> v[t] * e;
-                case MAX -> seen[t] ? Math.max(v[t], e) : e;
-                case MIN -> seen[t] ? Math.min(v[t], e) : e;
+                case MAX -> !seen[t] || c > 0 ? e : v[t];
+                case MIN -> !seen[t] || c < 0 ? e : v[t];
             };
             seen[t] = true;
         }
@@ -656,7 +708,10 @@ final class HostValues {
         if (p != null) {
             return array(a, x.gather(p), slice.get().getSqueezedShape(), a.getDataType());
         }
-        return moved(a, q -> q.get(index));
+        // an index with arrays (masks, integer indices) may hold device results: map the positions
+        // on the current backend rather than the host reference
+        NDList r = joined(new JitnnNDArray[] { a }, q -> new NDList(q.head().get(index)), false);
+        return r == null ? null : (JitnnNDArray) r.head();
     }
 
     /** Positions of a slice that lies inside {@code full} with positive steps, in row-major order; else null. */
@@ -715,7 +770,7 @@ final class HostValues {
         if (x == null) {
             return null;
         }
-        return joined(new JitnnNDArray[] { a }, p -> op.apply(p.head()));
+        return joined(new JitnnNDArray[] { a }, p -> op.apply(p.head()), true);
     }
 
     /** {@link #moved} for an operation on several arrays ({@code concat}, {@code stack}): all must have host values of one type. */
@@ -728,11 +783,16 @@ final class HostValues {
             }
             all[i + 1] = j;
         }
-        NDList r = joined(all, p -> new NDList(op.apply(p)));
+        NDList r = joined(all, p -> new NDList(op.apply(p)), true);
         return r == null ? null : (JitnnNDArray) r.head();
     }
 
-    private static NDList joined(JitnnNDArray[] arrays, Function<NDList, NDList> op) {
+    /**
+     * Runs {@code op} on arrays of the positions of {@code arrays}' values ({@code reference}: with
+     * jitNN's host reference, else on the current backend) and gathers the values; null if a
+     * result would be too large to compute on the host.
+     */
+    private static NDList joined(JitnnNDArray[] arrays, Function<NDList, NDList> op, boolean reference) {
         long total = 0;
         for (JitnnNDArray a : arrays) {
             if (a.host() == null) {
@@ -750,7 +810,7 @@ final class HostValues {
         JitnnNDArray first = arrays[0];
         float[][][] positions = new float[1][][];
         Shape[][] shapes = new Shape[1][];
-        JitnnRuntime.with(Backend.REFERENCE, () -> {
+        java.util.function.Supplier<Void> run = () -> {
             try (NDManager scope = first.jm().newSubManager()) {
                 JitnnNDManager m = (JitnnNDManager) scope;
                 NDList in = new NDList(arrays.length);
@@ -769,12 +829,24 @@ final class HostValues {
                 shapes[0] = new Shape[out.size()];
                 for (int i = 0; i < out.size(); i++) {
                     JitnnNDArray o = (JitnnNDArray) out.get(i);
-                    positions[0][i] = o.tensor().toFloatArray();
                     shapes[0][i] = o.getShape();
+                    if (!fits(o.getShape().size())) {
+                        positions[0] = null;
+                        return null;
+                    }
+                    positions[0][i] = o.tensor().toFloatArray();
                 }
             }
             return null;
-        });
+        };
+        if (reference) {
+            JitnnRuntime.with(Backend.REFERENCE, run);
+        } else {
+            run.get();
+        }
+        if (positions[0] == null) {
+            return null;
+        }
         NDList results = new NDList(positions[0].length);
         for (int i = 0; i < positions[0].length; i++) {
             float[] p = positions[0][i];

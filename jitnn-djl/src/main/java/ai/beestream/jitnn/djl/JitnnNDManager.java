@@ -123,7 +123,7 @@ public class JitnnNDManager extends BaseNDManager {
             }
         } else if (b instanceof LongBuffer l) {
             for (int i = 0; i < size; i++) {
-                values[i] = l.get(i);
+                values[i] = dataType == DataType.UINT64 ? (float) HostValues.unsignedToDouble(l.get(i)) : l.get(i);
             }
         } else if (b instanceof ShortBuffer s) {
             for (int i = 0; i < size; i++) {
@@ -185,11 +185,19 @@ public class JitnnNDManager extends BaseNDManager {
 
     @Override
     public JitnnNDArray full(Shape shape, float value, DataType dataType) {
-        float[] v = new float[Math.toIntExact(shape.size())];
-        java.util.Arrays.fill(v, value);
+        int n = Math.toIntExact(shape.size());
+        HostValues exact = HostValues.filled(dataType, value, n);
+        float[] v;
+        if (exact != null) {
+            // the tensor holds the values the host keeps (an unsigned type wraps -1, ...)
+            v = exact.floats(dataType);
+        } else {
+            v = new float[n];
+            java.util.Arrays.fill(v, value);
+        }
         JitnnNDArray array = wrap(host(v, shape), dataType);
-        if (!array.tensor().isPersistent()) {
-            array.keepHost(HostValues.filled(dataType, value, v.length));
+        if (exact != null && !array.tensor().isPersistent()) {
+            array.keepHost(exact);
         }
         return array;
     }

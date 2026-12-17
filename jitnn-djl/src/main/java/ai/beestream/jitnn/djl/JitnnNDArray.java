@@ -250,7 +250,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (o.isFloating()) {
             return o;
         }
-        return dataType == DataType.BOOLEAN ? o : dataType;
+        return HostValues.wider(dataType, o);
     }
 
     private JitnnNDArray arith(NDArray other, Tensor result) {
@@ -1311,7 +1311,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray broadcast(Shape target) {
-        JitnnNDArray h = HostValues.moved(this, p -> p.broadcast(target));
+        JitnnNDArray h = HostValues.fits(target.size()) ? HostValues.moved(this, p -> p.broadcast(target)) : null;
         if (h != null) {
             return h;
         }
@@ -1367,7 +1367,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray tile(long repeats) {
-        JitnnNDArray h = HostValues.moved(this, p -> p.tile(repeats));
+        JitnnNDArray h = HostValues.fits(shape.size() * repeats) ? HostValues.moved(this, p -> p.tile(repeats)) : null;
         if (h != null) {
             return h;
         }
@@ -1385,7 +1385,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray tile(int axis, long repeats) {
-        JitnnNDArray h = HostValues.moved(this, p -> p.tile(axis, repeats));
+        JitnnNDArray h = HostValues.fits(shape.size() * repeats) ? HostValues.moved(this, p -> p.tile(axis, repeats)) : null;
         if (h != null) {
             return h;
         }
@@ -1399,7 +1399,9 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray tile(long[] repeats) {
-        JitnnNDArray h = HostValues.moved(this, p -> p.tile(repeats));
+        JitnnNDArray h = HostValues.fits(shape.size() * Arrays.stream(repeats).reduce(1, Math::multiplyExact))
+                ? HostValues.moved(this, p -> p.tile(repeats))
+                : null;
         if (h != null) {
             return h;
         }
@@ -1422,7 +1424,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray repeat(int axis, long repeats) {
-        JitnnNDArray h = HostValues.moved(this, p -> p.repeat(axis, repeats));
+        JitnnNDArray h = HostValues.fits(shape.size() * repeats) ? HostValues.moved(this, p -> p.repeat(axis, repeats)) : null;
         if (h != null) {
             return h;
         }

@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.LongBuffer;
+
 import ai.djl.ndarray.NDArray;
 import ai.djl.ndarray.NDArrays;
 import ai.djl.ndarray.NDList;
@@ -180,6 +182,36 @@ class DjlExactValuesTest {
             assertFalse(s.contentEquals(s.transpose()));
             assertThrows(UnsupportedOperationException.class, () -> s.add(1));
             assertThrows(UnsupportedOperationException.class, s::toByteBuffer);
+        }
+    }
+
+    @Test
+    void mixedTypesUnsignedAndEdgeCases() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            // INT32 with INT64 gives INT64, as in PyTorch
+            NDArray sum = m.create(new int[] { 1 }).add(m.create(new long[] { 1L << 40 }));
+            assertEquals(DataType.INT64, sum.getDataType());
+            assertArrayEquals(new long[] { (1L << 40) + 1 }, sum.toLongArray());
+
+            // UINT64 above 2^63 compares, reduces and converts as unsigned
+            NDArray u = m.create(LongBuffer.wrap(new long[] { -1L, 5 }), new Shape(2), DataType.UINT64);
+            assertArrayEquals(new boolean[] { true, false }, u.gt(5).toBooleanArray());
+            assertArrayEquals(new long[] { -1L }, u.max().toType(DataType.INT64, false).toLongArray());
+            assertEquals(18446744073709551615.0, u.toType(DataType.FLOAT64, false).toDoubleArray()[0]);
+
+            // full of an unsigned type: the tensor holds the wrapped value too
+            assertEquals(4294967295f, m.full(new Shape(2), -1, DataType.UINT32).toType(DataType.FLOAT32, false).toFloatArray()[0]);
+
+            // INT64 against a whole double compares exactly
+            assertFalse(m.create(new long[] { (1L << 53) + 1 }).eq(9007199254740992.0).toBooleanArray()[0]);
+
+            // contentEquals as torch.equal
+            assertTrue(m.create(new double[] { 0.0 }).contentEquals(m.create(new double[] { -0.0 })));
+            assertFalse(m.create(new double[] { Double.NaN }).contentEquals(m.create(new double[] { Double.NaN })));
+
+            // a boolean mask keeps exact values
+            NDArray big = m.create(new long[] { 1L << 60, 2, 3 });
+            assertArrayEquals(new long[] { 1L << 60, 3 }, big.get(m.create(new boolean[] { true, false, true })).toLongArray());
         }
     }
 }
