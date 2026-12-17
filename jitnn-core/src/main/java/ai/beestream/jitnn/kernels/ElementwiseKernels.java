@@ -643,9 +643,10 @@ public final class ElementwiseKernels {
         } else if (op == ACOSH) {
             r = TornadoMath.acosh(x);
         } else if (op == ATANH) {
-            // from |x|: near -1, 2x / (1 - x) is near -1 and log1p would cancel
+            // from |x|: near -1, 2x / (1 - x) is near -1 and log1p would cancel; at |x| = 1,
+            // log1p(+inf) is NaN (inf * (inf / inf)), so +-1 maps to +-inf directly
             float a = TornadoMath.abs(x);
-            float t = 0.5f * log1p(2.0f * a / (1.0f - a));
+            float t = a == 1.0f ? Float.POSITIVE_INFINITY : 0.5f * log1p(2.0f * a / (1.0f - a));
             r = x > 0.0f ? t : (x < 0.0f ? -t : x);
         } else if (op == ERF) {
             r = erf(x);

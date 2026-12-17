@@ -54,10 +54,13 @@ class DjlEdgeCaseTest {
             assertTrue(Double.isNaN(m.create(new double[] { -1e8 }).acosh().toDoubleArray()[0]));
             assertTrue(Double.isNaN(m.create(new double[] { -1e200 }).acosh().toDoubleArray()[0]));
             assertTrue(Double.isNaN(m.create(new double[] { 0.5 }).acosh().toDoubleArray()[0]));
-            // FLOAT32 atanh near -1 runs the kernel, which computes from |x| too
-            float near = -0.9999999f;
+            // FLOAT32 atanh runs the kernel, which computes from |x| too: one float closer to -1
+            // than -0.9999999f, where the old form was about 360,000 ulp off, and at +-1
+            float near = -0.99999994f;
             double want = 0.5 * Math.log((1.0 + near) / (1.0 - near));
             assertEquals(want, m.create(new float[] { near }).atanh().toFloatArray()[0], Math.abs(want) * 1e-5);
+            assertEquals(Float.NEGATIVE_INFINITY, m.create(new float[] { -1 }).atanh().toFloatArray()[0]);
+            assertEquals(Float.POSITIVE_INFINITY, m.create(new float[] { 1 }).atanh().toFloatArray()[0]);
             assertEquals(Float.floatToIntBits(-0f), Float.floatToIntBits(m.create(new float[] { -0f }).atanh().toFloatArray()[0]));
         }
     }
