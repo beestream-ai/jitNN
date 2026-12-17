@@ -621,8 +621,17 @@ final class JitnnNDArrayEx implements NDArrayEx {
         return image(t);
     }
 
+    /** A colour-adjusted image of the input's type: integer images round and saturate, as in MXNet. */
     private NDArray image(Tensor t) {
-        return array.wrap(t, array.getDataType().isFloating() ? array.getDataType() : DataType.FLOAT32);
+        DataType type = array.getDataType();
+        if (type.isFloating()) {
+            return array.wrap(t, type);
+        }
+        return switch (type) {
+            case UINT8 -> array.wrap(t.clamp(0f, 255f).round(), type);
+            case INT8 -> array.wrap(t.clamp(-128f, 127f).round(), type);
+            default -> array.wrap(t.round(), type);
+        };
     }
 
     private static float factor(java.util.Random r, float range) {
@@ -641,8 +650,12 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     private static Tensor contrast(Tensor t, java.util.Random r, float range) {
         float a = factor(r, range);
-        float mean = gray(t).mean().item();
-        return t.mul(a).add(mean * (1 - a));
+        // the mean luma of each image: over its last three axes (height, width, channel)
+        Tensor mean = gray(t);
+        for (int axis = t.rank() - 1; axis >= Math.max(0, t.rank() - 3); axis--) {
+            mean = mean.mean(axis, true);
+        }
+        return t.mul(a).add(mean.mul(1 - a));
     }
 
     private static Tensor saturation(Tensor t, java.util.Random r, float range) {

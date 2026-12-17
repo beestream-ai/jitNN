@@ -69,7 +69,10 @@ final class AdvancedIndex {
     }
 
     static void set(JitnnNDManager manager, NDArray array, NDIndex index, Tensor value) {
-        JitnnNDArray a = manager.from(array);
+        if (!(array instanceof JitnnNDArray a)) {
+            // a copy would take the values and the caller's array would keep its old ones
+            throw new IllegalArgumentException("jitNN sets values by index only in jitNN arrays, got an array of " + array.getManager().getEngine().getEngineName());
+        }
         AdvancedIndex ix = of(manager, a.getShape(), index.getIndices(), index.getEllipsisIndex());
         a.replace(a.wrap(scatter(a.tensor(), ix, value), a.getDataType()));
     }

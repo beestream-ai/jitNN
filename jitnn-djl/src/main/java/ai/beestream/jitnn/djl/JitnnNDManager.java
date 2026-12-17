@@ -307,6 +307,8 @@ public class JitnnNDManager extends BaseNDManager {
                 case FLOAT64 -> (float) ((DoubleBuffer) b).get(i);
                 case INT32 -> ((IntBuffer) b).get(i);
                 case INT64 -> ((LongBuffer) b).get(i);
+                case FLOAT16 -> Float.float16ToFloat(((java.nio.ShortBuffer) b).get(i));
+                case INT8 -> ((java.nio.ByteBuffer) b).get(i);
                 default -> ((FloatBuffer) b).get(i);
             };
         }
@@ -359,12 +361,31 @@ public class JitnnNDManager extends BaseNDManager {
 
     // ---------------------------------------------------------------- sampling: shape = parameter shape + shape
 
-    private static float[] params(NDArray a) {
-        return ((JitnnNDArray) a).tensor().toFloatArray();
+    /** The values of parameter {@code a} broadcast to {@code to}. */
+    private float[] params(NDArray a, Shape to) {
+        NDArray p = from(a);
+        return (p.getShape().equals(to) ? p : p.broadcast(to)).toType(DataType.FLOAT32, false).toFloatArray();
     }
 
-    private static int[] sampleDims(NDArray param, Shape shape) {
-        return JitnnNDArray.dims(param.getShape().addAll(shape));
+    /** The shape two parameter arrays broadcast to. */
+    private static Shape broadcastShape(NDArray a, NDArray b) {
+        Shape x = a.getShape();
+        Shape y = b.getShape();
+        int r = Math.max(x.dimension(), y.dimension());
+        long[] d = new long[r];
+        for (int i = 0; i < r; i++) {
+            long p = i < r - x.dimension() ? 1 : x.get(i - (r - x.dimension()));
+            long q = i < r - y.dimension() ? 1 : y.get(i - (r - y.dimension()));
+            if (p != q && p != 1 && q != 1) {
+                throw new IllegalArgumentException("the parameter shapes " + x + " and " + y + " do not broadcast");
+            }
+            d[i] = p == 1 ? q : p;
+        }
+        return new Shape(d);
+    }
+
+    private static int[] sampleDims(Shape param, Shape shape) {
+        return JitnnNDArray.dims(param.addAll(shape));
     }
 
     @Override
@@ -374,15 +395,16 @@ public class JitnnNDManager extends BaseNDManager {
 
     @Override
     public NDArray sampleNormal(NDArray mu, NDArray sigma, Shape shape) {
-        float[] m = params(mu);
-        float[] sd = params(sigma);
+        Shape ps = broadcastShape(mu, sigma);
+        float[] m = params(mu, ps);
+        float[] sd = params(sigma, ps);
         int per = (int) shape.size();
         long seed = seed();
         float[] z = onHost(() -> Tensor.normal(seed, 0f, 1f, m.length * per)).toFloatArray();
         for (int i = 0; i < z.length; i++) {
             z[i] = m[i / per] + sd[i / per] * z[i];
         }
-        return wrap(onHost(() -> Tensor.of(z, sampleDims(mu, shape))), DataType.FLOAT32);
+        return wrap(onHost(() -> Tensor.of(z, sampleDims(ps, shape))), DataType.FLOAT32);
     }
 
     @Override
@@ -392,14 +414,14 @@ public class JitnnNDManager extends BaseNDManager {
 
     @Override
     public NDArray samplePoisson(NDArray lam, Shape shape) {
-        float[] l = params(lam);
+        float[] l = params(lam, lam.getShape());
         int per = (int) shape.size();
         java.util.SplittableRandom r = new java.util.SplittableRandom(seed());
         float[] v = new float[l.length * per];
         for (int i = 0; i < v.length; i++) {
             v[i] = poisson(r, l[i / per]);
         }
-        return wrap(onHost(() -> Tensor.of(v, sampleDims(lam, shape))), DataType.FLOAT32);
+        return wrap(onHost(() -> Tensor.of(v, sampleDims(lam.getShape(), shape))), DataType.FLOAT32);
     }
 
     /** Knuth's method for small rates, Hormann's transformed rejection (PTRS) for large ones. */
@@ -447,15 +469,16 @@ public class JitnnNDManager extends BaseNDManager {
 
     @Override
     public NDArray sampleGamma(NDArray alpha, NDArray beta, Shape shape) {
-        float[] k = params(alpha);
-        float[] theta = params(beta);
+        Shape ps = broadcastShape(alpha, beta);
+        float[] k = params(alpha, ps);
+        float[] theta = params(beta, ps);
         int per = (int) shape.size();
         java.util.SplittableRandom r = new java.util.SplittableRandom(seed());
         float[] v = new float[k.length * per];
         for (int i = 0; i < v.length; i++) {
             v[i] = (float) (gamma(r, k[i / per]) * theta[i / per]);
         }
-        return wrap(onHost(() -> Tensor.of(v, sampleDims(alpha, shape))), DataType.FLOAT32);
+        return wrap(onHost(() -> Tensor.of(v, sampleDims(ps, shape))), DataType.FLOAT32);
     }
 
     /** Marsaglia and Tsang's method; shape below 1 is boosted by U^(1/shape). */
