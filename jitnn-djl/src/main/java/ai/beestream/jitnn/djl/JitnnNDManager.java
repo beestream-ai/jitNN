@@ -23,6 +23,8 @@ import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.nio.ShortBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 
 import ai.djl.Device;
 import ai.djl.engine.Engine;
@@ -37,9 +39,11 @@ import ai.beestream.jitnn.JitnnConfig;
 import ai.beestream.jitnn.Tensor;
 
 /**
- * Creates {@link JitnnNDArray}s. Every numeric DJL type is held in an FP32 jitNN tensor (exact for
- * integers up to 2^24) tagged with its DJL type, which arithmetic results and host copies follow;
- * operators that take indices convert to INT32 on the device.
+ * Creates {@link JitnnNDArray}s. Every numeric DJL type is held in an FP32 jitNN tensor tagged
+ * with its DJL type, which arithmetic results and host copies follow; operators that take indices
+ * convert to INT32 on the device. FLOAT64, INT64, INT32, UINT32 and UINT64 arrays created from host
+ * data also keep their exact values, and string arrays live on the host only (see
+ * {@link HostValues}).
  */
 public class JitnnNDManager extends BaseNDManager {
 
@@ -67,6 +71,11 @@ public class JitnnNDManager extends BaseNDManager {
     public JitnnNDArray from(NDArray array) {
         if (array == null || array instanceof JitnnNDArray) {
             return (JitnnNDArray) array;
+        }
+        if (array.getDataType() == DataType.STRING) {
+            JitnnNDArray strings = create(array.toStringArray(), StandardCharsets.UTF_8, array.getShape());
+            strings.setName(array.getName());
+            return strings;
         }
         JitnnNDArray result = create(array.toByteBuffer(), array.getShape(), array.getDataType());
         result.setName(array.getName());
@@ -114,7 +123,7 @@ public class JitnnNDManager extends BaseNDManager {
             }
         } else if (b instanceof LongBuffer l) {
             for (int i = 0; i < size; i++) {
-                values[i] = l.get(i);
+                values[i] = dataType == DataType.UINT64 ? (float) HostValues.unsignedToDouble(l.get(i)) : l.get(i);
             }
         } else if (b instanceof ShortBuffer s) {
             for (int i = 0; i < size; i++) {
@@ -139,16 +148,25 @@ public class JitnnNDManager extends BaseNDManager {
         // step that reads it, a persistent one once
         boolean persistent = (long) size * 4 >= PERSISTENT_BYTES;
         JitnnNDArray array = wrap(persistent ? Tensor.persistent(t) : t, dataType);
-        if (!persistent && dataType == DataType.FLOAT64 && b instanceof DoubleBuffer d) {
-            double[] exact = new double[size];
-            d.get(0, exact, 0, size);
-            array.keepHost64(exact);
+        if (!persistent) {
+            array.keepHost(HostValues.read(b, dataType, size));
         }
         return array;
     }
 
     /** Arrays created from host data at least this large are kept in persistent device storage. */
     static final long PERSISTENT_BYTES = JitnnConfig.current().get(JitnnConfig.DJL_PERSISTENT_BYTES);
+
+    /** A string array, held on the host: it supports reading, equality and shape operations. */
+    @Override
+    public JitnnNDArray create(String[] data, Charset charset, Shape shape) {
+        if (shape.size() != data.length) {
+            throw new IllegalArgumentException("shape " + shape + " does not hold " + data.length + " strings");
+        }
+        JitnnNDArray array = wrap(Tensor.of(new float[data.length], JitnnNDArray.dims(shape)), DataType.STRING);
+        array.keepHost(HostValues.ofStrings(data.clone()));
+        return array;
+    }
 
     @Override
     public JitnnNDArray create(Shape shape, DataType dataType) {
@@ -157,7 +175,7 @@ public class JitnnNDManager extends BaseNDManager {
 
     @Override
     public JitnnNDArray zeros(Shape shape, DataType dataType) {
-        return wrap(host(new float[Math.toIntExact(shape.size())], shape), dataType);
+        return full(shape, 0, dataType);
     }
 
     @Override
@@ -167,9 +185,21 @@ public class JitnnNDManager extends BaseNDManager {
 
     @Override
     public JitnnNDArray full(Shape shape, float value, DataType dataType) {
-        float[] v = new float[Math.toIntExact(shape.size())];
-        java.util.Arrays.fill(v, value);
-        return wrap(host(v, shape), dataType);
+        int n = Math.toIntExact(shape.size());
+        HostValues exact = HostValues.filled(dataType, value, n);
+        float[] v;
+        if (exact != null) {
+            // the tensor holds the values the host keeps (an unsigned type wraps -1, ...)
+            v = exact.floats(dataType);
+        } else {
+            v = new float[n];
+            java.util.Arrays.fill(v, value);
+        }
+        JitnnNDArray array = wrap(host(v, shape), dataType);
+        if (exact != null && !array.tensor().isPersistent()) {
+            array.keepHost(exact);
+        }
+        return array;
     }
 
     @Override

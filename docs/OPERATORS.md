@@ -367,10 +367,13 @@ load from an `InputStream`. TorchScript, MXNet, TensorFlow Lite and GGUF files f
 ONNX export. [DJL.md](DJL.md) has the setup and the open limitations
 ([#42](https://github.com/beestream-ai/jitNN/issues/42)).
 
-Every numeric DJL type is held in FP32 (integers exact up to 2^24) and tagged with its DJL type,
-which results and host copies follow: integer division truncates, and an integer array with a
-floating scalar gives FLOAT32, as in PyTorch. Pooling and convolution take sizes per axis, ceil
-mode and LP pooling. Sparse arrays hold their values dense; strings are not supported. Operators jitNN lacks run on the engine named by
+Every numeric DJL type is held in FP32 and tagged with its DJL type, which results and host
+copies follow: integer division truncates, and an integer array with a floating scalar gives
+FLOAT32, as in PyTorch. FLOAT64 and integer arrays created from host data also keep their exact
+values, which arithmetic, comparisons, sums and shape operations compute from; string arrays are
+held on the host ([DJL.md, Behaviour](DJL.md#behaviour)). Pooling and convolution take sizes per
+axis, ceil mode and LP pooling. Sparse arrays hold their values dense; string arrays support
+reading, equality and shape operations only. Operators jitNN lacks run on the engine named by
 `-Djitnn.djl.fallback` (for example `PyTorch`) when it is on the class path, else throw.
 
 ## Not yet supported

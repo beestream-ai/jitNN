@@ -219,12 +219,22 @@ lists the others, such as profiling and vendor libraries.
 - **Data types.** Every numeric DJL type is held in FP32 and tagged with its DJL type, which results
   and host copies follow. Integer division truncates, and an integer array combined with a floating
   scalar gives FLOAT32, as in PyTorch. Sums of integer and boolean arrays are INT64.
-- **FLOAT64.** A FLOAT64 array created from host data keeps its exact doubles. The element-wise
-  functions (`exp`, `log`, trigonometric, hyperbolic, `sqrt`) compute from them, and reading the
-  array back returns them. Other operations run in FP32 ([#42](https://github.com/beestream-ai/jitNN/issues/42)).
-  Arrays that live on the device do not keep the doubles: parameters and optimiser state, and
-  arrays of at least `jitnn.djl.persistentBytes`. So the same function can give a different result
-  for a large array than for a small one (`tan` next to pi/2, `exp` of a large value).
+- **Exact values.** FLOAT64, INT64, INT32, UINT32 and UINT64 arrays created from host data
+  (`create`, `zeros`, `ones`, `full`) below `jitnn.djl.persistentBytes` also keep their exact
+  values on the host. Operators whose inputs all have exact values compute from them and keep them:
+  arithmetic (`add`, `sub`, `mul`, `div`, `mod`, `pow`, `maximum`, `minimum`, with scalars or
+  broadcast arrays), comparisons, `neg`, `abs`, `sign`, `square`, rounding, `clip`, `sum`, `prod`,
+  `max`, `min`, `toType` between these types, the element-wise functions of FLOAT64 (`exp`, `log`,
+  trigonometric, hyperbolic, `sqrt`) and shape operations (`reshape`, `transpose`, `get`, `split`,
+  `tile`, `repeat`, `flip`, `concat`, `stack`). FLOAT64 results then have double precision and
+  range, and integers are exact over 64 bits and wrap around as in PyTorch. Reading an array back
+  returns its exact values. Every other operator (matrix products, layers, `mean`, `softmax`,
+  sorting) runs in FP32, and its result has no exact values. Neither has an array written in place
+  with `set` or trained as a parameter. So the same function can give a different result for a
+  large array than for a small one (`tan` next to pi/2, `exp` of a large value).
+- **Strings.** `NDManager.create(String...)` makes a string array, held on the host. It supports
+  `toStringArray`, `eq`, `neq`, `duplicate` and the shape operations above. Other operators throw
+  `UnsupportedOperationException`.
 - **NumPy rules.** Empty and rank-0 arrays work. Slices past the end of an axis stop at the end.
   `dot` contracts as NumPy does. A 1-D condition in `where` that matches the first axis selects
   whole rows, as in DJL's other engines.
@@ -245,9 +255,9 @@ lists the others, such as profiling and vendor libraries.
 
 Open issues for what does not work yet:
 
-- [#42](https://github.com/beestream-ai/jitNN/issues/42): **FP32 storage.** FLOAT64 has FP32
-  precision outside the element-wise functions, integers are exact only up to 2^24, and string
-  arrays are not supported.
+- [#42](https://github.com/beestream-ai/jitNN/issues/42): **FP32 storage.** jitNN's tensors are
+  FP32. FLOAT64 and integer arrays are exact only through the operators listed under exact values.
+  Elsewhere FLOAT64 has FP32 precision and range, and integers are exact only up to 2^24.
 - **Model formats.** TorchScript and MXNet models, including DJL model-zoo artifacts published in
   those formats, must be exported to ONNX first. DJL's `BlockFactoryTest` needs a ResNet-50 v2
   for the `jitNN` engine in DJL's model zoo (`ai.djl.jitnn/resnet`), which DJL does not publish, so
