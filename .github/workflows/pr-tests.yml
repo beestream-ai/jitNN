@@ -7,6 +7,8 @@
 # when the first failed. Every build includes jitnn-llm (-Pllm; jitllm comes from Maven Central).
 # scripts/ci/accel-tests.sh runs one backend, with the data gates (MNIST, CIFAR-10, transformers,
 # Hugging Face, the LLM) whose data is staged on the runner (scripts/ci/stage-test-data.sh).
+# The CUDA job then runs DJL's integration suite on jitNN on the reference, CPU and CUDA backends
+# (scripts/ci/djl-integration.sh; tests listed in scripts/ci/djl-known-failures.txt may fail).
 # The jitllm bump workflow (jitllm-bump.yml) starts this workflow on its branches by hand.
 #
 # The runners need a JDK 22+ and the backends' GPU drivers. TornadoVM itself comes from Maven Central
@@ -142,6 +144,7 @@ jobs:
         shell: bash
         run: bash scripts/ci/select-jdk.sh
       - name: Build and run the host tests
+        id: host
         shell: bash
         run: ./mvnw -B -ntp -Pllm install
       - name: Accelerator tests
@@ -151,6 +154,13 @@ jobs:
           DEVICE_OVERRIDE: ${{ vars.JITNN_DEVICE_CUDA }}
           SDK_VAR: TORNADOVM_CUDA_HOME
         run: bash scripts/ci/accel-tests.sh cuda
+      - name: DJL integration suite
+        # after the accelerator tests, pass or fail, as long as the build installed jitNN
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        shell: bash
+        env:
+          DEVICE_OVERRIDE: ${{ vars.JITNN_DEVICE_CUDA }}
+        run: bash scripts/ci/djl-integration.sh reference cpu cuda
       - name: Upload the test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
