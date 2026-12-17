@@ -776,7 +776,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     @Override
     public NDArray atanh() {
-        return exact(x -> 0.5 * Math.log1p(2 * x / (1 - x)), () -> tensor.atanh());
+        return exact(JitnnNDArray::atanh, () -> tensor.atanh());
     }
 
     /** Above this, x^2 + 1 rounds to x^2 and the inverse hyperbolic functions are log(2x). */
@@ -789,9 +789,25 @@ public final class JitnnNDArray extends NDArrayAdapter {
         return Math.copySign(r, x);
     }
 
-    /** acosh in double without overflow for large x (NaN below 1). */
+    /**
+     * acosh in double: NaN below 1, log1p of x - 1 near 1 (no cancellation in x + sqrt(x^2 - 1)),
+     * and no overflow for large x.
+     */
     static double acosh(double x) {
-        return x > LARGE ? Math.log(x) + Math.log(2) : Math.log(x + Math.sqrt(x * x - 1));
+        if (!(x >= 1)) {
+            return Double.NaN;
+        }
+        if (x > LARGE) {
+            return Math.log(x) + Math.log(2);
+        }
+        double t = x - 1;
+        return Math.log1p(t + Math.sqrt(t * (t + 2)));
+    }
+
+    /** atanh in double, from |x| so that log1p does not cancel near -1; atanh(+-1) is +-infinity. */
+    static double atanh(double x) {
+        double a = Math.abs(x);
+        return Math.copySign(0.5 * Math.log1p(2 * a / (1 - a)), x);
     }
 
     @Override

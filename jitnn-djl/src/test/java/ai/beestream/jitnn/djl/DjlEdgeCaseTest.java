@@ -18,6 +18,7 @@ package ai.beestream.jitnn.djl;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import ai.djl.engine.Engine;
 import ai.djl.ndarray.NDArray;
@@ -45,6 +46,19 @@ class DjlEdgeCaseTest {
             assertEquals(Math.log(2e200), m.create(new double[] { 1e200 }).acosh().toDoubleArray()[0], 1e-12);
             assertEquals(1e-18, m.create(new double[] { 1e-18 }).atanh().toDoubleArray()[0], 1e-30);
             assertEquals(0.5 * Math.log(3), m.create(new double[] { 0.5 }).atanh().toDoubleArray()[0], 1e-15);
+            // atanh near -1 and at 1; acosh near 1 and below 1
+            assertEquals(-18.714973875118524, m.create(new double[] { -0.9999999999999999 }).atanh().toDoubleArray()[0], 1e-12);
+            assertEquals(Double.POSITIVE_INFINITY, m.create(new double[] { 1 }).atanh().toDoubleArray()[0]);
+            assertEquals(Double.NEGATIVE_INFINITY, m.create(new double[] { -1 }).atanh().toDoubleArray()[0]);
+            assertEquals(2.1073424255447017e-8, m.create(new double[] { 1.0000000000000002 }).acosh().toDoubleArray()[0], 1e-20);
+            assertTrue(Double.isNaN(m.create(new double[] { -1e8 }).acosh().toDoubleArray()[0]));
+            assertTrue(Double.isNaN(m.create(new double[] { -1e200 }).acosh().toDoubleArray()[0]));
+            assertTrue(Double.isNaN(m.create(new double[] { 0.5 }).acosh().toDoubleArray()[0]));
+            // FLOAT32 atanh near -1 runs the kernel, which computes from |x| too
+            float near = -0.9999999f;
+            double want = 0.5 * Math.log((1.0 + near) / (1.0 - near));
+            assertEquals(want, m.create(new float[] { near }).atanh().toFloatArray()[0], Math.abs(want) * 1e-5);
+            assertEquals(Float.floatToIntBits(-0f), Float.floatToIntBits(m.create(new float[] { -0f }).atanh().toFloatArray()[0]));
         }
     }
 

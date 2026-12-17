@@ -205,6 +205,9 @@ lists the others, such as profiling and vendor libraries.
 - **FLOAT64.** A FLOAT64 array created from host data keeps its exact doubles. The element-wise
   functions (`exp`, `log`, trigonometric, hyperbolic, `sqrt`) compute from them, and reading the
   array back returns them. Other operations run in FP32 ([#42](https://github.com/beestream-ai/jitNN/issues/42)).
+  Arrays that live on the device do not keep the doubles: parameters and optimiser state, and
+  arrays of at least `jitnn.djl.persistentBytes`. So the same function can give a different result
+  for a large array than for a small one (`tan` next to pi/2, `exp` of a large value).
 - **NumPy rules.** Empty and rank-0 arrays work. Slices past the end of an axis stop at the end.
   `dot` contracts as NumPy does. A 1-D condition in `where` that matches the first axis selects
   whole rows, as in DJL's other engines.

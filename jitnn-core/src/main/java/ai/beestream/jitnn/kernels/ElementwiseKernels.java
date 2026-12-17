@@ -643,7 +643,10 @@ public final class ElementwiseKernels {
         } else if (op == ACOSH) {
             r = TornadoMath.acosh(x);
         } else if (op == ATANH) {
-            r = 0.5f * log1p(2.0f * x / (1.0f - x));
+            // from |x|: near -1, 2x / (1 - x) is near -1 and log1p would cancel
+            float a = TornadoMath.abs(x);
+            float t = 0.5f * log1p(2.0f * a / (1.0f - a));
+            r = x > 0.0f ? t : (x < 0.0f ? -t : x);
         } else if (op == ERF) {
             r = erf(x);
         } else if (op == ERFC) {
