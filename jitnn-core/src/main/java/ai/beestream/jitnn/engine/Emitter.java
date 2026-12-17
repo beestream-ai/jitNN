@@ -245,9 +245,9 @@ public final class Emitter {
         return Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA;
     }
 
-    /** True when the plan runs on HIP. */
+    /** True when the plan runs on HIP (by name: TornadoVM before 8.2.0 has no HIP constant). */
     public boolean isHip() {
-        return Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.HIP;
+        return Devices.backend().name().equals("HIP");
     }
 
     /**
@@ -255,11 +255,7 @@ public final class Emitter {
      * (WMMA, AMD RDNA3 and RDNA4) in groups of 32 lanes.
      */
     public boolean hipMatrixFragments() {
-        if (!isHip()) {
-            return false;
-        }
-        var caps = Devices.fragmentCaps();
-        return caps.matrixUnits() && caps.groupSize() == 32;
+        return isHip() && Devices.matrixFragments();
     }
 
     /** A new {@code KernelContext}, the first argument of every kernel. */

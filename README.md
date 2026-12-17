@@ -88,7 +88,7 @@ Which module to depend on for what, and how to use a release from Maven or witho
 |---|---|---|
 | NVIDIA GPUs | CUDA (TornadoVM) | validated on Ampere and Blackwell (A10, A100, RTX 5070 Ti); vendor libraries: cuBLAS, cuDNN, cuFFT, cuSPARSE, CUTLASS, NCCL |
 | NVIDIA GPUs | OpenCL (TornadoVM) | validated (A100) |
-| AMD GPUs | HIP (TornadoVM) | validated (Radeon AI PRO R9700, RDNA4) for the core and `jitnn-nn` operators; FP16 products on WMMA matrix cores (RDNA3, RDNA4) |
+| AMD GPUs | HIP (TornadoVM) | validated (Radeon AI PRO R9700, RDNA4) for the core operators and the `jitnn-nn` device tests that need no staged data; FP16 products on WMMA matrix cores (validated on RDNA4, expected to work on RDNA3) |
 | Apple silicon | Metal (TornadoVM) | validated (M4 Pro) for the core, CNN and transformer operators; vendor library: MLX |
 | Apple silicon | OpenCL (TornadoVM) | validated (M4 Pro) for the core, CNN and transformer operators |
 | Other OpenCL GPUs | OpenCL (TornadoVM) | expected to work, not tested |

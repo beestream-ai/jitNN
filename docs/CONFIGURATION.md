@@ -86,7 +86,7 @@ backend problem.
 | `jitnn.autotune.verbose` | `false` | print each measurement and decision |
 | `jitnn.splitK` | `true` | split the reduction of GEMMs and convolutions whose output fills too few work-groups (A^T B weight gradients, forward products), summing partials in order |
 | `jitnn.splitK.groups` | `256` | work-groups a forward product should reach before it stops splitting K |
-| `jitnn.tensorCores` | `true` | on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+); on HIP, FP16 products on whole 128 x 128 tiles run on the WMMA matrix cores of AMD RDNA3 and RDNA4 GPUs |
+| `jitnn.tensorCores` | `true` | on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+); on HIP, FP16 products on whole 128 x 128 tiles run on the WMMA matrix cores of AMD RDNA4 GPUs (validated) and RDNA3 GPUs (expected to work) |
 | `jitnn.transpose` | `32` | transpose kernel: `32` (32x32 tiles), `16` or `naive` (can change at run time) |
 | `jitnn.binaryRepeat` | `true` | a binary operator whose broadcast operand repeats one contiguous block uses an index kernel (`(i / div) % mod`) instead of the general broadcast kernel |
 | `jitnn.fusedAttention` | `true` | FP32 attention with head dimension up to 128 uses the fused FlashAttention-style kernels; `false` composes batched GEMMs and a softmax |

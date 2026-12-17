@@ -101,10 +101,13 @@ final class Devices {
         });
     }
 
-    private static final java.util.Map<String, uk.ac.manchester.tornado.api.types.matrix.MatrixFragmentCaps> FRAGMENTS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, Boolean> FRAGMENTS = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** How the device plans run on executes matrix fragments (WMMA on AMD RDNA3/RDNA4 under HIP). */
-    static uk.ac.manchester.tornado.api.types.matrix.MatrixFragmentCaps fragmentCaps() {
+    /**
+     * Whether TornadoVM's matrix fragments run on the matrix units of the device plans run on (WMMA on
+     * AMD RDNA3/RDNA4 under HIP) in groups of 32 lanes; false on TornadoVM before 8.3.0, which has none.
+     */
+    static boolean matrixFragments() {
         return FRAGMENTS.computeIfAbsent(key(), k -> {
             String spec = CURRENT.get();
             TornadoDevice d;
@@ -114,7 +117,12 @@ final class Devices {
                 String[] parts = spec.split(":");
                 d = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
             }
-            return d.getMatrixFragmentCaps();
+            try {
+                var caps = d.getMatrixFragmentCaps();
+                return caps.matrixUnits() && caps.groupSize() == 32;
+            } catch (LinkageError e) {
+                return false;
+            }
         });
     }
 
