@@ -6,22 +6,24 @@ code that runs on jitNN unchanged). Each downloads its data on first use and pri
 
 ## Running them
 
-The examples are inside `jitnn-<version>.jar` from Maven Central (`ai.beestream:jitnn`), with
-TornadoVM and every backend: each one is a single `java` command, with no clone, `javac`, Maven or
-TornadoVM SDK. You need JDK 22 or newer.
+The examples are inside the one jar, `jitnn-<version>.jar` from the
+[releases page](https://github.com/beestream-ai/jitNN/releases), with TornadoVM and every backend:
+each one is a single `java -jar` command, with no clone, `javac`, Maven or TornadoVM SDK. You need
+JDK 22 or newer.
 
 ```bash
-curl -O https://repo1.maven.org/maven2/ai/beestream/jitnn/0.2.0/jitnn-0.2.0.jar
-export CLASSPATH=jitnn-0.2.0.jar
-export JDK_JAVA_OPTIONS="--enable-native-access=ALL-UNNAMED --add-modules jdk.incubator.vector"
-java ai.beestream.jitnn.examples.MnistMlp
+curl -LO https://github.com/beestream-ai/jitNN/releases/download/v<version>/jitnn-<version>.jar
+java -jar jitnn-<version>.jar examples          # lists them
+java -jar jitnn-<version>.jar MnistMlp          # runs one
 ```
 
-- Arguments follow the name: `java ai.beestream.jitnn.examples.Gpt2TextGeneration "The meaning of life is" 80`.
-- The device is a Metal one on Apple silicon, else a CUDA one, else a HIP one, else an OpenCL one;
-  `java -Djitnn.device=opencl ...` (or `cuda:1`, or `<driver>:<device>`) picks another,
-  `java -Djitnn.backend=cpu ...` runs on the CPU, and `java -jar jitnn-0.2.0.jar` lists the devices.
-- `djl.TrainMnistDjl` also needs DJL's jars (`ai.djl:api`, `basicdataset`, `model-zoo`) on `CLASSPATH`.
+- Arguments follow the name: `java -jar jitnn-<version>.jar Gpt2TextGeneration "The meaning of life is" 80`.
+- JVM options go before `-jar`. The device is a Metal one on Apple silicon, else a CUDA one, else a
+  HIP one, else an OpenCL one; `java -Djitnn.device=opencl -jar ...` (or `cuda:1`, or
+  `<driver>:<device>`) picks another, `java --add-modules jdk.incubator.vector -Djitnn.backend=cpu -jar ...`
+  runs on the CPU, and `java -jar jitnn-<version>.jar` lists the devices.
+- `djl.TrainMnistDjl` also needs DJL's jars (`ai.djl:api`, `basicdataset`, `model-zoo`):
+  `java -cp jitnn-<version>.jar:<DJL jars> ai.beestream.jitnn.examples.djl.TrainMnistDjl`.
 - Downloads go to `~/.jitnn/examples` (`-Djitnn.examples.data=<dir>` to change it).
 
 The first step of every example compiles the whole step (forward, backward and optimiser) into one

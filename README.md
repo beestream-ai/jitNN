@@ -123,6 +123,7 @@ and run your program with it, on any machine:
 
 ```bash
 java -jar jitnn-<version>.jar                                                # the GPU runtimes and devices it finds
+java -jar jitnn-<version>.jar MnistMlp                                       # one of the examples; "examples" lists them
 javac -cp jitnn-<version>.jar Hello.java
 java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else HIP, else OpenCL
 ```
