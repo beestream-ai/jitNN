@@ -75,7 +75,51 @@ mvn package dependency:copy-dependencies
 java --enable-native-access=ALL-UNNAMED -cp "target/classes:target/dependency/*" MyDjlApp
 ```
 
-For the CPU backend, add `--add-modules jdk.incubator.vector`.
+For the CPU backend, add `--add-modules jdk.incubator.vector`. To pick a backend explicitly, add
+`-Djitnn.backend=tornado`, `cpu` or `reference`.
+
+Leave `TORNADOVM_HOME` unset: the TornadoVM jars on the class path bring the runtime.
+
+### The class path
+
+`dependency:copy-dependencies` puts every jar in `target/dependency`. For a CUDA program with DJL
+0.41.0 and jitNN 0.1.0 (TornadoVM 8.3.0), that is:
+
+| Group | Jars |
+|---|---|
+| DJL | `api-0.41.0`, `basicdataset-0.41.0`, `model-zoo-0.41.0` |
+| jitNN | `jitnn-core-0.1.0`, `jitnn-djl-0.1.0`, `jitnn-onnx-0.1.0` |
+| TornadoVM runtime | `tornado-api`, `tornado-runtime`, `tornado-drivers-common`, `tornado-drivers-cuda` (each `-8.3.0-jdk22plus`) |
+| TornadoVM libraries | `tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`, `tornado-mlx`, `tornado-nccl` (each `-8.3.0-jdk22plus`) |
+| TornadoVM compiler | `tc-codegen`, `tc-debug`, `tc-frontend`, `tc-ir`, `tc-lower`, `tc-opt`, `tc-runtime`, `tc-tornado` (each `-8.3.0-jdk22plus`) |
+| Other | `gson-2.13.1`, `jna-5.17.0`, `commons-codec-1.17.1`, `commons-compress-1.27.1`, `commons-csv-1.14.1`, `commons-io-2.16.1`, `error_prone_annotations-2.38.0`, `slf4j-api-2.0.17`, plus an SLF4J binding such as `slf4j-simple-2.0.17` |
+
+On Apple silicon or OpenCL, `tornado-drivers-metal` or `tornado-drivers-opencl` replaces
+`tornado-drivers-cuda`. Without a GPU, only `tornado-api` remains of TornadoVM.
+
+### From source
+
+To run an unreleased jitNN, install it into the local Maven repository from a checkout:
+
+```bash
+./mvnw -B -q install -DskipTests
+```
+
+Then import `jitnn-bom` at the version in the checkout's `pom.xml` (for example `0.1.0-SNAPSHOT`)
+instead of `0.1.0`. The jitNN jars on the class path carry that version; the rest is unchanged.
+
+### DJL's integration suite
+
+To run DJL's integration tests on jitNN, build DJL's `integration` module at the DJL version you
+test, then put its jar and its dependencies in front of your program's class path. Leave out DJL's
+other engines (`pytorch`, `tensorflow`, `mxnet`, `onnxruntime`, `xgboost`, `lightgbm`, `tokenizers`,
+`fasttext`, `sentencepiece`), so that DJL picks jitNN. Run one JVM per test class:
+
+```bash
+java --enable-native-access=ALL-UNNAMED -Dai.djl.default_engine=jitNN \
+    -cp "integration-0.41.0.jar:<integration dependencies>:target/dependency/*" \
+    ai.djl.integration.IntegrationTest -c ai.djl.integration.tests.ndarray.NDArrayOtherOpTest
+```
 
 ## Select the engine
 
