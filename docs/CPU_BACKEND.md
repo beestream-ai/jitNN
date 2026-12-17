@@ -137,5 +137,3 @@ the first.
 - Operators with neither a kernel nor an OpenCL device run the reference implementation, which is
   scalar and single-threaded. Check `-Djitnn.cpu.stats=true` when a model is slow.
 - Convolutions work in the NCHW layout.
-
-Benchmark results are in [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).

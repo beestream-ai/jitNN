@@ -125,6 +125,3 @@ time matters.
 ## CUDA graphs
 
 Plans that call the libraries are captured as CUDA graphs like any other plan.
-
-Results with and without the libraries are in
-[jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).

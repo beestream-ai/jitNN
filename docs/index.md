@@ -70,7 +70,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 | `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is the only DJL engine on the class path; [how to use it](DJL.md)) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](EXAMPLES.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
-| `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) after 0.1.0 ships it (0.1.0 shipped one per backend instead) |
+| `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) ships it |
 
 Which module to depend on for what, and how to use a release from Maven or without a build tool:
 [INSTALL.md](INSTALL.md#releases).
@@ -119,8 +119,6 @@ java -jar jitnn-<version>.jar                                                # t
 javac -cp jitnn-<version>.jar Hello.java
 java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else HIP, else OpenCL
 ```
-
-jitNN 0.1.0 has one jar per backend instead, `jitnn-0.1.0-metal.jar`, `-cuda.jar` or `-opencl.jar`.
 
 [INSTALL.md](INSTALL.md#the-one-jar-without-a-build-tool) has a `Hello.java` to try and the details.
 
@@ -268,8 +266,6 @@ NCCL needs CUDA devices. Devices named by backend (`cuda:0`) stay the same which
 TornadoVM loads; numbered ones (`1:0`) follow TornadoVM's numbering, as `java -jar jitnn-<version>.jar`
 lists it.
 
-On two NVIDIA A10s with NCCL, ResNet-18 training scales 1.92x over one GPU and ResNet-50 1.91x
-([jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking/blob/main/PERFORMANCE.md#data-parallel-training-2x-a10)).
 [USAGE.md](USAGE.md#several-devices) has the details.
 
 ## Performance flags
@@ -297,8 +293,7 @@ read is a sync point, and release what you no longer need: tensors with `release
 `close()`, which also frees their derived weights and idle plans. To see where time
 goes, run with `-Djitnn.profile=true` and print `JitnnRuntime.kernelBreakdown()`; `-Djitnn.verbose=true`
 logs every compiled plan and `-Djitnn.debugKeys=true` shows why a step recompiles.
-[CONFIGURATION.md](CONFIGURATION.md) lists every option. Benchmarks and results are in
-[jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).
+[CONFIGURATION.md](CONFIGURATION.md) lists every option.
 
 ```{toctree}
 :caption: Getting started
