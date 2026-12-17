@@ -4,7 +4,7 @@
 path, DJL programs run on jitNN without code changes: NDArrays become jitNN tensors, and DJL's
 blocks, losses, optimisers, `Trainer` and `Predictor` run on jitNN's operators. Steps are recorded,
 compiled into one TornadoVM task graph at the first sync point, and replayed on later steps of the
-same shape. The same program runs on CUDA, OpenCL and Metal through TornadoVM, or on the CPU
+same shape. The same program runs on CUDA, OpenCL, Metal and HIP through TornadoVM, or on the CPU
 without TornadoVM.
 
 The engine is tested with DJL 0.38 to 0.41. DJL's own integration suite (DJL 0.41.0) passes on the
@@ -53,13 +53,14 @@ their versions:
     <!-- and one driver -->
     <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-cuda</artifactId></dependency>     <!-- NVIDIA -->
     <!-- <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-metal</artifactId></dependency>   Apple silicon -->
+    <!-- <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-hip</artifactId></dependency>     AMD (ROCm) -->
     <!-- <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-opencl</artifactId></dependency>  OpenCL -->
 </dependencies>
 ```
 
 Add DJL's other modules (`basicdataset`, `model-zoo`, ...) as usual. Nothing needs installing
 beyond a JDK 22 or newer and the GPU's driver, plus the CUDA toolkit on NVIDIA, since TornadoVM
-compiles CUDA kernels with its NVRTC. [INSTALL.md](INSTALL.md) has the details, a TornadoVM SDK
+compiles CUDA kernels with its NVRTC, or ROCm with hipRTC on AMD. [INSTALL.md](INSTALL.md) has the details, a TornadoVM SDK
 setup, and the one-jar build for running without a build tool.
 
 **Without a GPU.** Leave out the TornadoVM runtime and driver (keep `tornado-api`). jitNN then runs
@@ -95,8 +96,8 @@ Leave `TORNADOVM_HOME` unset: the TornadoVM jars on the class path bring the run
 | Other | `gson-2.13.1`, `jna-5.17.0`, `commons-codec-1.17.1`, `commons-compress-1.27.1`, `commons-csv-1.14.1`, `commons-io-2.16.1`, `error_prone_annotations-2.38.0`, `slf4j-api-2.0.17`, plus an SLF4J binding such as `slf4j-simple-2.0.17` |
 
 To load TensorFlow models, add `jitnn-tf-0.1.0` (an optional dependency of `jitnn-djl`).
-On Apple silicon or OpenCL, `tornado-drivers-metal` or `tornado-drivers-opencl` replaces
-`tornado-drivers-cuda`. Without a GPU, only `tornado-api` remains of TornadoVM.
+On Apple silicon, AMD or OpenCL, `tornado-drivers-metal`, `tornado-drivers-hip` or
+`tornado-drivers-opencl` replaces `tornado-drivers-cuda`. Without a GPU, only `tornado-api` remains of TornadoVM.
 
 ### From source
 
@@ -133,7 +134,7 @@ other DJL engines are on the class path, name jitNN explicitly, with one of:
   `Criteria.builder().optEngine("jitNN")`.
 
 `Engine.getInstance()` prints `jitNN:<version> (TornadoVM)` when jitNN runs on a TornadoVM device,
-and `(host reference)` otherwise.
+and `(cpu)` or `(reference)` when it runs on the host with that backend.
 
 ## Train a model
 
@@ -206,8 +207,8 @@ as a DJL model; run them with `jitnn-llm`.
 
 | Option | Default | Effect |
 |---|---|---|
-| `jitnn.backend` | `tornado` with a TornadoVM runtime, else `cpu` with the Vector API, else `reference` | where operators run |
-| `jitnn.device` | a Metal device, else a CUDA one, else a HIP one, else an OpenCL one | the device: a backend's name, `metal` or `cuda:1` (the second CUDA GPU), or `<driver>:<device>`, as `java -jar jitnn-<version>.jar` lists them; DJL sees it as `gpu(0)` |
+| `jitnn.backend` | `tornado` when TornadoVM lists a GPU or `jitnn.device` is set, else `cpu` with the Vector API, else `reference` | where operators run |
+| `jitnn.device` | a Metal device, else a CUDA one, else a HIP one, else TornadoVM's default device | the device: a backend's name, `metal` or `cuda:1` (the second CUDA GPU), or `<driver>:<device>`, as `java -jar jitnn-<version>.jar` lists them; DJL sees it as `gpu(0)` |
 | `jitnn.djl.fallback` | empty | a DJL engine on the class path (for example `PyTorch`) that runs the operations jitNN lacks; empty: they throw `UnsupportedOperationException` |
 | `jitnn.djl.persistentBytes` | `4194304` (4 MiB) | arrays created from host data at least this large are uploaded once into persistent device storage |
 

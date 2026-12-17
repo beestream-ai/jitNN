@@ -74,7 +74,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](docs/
 | `jitnn-tf` | the TensorFlow importer: `TfModel` |
 | `jitnn-gguf` | the GGUF reader: `GgufFile` |
 | `jitnn-llm` | optional (`-Pllm`): text generation through jitllm, `Llm` |
-| `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is on the class path; [how to use it](docs/DJL.md)) |
+| `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is the only DJL engine on the class path; [how to use it](docs/DJL.md)) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](jitnn-examples/README.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
 | `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) after 0.1.0 ships it (0.1.0 shipped one per backend instead) |
@@ -102,6 +102,14 @@ says what is missing (an OpenCL driver, the CUDA Toolkit, ROCm) and runs on the 
 Metal one, else a CUDA one, else a HIP one (AMD), else an OpenCL one; pick another by name,
 `-Djitnn.device=opencl` or `cuda:1` (the second CUDA GPU). `java -jar jitnn-<version>.jar` lists the
 runtimes and devices (or the [device query](docs/INSTALL.md#tornadovm-from-maven-central), or `tornado --devices` with an SDK).
+
+Choose the CPU or a GPU on the `java` command line:
+
+```bash
+java -Djitnn.backend=tornado -Djitnn.device=cuda -cp ... your.Main            # a GPU: cuda, hip, metal, opencl, or cuda:1 for the second CUDA GPU
+java --add-modules jdk.incubator.vector -Djitnn.backend=cpu -cp ... your.Main  # the CPU, multithreaded with the Vector API
+java -Djitnn.backend=reference -cp ... your.Main                               # the CPU, scalar reference (to check results)
+```
 
 ## Quick start
 

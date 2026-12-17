@@ -16,12 +16,13 @@ All tests must pass on the reference and CPU backends, which need no GPU:
 $ ./mvnw test
 ```
 
-jitNN runs on several TornadoVM backends (CUDA, OpenCL, Metal). When possible, check that your change
+jitNN runs on several TornadoVM backends (CUDA, OpenCL, Metal, HIP). When possible, check that your change
 does not break any backend you have access to:
 
 ```bash
-## List the TornadoVM devices as <driver>:<device>
-$ tornado --devices
+## List the TornadoVM devices as <driver>:<device> (or `tornado --devices` with a TornadoVM SDK)
+$ ./mvnw install -DskipTests
+$ java -jar jitnn-all/target/jitnn-<version>.jar
 
 ## Run the accelerator tests on one device
 $ ./mvnw test -Paccel-tests -Djitnn.test.device=0:0
@@ -55,6 +56,7 @@ Mark the backends this PR was tested on.
 - [ ] TornadoVM HIP
 - [ ] TornadoVM OpenCL
 - [ ] TornadoVM Metal
+- [ ] TornadoVM HIP
 
 #### OS tested
 

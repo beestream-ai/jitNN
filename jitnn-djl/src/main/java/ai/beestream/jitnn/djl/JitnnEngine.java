@@ -126,7 +126,7 @@ public final class JitnnEngine extends Engine {
         return false;
     }
 
-    /** True when jitNN runs operators on a TornadoVM device (else on the host reference). */
+    /** True when jitNN runs operators on a TornadoVM device (else on the host: the cpu or reference backend). */
     static boolean onDevice() {
         return ai.beestream.jitnn.JitnnRuntime.backend() == Backend.TORNADO;
     }
@@ -222,6 +222,12 @@ public final class JitnnEngine extends Engine {
 
     @Override
     public String toString() {
-        return ENGINE_NAME + ':' + getVersion() + (onDevice() ? " (TornadoVM)" : " (host reference)");
+        Backend b = ai.beestream.jitnn.JitnnRuntime.backend();
+        String where = switch (b) {
+            case TORNADO -> "TornadoVM";
+            case CPU -> "cpu";
+            case REFERENCE -> "reference";
+        };
+        return ENGINE_NAME + ':' + getVersion() + " (" + where + ")";
     }
 }
