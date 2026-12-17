@@ -18,8 +18,9 @@
 # Run from the checkout root after ./mvnw install, which installs jitNN at the checkout's version.
 # It builds DJL's integration module at DJL_VERSION once (cached under DJL_CACHE), resolves the
 # class path from scripts/ci/djl-it/pom.xml, writes each class's log to ci-reports/djl-<backend>,
-# and fails if a test fails that scripts/ci/djl-known-failures.txt does not list, or a test class
-# ends without a summary (crash or timeout). Unsupported and skipped tests do not fail it.
+# and fails if a test fails that scripts/ci/djl-known-failures.txt does not list (for every backend,
+# for this backend, or for this backend on this OS), or a test class ends without a summary (crash or
+# timeout). Unsupported and skipped tests do not fail it. Runs on Linux and macOS.
 # Environment (empty means the default):
 #   JAVA_HOME          the JDK the tests run on (default: SDKMAN!'s current java)
 #   DJL_VERSION        the DJL version (default 0.41.0)
@@ -37,6 +38,15 @@ djl_version=${DJL_VERSION:-0.41.0}
 cache=${DJL_CACHE:-$HOME/.cache/jitnn-ci}/djl-$djl_version
 jitnn_version=$(./mvnw -B -q -N help:evaluate -Dexpression=project.version -DforceStdout)
 known=$root/scripts/ci/djl-known-failures.txt
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+# a 20-minute limit per test class: GNU timeout, Homebrew's gtimeout, or perl's alarm (macOS)
+if command -v timeout >/dev/null; then
+    limit=(timeout 1200)
+elif command -v gtimeout >/dev/null; then
+    limit=(gtimeout 1200)
+else
+    limit=(perl -e 'alarm shift; exec @ARGV or die "exec: $!"' 1200)
+fi
 
 # DJL's integration jar and its dependencies, built once per DJL version
 if ! ls "$cache"/djl/integration/build/libs/integration-*.jar >/dev/null 2>&1; then
@@ -75,7 +85,7 @@ for backend in "$@"; do
     pass=0; fail=0; skip=0; unsupported=0
     for class in $classes; do
         log=$out/${class##*.}.log
-        (cd "$work" && timeout 1200 "$java_home/bin/java" --enable-native-access=ALL-UNNAMED "${flags[@]}" -Xmx"${DJL_XMX:-12g}" \
+        (cd "$work" && "${limit[@]}" "$java_home/bin/java" --enable-native-access=ALL-UNNAMED "${flags[@]}" -Xmx"${DJL_XMX:-12g}" \
             -Dai.djl.default_engine=jitNN -cp "$cp" ai.djl.integration.IntegrationTest -c "$class") > "$log" 2>&1 || true
         p=$(grep -o "Passed all [0-9]* tests" "$log" | grep -o "[0-9]*" || true)
         f=$(grep -o "Failed [0-9]* out of [0-9]*" "$log" || true)
@@ -91,7 +101,7 @@ for backend in "$@"; do
             echo "::error::DJL $backend: ${class##*.} ended without a summary (see $log)"; status=1
         fi
         for t in $(sed -n 's/.* - Test ai\.djl\.integration\.tests\.\(.*\) FAILED.*/\1/p' "$log"); do
-            if grep -qE "^(\*|$backend) $t\$" "$known"; then
+            if grep -qE "^(\*|$backend|$backend@$os) $t\$" "$known"; then
                 echo "::warning::DJL $backend: $t failed (listed as a known failure)"
             else
                 echo "::error::DJL $backend: $t failed (see $log)"; status=1

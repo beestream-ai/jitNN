@@ -1,7 +1,15 @@
 # DJL integration tests that may fail on jitNN without failing CI (scripts/ci/djl-integration.sh).
 # One per line: <backend or *> <test>, the test as <package under ai.djl.integration.tests>.<class>.<method>.
+# <backend>@<os> limits an entry to one OS (uname -s in lower case: linux, darwin).
 #
 # SqueezenetTest.testTrain trains one step with every weight set to 1, so the gradient is zero in
 # exact arithmetic; in FP32 a residual of about 1e-3 can remain, depending on summation order, and
 # Adam turns it into a full learning-rate step.
 * model_zoo.classification.SqueezenetTest.testTrain
+
+# On Apple silicon, TornadoVM compiles float division as an approximate divide, about 1 ulp off for
+# a quarter of quotients (180 / 15 = 12.000001), and DJL compares these results exactly: Metal turns
+# fast math on despite tornado.metal.fastmath=false, and OpenCL's default build options relax the
+# divide (https://github.com/beehive-lab/TornadoVM/issues/1447).
+metal ndarray.NDArrayElementArithmeticOpTest.testReverseDivScalar
+opencl@darwin ndarray.NDArrayElementArithmeticOpTest.testReverseDivScalar
