@@ -15,11 +15,15 @@
  */
 package ai.beestream.jitnn.engine;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.SymbolLookup;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -29,7 +33,9 @@ import ai.beestream.jitnn.JitnnConfig;
  * Which TornadoVM backends jitNN loads: those whose driver is on the class path, that run on this
  * operating system (Metal on macOS; CUDA and HIP elsewhere; OpenCL everywhere) and whose vendor
  * runtime is installed, as TornadoVM itself finds it (its drivers' {@code isAvailable} checks, which
- * load the libraries but start no backend). jitNN names them in {@code tornado.enabled.backends}
+ * load the libraries but start no backend). Where a driver does not export that check, jitNN loads the
+ * vendor library itself by the names TornadoVM uses, so the dynamic loader searches for it as it would
+ * for TornadoVM ({@code LD_LIBRARY_PATH}, the ldconfig cache, the system directories). jitNN names them in {@code tornado.enabled.backends}
  * before TornadoVM starts, so the others are neither started nor listed, and the device numbers count
  * only the loaded ones (on macOS: OpenCL 0, Metal 1).
  *
@@ -71,6 +77,16 @@ final class Runtimes {
         ABSENT
     }
 
+    /** What a check of a vendor library found. */
+    enum Check {
+        /** The library loads. */
+        FOUND,
+        /** The library is not installed, or does not load. */
+        MISSING,
+        /** jitNN cannot tell: TornadoVM's check is out of its reach and it has no other way to look. */
+        UNKNOWN
+    }
+
     record Status(State state, String detail) {
         boolean usable() {
             return state == State.FOUND;
@@ -88,13 +104,27 @@ final class Runtimes {
     static final String HIPRTC = "uk.ac.manchester.tornado.drivers.hip.ffm.HIPRTCAPI";
 
     /**
+     * A vendor library jitNN can load itself when TornadoVM's check of it is out of reach: the file
+     * names TornadoVM's driver tries, in its order, and a symbol the driver needs from it.
+     */
+    record Library(List<String> names, String symbol) {
+    }
+
+    /** The driver libraries jitNN can look for itself; the kernel compilers (NVRTC, hipRTC) it leaves to TornadoVM. */
+    static final Map<String, Library> LIBRARIES = Map.of(
+            LIBCUDA, new Library(List.of("libcuda.so.1", "libcuda.so", "nvcuda.dll"), "cuInit"),
+            AMDHIP, new Library(List.of("libamdhip64.so.7", "libamdhip64.so.6", "libamdhip64.so", "amdhip64_7.dll", "amdhip64_6.dll", "amdhip64.dll"), "hipInit"),
+            OPENCL, new Library(List.of("libOpenCL.so.1", "libOpenCL.so", "OpenCL.dll", "/System/Library/Frameworks/OpenCL.framework/OpenCL"), "clGetPlatformIDs"));
+
+    /**
      * The state of each backend.
      *
      * @param macOs     whether this is macOS
      * @param installed whether a backend's driver is on the class path
-     * @param available whether one of the vendor libraries above loads
+     * @param available whether one of the vendor libraries above loads; a library jitNN cannot check
+     *                  does not keep its backend from loading
      */
-    static Map<Gpu, Status> statuses(boolean macOs, Predicate<Gpu> installed, Predicate<String> available) {
+    static Map<Gpu, Status> statuses(boolean macOs, Predicate<Gpu> installed, Function<String, Check> available) {
         Map<Gpu, Status> s = new EnumMap<>(Gpu.class);
         for (Gpu g : Gpu.values()) {
             s.put(g, status(g, macOs, installed, available));
@@ -102,7 +132,8 @@ final class Runtimes {
         return s;
     }
 
-    private static Status status(Gpu g, boolean macOs, Predicate<Gpu> installed, Predicate<String> available) {
+    private static Status status(Gpu g, boolean macOs, Predicate<Gpu> installed, Function<String, Check> check) {
+        Predicate<String> available = api -> check.apply(api) != Check.MISSING;
         if (!installed.test(g)) {
             return new Status(State.ABSENT, "not in this TornadoVM");
         }
@@ -130,6 +161,65 @@ final class Runtimes {
             default:
                 return available.test(OPENCL) ? new Status(State.FOUND, "found") : new Status(State.MISSING, "no OpenCL driver (libOpenCL)");
         }
+    }
+
+    /**
+     * Whether the vendor library behind {@code api} loads: TornadoVM's own check when jitNN can call it,
+     * otherwise the library loaded by jitNN itself, by the names in {@link #LIBRARIES}.
+     *
+     * @param tornado what TornadoVM's check says, {@link Check#UNKNOWN} when jitNN cannot call it
+     * @param loader  whether one of a library's names loads and has its symbol
+     */
+    static Check check(String api, Function<String, Check> tornado, BiFunction<List<String>, String, Check> loader) {
+        Check c = tornado.apply(api);
+        if (c != Check.UNKNOWN) {
+            return c;
+        }
+        Library lib = LIBRARIES.get(api);
+        return lib == null ? Check.UNKNOWN : loader.apply(lib.names(), lib.symbol());
+    }
+
+    /**
+     * What TornadoVM's {@code isAvailable} check of a vendor library says, or {@link Check#UNKNOWN} when
+     * jitNN cannot call it: the driver does not export the check's package (TornadoVM 8.3's CUDA and
+     * HIP drivers), or this TornadoVM has no such check.
+     */
+    static Check tornadoCheck(String className, ClassLoader classLoader) {
+        Class<?> api;
+        try {
+            api = Class.forName(className, false, classLoader);
+        } catch (ClassNotFoundException | LinkageError e) {
+            return Check.UNKNOWN;
+        }
+        if (!api.getModule().isExported(api.getPackageName(), Runtimes.class.getModule())) {
+            return Check.UNKNOWN;
+        }
+        try {
+            return (Boolean) api.getMethod("isAvailable").invoke(null) ? Check.FOUND : Check.MISSING;
+        } catch (NoSuchMethodException | IllegalAccessException e) {
+            return Check.UNKNOWN;
+        } catch (Throwable e) {
+            return Check.MISSING; // the library fails to load
+        }
+    }
+
+    /**
+     * Whether one of {@code names} loads, through the dynamic loader as TornadoVM loads it, and has
+     * {@code symbol}; {@link Check#UNKNOWN} when this process may not load native libraries.
+     */
+    static Check loads(List<String> names, String symbol) {
+        for (String name : names) {
+            try (Arena arena = Arena.ofConfined()) {
+                if (SymbolLookup.libraryLookup(name, arena).find(symbol).isPresent()) {
+                    return Check.FOUND;
+                }
+            } catch (IllegalArgumentException e) {
+                // not found under this name
+            } catch (IllegalCallerException e) {
+                return Check.UNKNOWN; // native access denied
+            }
+        }
+        return Check.MISSING;
     }
 
     /**
@@ -241,12 +331,8 @@ final class Runtimes {
             return enabled;
         }
 
-        private static boolean available(String api) {
-            try {
-                return (Boolean) Class.forName(api, true, Runtimes.class.getClassLoader()).getMethod("isAvailable").invoke(null);
-            } catch (Throwable e) {
-                return false; // a TornadoVM without this check, or a library that fails to load
-            }
+        private static Check available(String api) {
+            return check(api, a -> tornadoCheck(a, Runtimes.class.getClassLoader()), Runtimes::loads);
         }
 
         private static Map<Gpu, Status> absent() {
