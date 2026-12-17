@@ -105,7 +105,7 @@ To run an unreleased jitNN, install it into the local Maven repository from a ch
 ./mvnw -B -q install -DskipTests
 ```
 
-Then import `jitnn-bom` at the version in the checkout's `pom.xml` (for example `0.1.0-SNAPSHOT`)
+Then import `jitnn-bom` at the version in the checkout's `pom.xml` (for example `0.2.0-dev` on `develop`)
 instead of `0.1.0`. The jitNN jars on the class path carry that version; the rest is unchanged.
 
 ### DJL's integration suite
@@ -189,7 +189,7 @@ files instead.
 | Option | Default | Effect |
 |---|---|---|
 | `jitnn.backend` | `tornado` with a TornadoVM runtime, else `cpu` with the Vector API, else `reference` | where operators run |
-| `jitnn.device` | TornadoVM's default device | the device, as `<driver>:<device>` from `tornado --devices`; DJL sees it as `gpu(0)` |
+| `jitnn.device` | a Metal device, else a CUDA one, else a HIP one, else an OpenCL one | the device: a backend's name, `metal` or `cuda:1` (the second CUDA GPU), or `<driver>:<device>`, as `java -jar jitnn-<version>.jar` lists them; DJL sees it as `gpu(0)` |
 | `jitnn.djl.fallback` | empty | a DJL engine on the class path (for example `PyTorch`) that runs the operations jitNN lacks; empty: they throw `UnsupportedOperationException` |
 | `jitnn.djl.persistentBytes` | `4194304` (4 MiB) | arrays created from host data at least this large are uploaded once into persistent device storage |
 

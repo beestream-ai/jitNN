@@ -75,6 +75,14 @@ public final class JitnnRuntime {
         return Engine.device();
     }
 
+    /**
+     * What jitNN finds on this machine: the GPU runtimes, the devices TornadoVM lists, and the backend
+     * and device plans run on, as {@code java -jar jitnn-VERSION.jar} prints it.
+     */
+    public static String report() {
+        return Engine.report();
+    }
+
     /** True when this thread's plans run through TornadoVM on a CUDA device. */
     public static boolean onCuda() {
         return Engine.onCuda();

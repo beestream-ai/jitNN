@@ -23,7 +23,6 @@ import ai.beestream.jitnn.DType;
 import ai.beestream.jitnn.Tensor;
 import ai.beestream.jitnn.engine.Engine;
 
-import uk.ac.manchester.tornado.api.TornadoExecutionPlan;
 import uk.ac.manchester.tornado.api.common.TornadoDevice;
 import uk.ac.manchester.tornado.api.enums.TornadoVMBackendType;
 import uk.ac.manchester.tornado.nccl.NcclCommunicator;
@@ -99,8 +98,7 @@ public final class NcclCollective implements Collective, AutoCloseable {
     private static TornadoDevice[] cudaDevices(String[] devices) {
         TornadoDevice[] d = new TornadoDevice[devices.length];
         for (int i = 0; i < devices.length; i++) {
-            String[] parts = devices[i].trim().split(":");
-            d[i] = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+            d[i] = ai.beestream.jitnn.engine.Engine.tornadoDevice(devices[i]);   // cuda:1, or 1:1
             if (d[i].getTornadoVMBackend() != TornadoVMBackendType.CUDA) {
                 throw new IllegalArgumentException("NCCL needs CUDA devices; " + devices[i] + " is " + d[i].getTornadoVMBackend());
             }

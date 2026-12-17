@@ -32,6 +32,10 @@ import ai.beestream.jitnn.JitnnConfig;
  */
 final class Devices {
 
+    static {
+        Runtimes.setup(); // the backends TornadoVM loads, before anything here starts it
+    }
+
     private static final String SPEC = JitnnConfig.current().get(JitnnConfig.DEVICE).trim();
     private static final ThreadLocal<String> CURRENT = ThreadLocal.withInitial(() -> SPEC);
     private static final java.util.Map<String, TornadoVMBackendType> BACKENDS = new java.util.concurrent.ConcurrentHashMap<>();
@@ -56,17 +60,58 @@ final class Devices {
     /** The device spec plans run on: this thread's, else the default device's ("" for TornadoVM's own). */
     private static String resolved() {
         String spec = CURRENT.get();
-        return spec.isEmpty() ? DefaultDevice.SPEC : spec;
+        return spec.isEmpty() ? DefaultDevice.SPEC : numbered(spec);
     }
 
     /** The device plans run on. */
     private static TornadoDevice device() {
         String spec = resolved();
-        if (spec.isEmpty()) {
-            return TornadoExecutionPlan.getDefaultDevice();
-        }
-        String[] parts = spec.split(":");
+        return spec.isEmpty() ? TornadoExecutionPlan.getDefaultDevice() : tornadoDevice(spec);
+    }
+
+    /** The TornadoVM device of a spec: a backend's name ({@code cuda}, {@code cuda:1}) or {@code <driver>:<device>}. */
+    static TornadoDevice tornadoDevice(String spec) {
+        String[] parts = numbered(spec.trim()).split(":");
         return TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+    }
+
+    private static final java.util.regex.Pattern NAMED = java.util.regex.Pattern.compile("(?i)(metal|cuda|hip|opencl)(?::(\\d+))?");
+    private static final java.util.Map<String, String> NUMBERED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** {@code <driver>:<device>} for a spec that names a backend, the spec itself otherwise. */
+    private static String numbered(String spec) {
+        if (!NAMED.matcher(spec).matches()) {
+            return spec;
+        }
+        return NUMBERED.computeIfAbsent(spec, s -> {
+            try {
+                return resolve(s, Loaded.TYPES);
+            } catch (IllegalArgumentException e) {
+                Runtimes.Gpu gpu = Runtimes.Gpu.valueOf(s.split(":")[0].toUpperCase(java.util.Locale.ROOT));
+                Runtimes.Status status = Runtimes.current().get(gpu);
+                throw new IllegalArgumentException(e.getMessage() + (status.usable() ? "" : ": " + status.detail()) + " (java -jar jitnn-<version>.jar lists the devices)", e);
+            }
+        });
+    }
+
+    /**
+     * The {@code <driver>:<device>} of a spec that names a backend: {@code cuda} is the first device of
+     * the CUDA backend, {@code cuda:1} its second.
+     *
+     * @param backends the backend type of each TornadoVM backend's first device, in TornadoVM's order;
+     *                 null for a backend with no devices or one that cannot start
+     */
+    static String resolve(String spec, List<TornadoVMBackendType> backends) {
+        java.util.regex.Matcher m = NAMED.matcher(spec.trim());
+        if (!m.matches()) {
+            throw new IllegalArgumentException("not a backend's name: " + spec);
+        }
+        TornadoVMBackendType type = TornadoVMBackendType.valueOf(m.group(1).toUpperCase(java.util.Locale.ROOT));
+        int b = backends.indexOf(type);
+        if (b < 0) {
+            throw new IllegalArgumentException("no " + Runtimes.Gpu.valueOf(type.name()).label + " device for -Djitnn.device=" + spec);
+        }
+        return b + ":" + (m.group(2) == null ? "0" : m.group(2));
     }
 
     /** The backend type of the device plans run on. */
@@ -136,7 +181,7 @@ final class Devices {
      * default device, as {@code <driver>:<device>} ("0:0" for TornadoVM's own default).
      */
     static String plansDevice() {
-        String spec = SPEC.isEmpty() ? DefaultDevice.SPEC : SPEC;
+        String spec = SPEC.isEmpty() ? DefaultDevice.SPEC : numbered(SPEC);
         return spec.isEmpty() ? "0:0" : spec;
     }
 
@@ -149,7 +194,7 @@ final class Devices {
     }
 
     /** The TornadoVM properties that choose TornadoVM's default backend; any of them set keeps that default. */
-    static final String[] BACKEND_PROPERTIES = { "tornado.enabled.backends", "tornado.metal.priority", "tornado.cuda.priority", "tornado.hip.priority", "tornado.opencl.priority" };
+    static final String[] BACKEND_PROPERTIES = Runtimes.BACKEND_PROPERTIES;
 
     /**
      * Picks the default device: the first device of the first backend that has one, Metal first, then
@@ -191,29 +236,76 @@ final class Devices {
         };
     }
 
-    private static final class DefaultDevice {
-        static final String SPEC = find();
+    /** One line per device TornadoVM lists: its name for -Djitnn.device, its number, and the driver's name for it. */
+    record Listed(String name, String number, String device) {
+    }
 
-        private static String find() {
-            List<TornadoVMBackendType> backends = new ArrayList<>();
+    /** The backends and devices TornadoVM loaded, read once. */
+    private static final class Loaded {
+        /** The backend type of each backend's first device, in TornadoVM's order; null for one with none. */
+        static final List<TornadoVMBackendType> TYPES = new ArrayList<>();
+        static final List<Listed> DEVICES = new ArrayList<>();
+        /** Whether some device is a GPU or another accelerator, not the host CPU (PoCL, Intel's CPU runtime). */
+        static final boolean ACCELERATOR;
+        /** Whether TornadoVM started at all. */
+        static final boolean STARTED;
+
+        static {
+            boolean accelerator = false;
+            boolean started = false;
             try {
                 uk.ac.manchester.tornado.api.TornadoRuntime runtime = uk.ac.manchester.tornado.api.runtime.TornadoRuntimeProvider.getTornadoRuntime();
+                started = true;
                 for (int b = 0; b < runtime.getNumBackends(); b++) {
                     TornadoVMBackendType type = null;
                     try {
                         uk.ac.manchester.tornado.api.TornadoBackend backend = runtime.getBackend(b);
-                        if (backend.getNumDevices() > 0) {
-                            type = backend.getDevice(0).getTornadoVMBackend();
+                        for (int d = 0; d < backend.getNumDevices(); d++) {
+                            TornadoDevice device = backend.getDevice(d);
+                            if (d == 0) {
+                                type = device.getTornadoVMBackend();
+                            }
+                            accelerator |= device.getDeviceType() != uk.ac.manchester.tornado.api.enums.TornadoDeviceType.CPU;
+                            DEVICES.add(new Listed(device.getTornadoVMBackend().name().toLowerCase(java.util.Locale.ROOT) + ":" + d, b + ":" + d,
+                                    device.getPhysicalDevice().getDeviceName()));
                         }
                     } catch (RuntimeException | LinkageError e) {
                         // a backend that cannot start
                     }
-                    backends.add(type);
+                    TYPES.add(type);
                 }
             } catch (Throwable e) {
+                // no TornadoVM runtime, or none of its drivers started
+            }
+            ACCELERATOR = accelerator;
+            STARTED = started;
+        }
+    }
+
+    /** Whether TornadoVM lists a GPU or another accelerator (starts TornadoVM). */
+    static boolean accelerator() {
+        return Loaded.ACCELERATOR;
+    }
+
+    /** The devices TornadoVM lists (starts TornadoVM). */
+    static List<Listed> listed() {
+        return Loaded.DEVICES;
+    }
+
+    /** Whether the user picked the device ({@code -Djitnn.device}). */
+    static boolean requested() {
+        return !SPEC.isEmpty();
+    }
+
+    private static final class DefaultDevice {
+        static final String SPEC = find();
+
+        private static String find() {
+            if (!Loaded.STARTED) {
                 return ""; // no TornadoVM runtime: TornadoVM's default reports why
             }
-            String found = pick(backends, System::getProperty);
+            // the tornado.enabled.backends jitNN set itself is not a choice of the user's
+            String found = pick(Loaded.TYPES, p -> Runtimes.setByJitnn(p) ? null : System.getProperty(p));
             if (!found.isEmpty() && JitnnConfig.current().get(JitnnConfig.VERBOSE)) {
                 System.err.println("[jitnn] default device " + found + " (-Djitnn.device picks another)");
             }
@@ -283,8 +375,6 @@ final class Devices {
         if (spec.isEmpty()) {
             return;
         }
-        String[] parts = spec.split(":");
-        TornadoDevice device = TornadoExecutionPlan.getDevice(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
-        plan.withDevice(device);
+        plan.withDevice(tornadoDevice(spec));
     }
 }

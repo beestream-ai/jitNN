@@ -229,7 +229,10 @@ public final class JitnnConfig {
     public static final Option<String> BACKEND = choice("jitnn.backend", null, RUNTIME, "`tornado` with a TornadoVM runtime, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference`", new String[] { "tornado", "cpu", "reference" }, "where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time)");
 
     /** {@code jitnn.device}. */
-    public static final Option<String> DEVICE = string("jitnn.device", "", RUNTIME, "a Metal device, else a CUDA one, else a HIP one, else TornadoVM's default device (with several drivers, not TornadoVM's own default, OpenCL's `0:0`)", "`<driver>:<device>`, as listed by `tornado --devices`");
+    public static final Option<String> DEVICE = string("jitnn.device", "", RUNTIME, "a Metal device, else a CUDA one, else a HIP one, else TornadoVM's default device (with several drivers, not TornadoVM's own default, OpenCL's `0:0`)", "the device plans run on: a backend's name, `metal`, `cuda`, `hip` or `opencl`, for its first device, or with the device's number, `cuda:1` for the second CUDA GPU; or `<driver>:<device>`, as `java -jar jitnn-<version>.jar` or `tornado --devices` list them");
+
+    /** {@code jitnn.tornado.backends}. */
+    public static final Option<String> TORNADO_BACKENDS = choice("jitnn.tornado.backends", "auto", RUNTIME, "`auto`", new String[] { "auto", "all" }, "the TornadoVM backends jitNN loads. `auto`: those that run on this OS (Metal on macOS; CUDA and HIP elsewhere; OpenCL everywhere) and whose runtime is installed (an OpenCL driver; the NVIDIA driver and CUDA Toolkit; ROCm), so only they are listed and numbered; with none, jitNN runs on the host and says what is missing. `all`: every driver on the class path, as TornadoVM loads them. `tornado.enabled.backends` or a `tornado.<backend>.priority` set by hand always wins");
 
     /** {@code jitnn.concurrency}. */
     public static final Option<Integer> CONCURRENCY = integer("jitnn.concurrency", 1, RUNTIME, "`1`", "concurrent execution slots, each with its own plans and device buffers (weights included); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot");

@@ -70,7 +70,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 | `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is on the class path) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](EXAMPLES.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
-| `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) from 0.1.1 on ships it (0.1.0 shipped one per backend instead) |
+| `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) after 0.1.0 ships it (0.1.0 shipped one per backend instead) |
 
 ## Where it runs
 
@@ -85,11 +85,13 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 | Any CPU | `cpu` backend | Java Vector API kernels, multithreaded; optional BLAS, oneDNN or BNNS ([CPU_BACKEND.md](CPU_BACKEND.md)) |
 | Any CPU | `reference` backend | scalar Java with double accumulation: the oracle the tests check against |
 
-The backend is `tornado` when a TornadoVM runtime is present, else `cpu` when the JVM runs with
-`--add-modules jdk.incubator.vector`, else `reference`; `-Djitnn.backend` overrides it. Pick the
-TornadoVM device with `-Djitnn.device=<driver>:<device>`; by default it is a Metal device, else a CUDA
-one, else a HIP one (AMD), else an OpenCL one (the
-[device query](INSTALL.md#tornadovm-from-maven-central) lists them, or `tornado --devices` with an SDK).
+The backend is `tornado` when TornadoVM finds a GPU, else `cpu` when the JVM runs with
+`--add-modules jdk.incubator.vector`, else `reference`; `-Djitnn.backend` overrides it. jitNN loads only
+the TornadoVM backends that run on the OS and whose runtime is installed, and when there is none it
+says what is missing (an OpenCL driver, the CUDA Toolkit, ROCm) and runs on the host. The device is a
+Metal one, else a CUDA one, else a HIP one (AMD), else an OpenCL one; pick another by name,
+`-Djitnn.device=opencl` or `cuda:1` (the second CUDA GPU). `java -jar jitnn-<version>.jar` lists the
+runtimes and devices (or the [device query](INSTALL.md#tornadovm-from-maven-central), or `tornado --devices` with an SDK).
 
 ## Quick start
 
@@ -102,6 +104,7 @@ TornadoVM with every backend), from the [releases page](https://github.com/beest
 and run your program with it, on any machine:
 
 ```bash
+java -jar jitnn-<version>.jar                                                # the GPU runtimes and devices it finds
 javac -cp jitnn-<version>.jar Hello.java
 java --enable-native-access=ALL-UNNAMED -cp jitnn-<version>.jar:. Hello      # on the GPU: Metal, else CUDA, else HIP, else OpenCL
 ```
@@ -169,11 +172,12 @@ OnnxSession session = OnnxSession.load(Path.of("resnet50.onnx"));
 float[] logits = session.run(Map.of("input", Tensor.of(images, 1, 3, 224, 224))).get("output").toFloatArray();
 ```
 
-Run it on another device, one that the device query lists: `0:1` is the first driver's second device,
-and a machine with one GPU has only `0:0`.
+Run it on another device by name, `opencl` or `cuda:1` (the second CUDA GPU), or by the number
+`java -jar jitnn-<version>.jar` lists. Numbers count every backend TornadoVM loads, so one GPU can have
+several: on a Mac, OpenCL `0:0` and Metal `1:0` are the same GPU.
 
 ```bash
-java --enable-native-access=ALL-UNNAMED -cp "target/classes:target/dependency/*" -Djitnn.device=0:1 your.Main   # TornadoVM from Maven Central
+java --enable-native-access=ALL-UNNAMED -cp "target/classes:target/dependency/*" -Djitnn.device=cuda:1 your.Main   # TornadoVM from Maven Central
 java @$TORNADOVM_HOME/tornado-argfile -cp <jitnn jars>:<your app> -Djitnn.device=1:0 your.Main                      # with an SDK
 ```
 
