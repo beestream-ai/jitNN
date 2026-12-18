@@ -261,6 +261,12 @@ final class PlanCompiler {
         ct.choices = e.choices;
         ct.taskLabels = labels;
         ct.intermediateBytes = freshBytes;
+        ct.heldBytes = freshBytes;
+        for (int i = 0; i < slots.size(); i++) {
+            if (kinds[i] != CompiledTrace.INTERMEDIATE) {
+                ct.heldBytes += ((TornadoNativeArray) arrays[i]).getNumBytesOfSegment();
+            }
+        }
         uk.ac.manchester.tornado.api.ImmutableTaskGraph[] snapshots = new uk.ac.manchester.tornado.api.ImmutableTaskGraph[graphs.size()];
         for (int i = 0; i < snapshots.length; i++) {
             snapshots[i] = graphs.get(i).snapshot();
