@@ -116,6 +116,7 @@ final class RewriteCases {
             });
         }
         checkSharedScale(backend, tol);
+        checkWideValues(backend, tol);
         checkFullyMaskedMean(backend, tol);
     }
 
@@ -217,6 +218,43 @@ final class RewriteCases {
             outs.add(new ValueInfo("scores", OnnxModel.FLOAT, null));
         }
         return OnnxModel.of(new OnnxModel.Graph("shared", nodes, init, ins, outs), Map.of("", 11L));
+    }
+
+    /** Values of another head size than the keys, all read through the head transposes: q, k [1, 5, 2, 4], v [1, 5, 2, 6]. */
+    static void checkWideValues(Backend backend, double tol) {
+        JitnnRuntime.with(backend, () -> {
+            Random r = new Random(9);
+            Map<String, Tensor> in = Map.of("q", Tensor.of(random(r, 40, 1.0), 1, 5, 2, 4), "k", Tensor.of(random(r, 40, 1.0), 1, 5, 2, 4), "v", Tensor.of(random(r, 60, 1.0), 1, 5, 2, 6));
+            OnnxSession rewritten = OnnxSession.of(wideValuesModel(false), false);
+            Node att = rewritten.rewrittenNodes().stream().filter(n -> n.opType().equals(Rewrites.ATTENTION)).findFirst().orElseThrow();
+            assertEquals(Rewrites.BTHD, att.attrInt("layout", -1), "wide values: layout");
+            Tensor y = rewritten.run(in).get("y");
+            assertEquals(List.of(1, 5, 2, 6), java.util.Arrays.stream(y.shape().dims()).boxed().toList());
+            float[] want = OnnxSession.of(wideValuesModel(true), false).run(in).get("y").toFloatArray();
+            float[] got = y.toFloatArray();
+            for (int i = 0; i < want.length; i++) {
+                assertTrue(Math.abs(want[i] - got[i]) <= tol * Math.max(1, Math.abs(want[i])), "wide values on " + backend + ": element " + i + " expected " + want[i] + " got " + got[i]);
+            }
+            return null;
+        });
+    }
+
+    private static OnnxModel wideValuesModel(boolean plain) {
+        List<Node> nodes = new ArrayList<>();
+        node(nodes, "Transpose", List.of("q"), "q_t", ints("perm", 0, 2, 1, 3));
+        node(nodes, "Transpose", List.of("k"), "k_t", ints("perm", 0, 2, 3, 1));
+        node(nodes, "Transpose", List.of("v"), "v_t", ints("perm", 0, 2, 1, 3));
+        node(nodes, "MatMul", List.of("q_t", "k_t"), "scores");
+        node(nodes, "Softmax", List.of("scores"), "probs", Map.of("axis", new Attribute("axis", 2, 0, -1, null, null, null, null, null)));
+        node(nodes, "MatMul", List.of("probs", "v_t"), "ctx");
+        node(nodes, "Transpose", List.of("ctx"), "y", ints("perm", 0, 2, 1, 3));
+        List<ValueInfo> outs = new ArrayList<>(List.of(new ValueInfo("y", OnnxModel.FLOAT, null)));
+        if (plain) {
+            outs.add(new ValueInfo("scores", OnnxModel.FLOAT, null));
+        }
+        List<ValueInfo> ins = List.of(new ValueInfo("q", OnnxModel.FLOAT, new long[] { 1, 5, 2, 4 }), new ValueInfo("k", OnnxModel.FLOAT, new long[] { 1, 5, 2, 4 }),
+                new ValueInfo("v", OnnxModel.FLOAT, new long[] { 1, 5, 2, 6 }));
+        return OnnxModel.of(new OnnxModel.Graph("wide", nodes, new LinkedHashMap<>(), ins, outs), Map.of("", 13L));
     }
 
     private static int count(List<String> ops, String op) {

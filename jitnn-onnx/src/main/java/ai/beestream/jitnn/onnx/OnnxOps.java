@@ -790,7 +790,7 @@ final class OnnxOps {
             Tensor q = t(in, 0);
             Tensor k = n.attrInt("form", 0) == 1 ? t(in, 1) : t(in, 1).transpose(-2, -1);
             Tensor v = t(in, 2);
-            if (k.rank() != q.rank() || k.dim(-1) != q.dim(-1) || k.dim(bthd ? -3 : -2) != v.dim(bthd ? -3 : -2) || bthd && (q.rank() != 4 || !k.shape().equals(v.shape()))) {
+            if (k.rank() != q.rank() || k.dim(-1) != q.dim(-1) || k.dim(bthd ? -3 : -2) != v.dim(bthd ? -3 : -2) || bthd && q.rank() != 4) {
                 throw new IllegalStateException("attention rewrite does not fit q " + q.shape() + ", k " + k.shape() + ", v " + v.shape()
                         + "; run with -Djitnn.onnx.rewrite=false and report the model");
             }
@@ -809,7 +809,8 @@ final class OnnxOps {
             // the fused kernels take a mask that broadcasts to the scores [.., T, S] without growing them
             boolean maskFits = mask == null || q.rank() == 4 && fitsScores(mask, q.dim(0), bthd ? q.dim(2) : q.dim(1), bthd ? q.dim(1) : q.dim(2), bthd ? k.dim(1) : k.dim(2));
             if (bthd) {
-                if (rows <= FUSED_ATTENTION_ROWS && maskFits) {
+                // the fused kernels also need k and v of one shape; the GEMMs take values of another head size
+                if (rows <= FUSED_ATTENTION_ROWS && maskFits && k.shape().equals(v.shape())) {
                     return one(F.scaledDotProductAttentionBTHD(q, k, v, mask, false, scale));
                 }
                 q = q.permute(0, 2, 1, 3);
