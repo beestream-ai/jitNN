@@ -58,7 +58,7 @@ final class PlanCache {
             // every concurrency slot compiles its own plans, so the cache holds CACHE_SIZE per slot
             // and device: the least recently used plan of this device that no thread is running is
             // closed (another device's plans are closed by its own threads)
-            // Small plans (few intermediate bytes: the data-dependent steps of a detector's post-processing)
+            // Small plans (few bytes of buffers: the data-dependent steps of a detector's post-processing)
             // are counted apart, against CACHE_SMALL: keeping them costs little, recompiling them a lot
             int limit = Math.max(CACHE_SIZE, RESERVED.get()) * SLOTS;
             int smallLimit = CACHE_SMALL * SLOTS;
@@ -93,9 +93,9 @@ final class PlanCache {
         }
     };
 
-    /** A plan whose intermediates fit {@code jitnn.plan.cache.smallBytes}: kept under {@code jitnn.plan.cache.small}. */
+    /** A plan whose buffers (intermediates, inputs and copies of weights) fit {@code jitnn.plan.cache.smallBytes}: kept under {@code jitnn.plan.cache.small}. */
     static boolean small(CompiledTrace ct) {
-        return ct.intermediateBytes <= CACHE_SMALL_BYTES;
+        return ct.heldBytes <= CACHE_SMALL_BYTES;
     }
 
     /**

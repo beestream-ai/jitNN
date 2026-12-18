@@ -245,11 +245,9 @@ public final class OnnxSession implements AutoCloseable {
         }
         Map<String, Tensor> out = runExact(in);
         // the bucket's plan runs as it is (one plan per bucket); outputs that carry padding are cut back
-        // on the host as they are read out, so no operator depends on the request's own sizes. A single
-        // output without padding to cut stays lazy, as from an unbucketed session: what the caller
-        // computes from it (a translator's softmax) joins the model's plan, and only its result is read
-        // back. Several outputs are all brought to the host: reading one would run the plan and leave the
-        // others on the device only, where the next run of the same bucket's plan reuses their buffers
+        // on the host as they are read out, so no operator depends on the request's own sizes. Every output
+        // is brought to the host, also without padding to cut: left lazy, what the caller computes from it
+        // would join the model's plan and compile another one for the bucket
         Map<String, int[]> cuts = new LinkedHashMap<>();
         for (OnnxModel.ValueInfo vo : model.graph().outputs()) {
             Tensor t = out.get(vo.name());
@@ -274,10 +272,8 @@ public final class OnnxSession implements AutoCloseable {
                 cuts.put(vo.name(), keep);
             }
         }
-        if (!cuts.isEmpty() || out.size() > 1) {
-            ai.beestream.jitnn.JitnnRuntime.sync(out.values().toArray(new Tensor[0]));
-            cuts.forEach((name, keep) -> out.put(name, cutOnHost(out.get(name), keep)));
-        }
+        ai.beestream.jitnn.JitnnRuntime.sync(out.values().toArray(new Tensor[0]));
+        cuts.forEach((name, keep) -> out.put(name, cutOnHost(out.get(name), keep)));
         return out;
     }
 

@@ -17,7 +17,6 @@ package ai.beestream.jitnn.onnx;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -154,7 +153,7 @@ class OnnxBucketOutputTest {
     }
 
     /**
-     * One output: it stays lazy, and two same-bucket runs with distinct inputs read back in every order
+     * One output: it is computed by the run, and two same-bucket runs with distinct inputs read back in every order
      * of {@link #runReadOrders}; a value computed from an output reads back with the output itself.
      */
     static void singleOutputTwoRuns(Path dir, Backend backend) throws Exception {
@@ -162,7 +161,7 @@ class OnnxBucketOutputTest {
         JitnnRuntime.with(backend, () -> {
             try {
                 OnnxSession s = OnnxSession.load(file).withBuckets(2, 4);
-                assertFalse(s.run(Map.of("x", Tensor.of(input(50, 4), 4, 4))).get("y").storage().isHostValid(), "a single output without padding stays lazy");
+                assertTrue(s.run(Map.of("x", Tensor.of(input(50, 4), 4, 4))).get("y").storage().isHostValid(), "a single output without padding is on the host");
                 List<int[]> orders = runReadOrders(1);
                 assertEquals(3, orders.size());
                 int seed = 100;
