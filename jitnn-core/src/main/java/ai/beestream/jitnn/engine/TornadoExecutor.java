@@ -72,7 +72,7 @@ final class TornadoExecutor {
 
     static final int CACHE_SIZE = JitnnConfig.current().get(JitnnConfig.PLAN_CACHE);
     /**
-     * Small plans kept apart from CACHE_SIZE ({@code jitnn.plan.cache.small}), and the intermediate bytes that make a plan small.
+     * Small plans kept apart from CACHE_SIZE ({@code jitnn.plan.cache.small}), and the bytes of buffers up to which a plan is small.
      * Not final so that tests can lower them (read and changed under {@code Storage.LOCK}).
      */
     static int CACHE_SMALL = JitnnConfig.current().get(JitnnConfig.PLAN_CACHE_SMALL);

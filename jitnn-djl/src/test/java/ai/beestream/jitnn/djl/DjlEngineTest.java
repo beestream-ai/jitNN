@@ -476,6 +476,17 @@ class DjlEngineTest {
     }
 
     @Test
+    void masksWithTheContentsAnInternGave() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray a = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3));
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            assertArrayEquals(new float[] { 1, 3, 4, 6 }, a.booleanMask(mask, 1).toFloatArray());
+            mask.intern(m.create(new boolean[] { false, true, false }));
+            assertArrayEquals(new float[] { 2, 5 }, a.booleanMask(mask, 1).toFloatArray());
+        }
+    }
+
+    @Test
     void trainsAnLstm() {
         List<Float> losses = DjlWorkloads.trainLstm(40);
         assertTrue(losses.get(losses.size() - 1) < 0.5f * losses.get(0), "loss " + losses.get(0) + " -> " + losses.get(losses.size() - 1));

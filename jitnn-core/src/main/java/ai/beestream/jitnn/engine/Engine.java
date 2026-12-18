@@ -182,6 +182,63 @@ public final class Engine {
     }
 
     /**
+     * Computes {@code t} and fetches it to the host, as {@link #sync}, but runs only the recorded
+     * operators it depends on: the others stay recorded. Run here, their outputs would stay in this
+     * plan's buffers, which the next execution of the same plan reuses before they are read.
+     * Everything runs when an operator writes a storage the trace already used, as the order matters then.
+     */
+    public static void syncApart(Tensor t) {
+        List<Node> nodes = new java.util.ArrayList<>(Trace.pending());
+        java.util.Set<Storage> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Node n : nodes) {
+            for (Tensor in : n.inputs) {
+                seen.add(in.storage());
+            }
+            for (Tensor o : n.outputs) {
+                if (o.storage().isPersistent() || !seen.add(o.storage())) {
+                    sync(t);
+                    return;
+                }
+            }
+        }
+        java.util.Set<Storage> needed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        needed.add(t.storage());
+        java.util.ArrayDeque<Node> run = new java.util.ArrayDeque<>();
+        java.util.ArrayDeque<Node> rest = new java.util.ArrayDeque<>();
+        java.util.Set<Storage> readLater = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        List<Tensor> wanted = new java.util.ArrayList<>(List.of(t));
+        for (int i = nodes.size() - 1; i >= 0; i--) {
+            Node n = nodes.get(i);
+            boolean runs = false;
+            for (Tensor o : n.outputs) {
+                runs |= needed.contains(o.storage());
+            }
+            (runs ? run : rest).addFirst(n);
+            for (Tensor in : n.inputs) {
+                (runs ? needed : readLater).add(in.storage());
+            }
+            if (runs) {
+                for (Tensor o : n.outputs) {
+                    if (readLater.contains(o.storage())) {
+                        wanted.add(o);
+                    }
+                }
+            }
+        }
+        if (rest.isEmpty() || CAPTURING.get()) {
+            sync(t);
+            return;
+        }
+        Trace.drain();
+        run.forEach(Trace::record);
+        try {
+            sync(wanted.toArray(new Tensor[0]));
+        } finally {
+            rest.forEach(Trace::record);
+        }
+    }
+
+    /**
      * Runs {@code body} and returns the operators it recorded on this thread without running them
      * (anything recorded before is run first), on either backend. For tools that inspect, replay
      * or export a model's operators, such as the kernel benchmark and the ONNX export; the returned

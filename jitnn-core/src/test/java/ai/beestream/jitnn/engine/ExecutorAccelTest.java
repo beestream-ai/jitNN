@@ -129,6 +129,22 @@ class ExecutorAccelTest {
     }
 
     @Test
+    void plansWithLargeInputsOrWeightsAreNotSmall() {
+        int n = (int) (TornadoExecutor.CACHE_SMALL_BYTES / 4) + 1024;
+        for (boolean persistent : new boolean[] { false, true }) {
+            JitnnRuntime.reset();
+            JitnnRuntime.with(Backend.TORNADO, () -> {
+                Tensor x = Tensor.of(ramp(n), n);
+                // a scalar result: next to no intermediates
+                (persistent ? Tensor.persistent(x) : x).sum().item();
+                return null;
+            });
+            assertEquals(0, localPlans(true), persistent ? "a large weight" : "a large input");
+            assertEquals(1, localPlans(false));
+        }
+    }
+
+    @Test
     void closingAFailedPlanKeepsItsOutputsAndTheTraceCompilesAgain() {
         JitnnRuntime.with(Backend.TORNADO, () -> {
             int n = 1000;
