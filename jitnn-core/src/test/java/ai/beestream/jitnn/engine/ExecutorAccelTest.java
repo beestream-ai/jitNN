@@ -55,21 +55,93 @@ class ExecutorAccelTest {
         }
     }
 
-    @Test
-    void planCacheStaysWithinItsBound() {
-        int limit = Math.max(TornadoExecutor.CACHE_SIZE, PlanCache.RESERVED.get()) * TornadoExecutor.SLOTS;
+    /** This device's plans that count against {@code jitnn.plan.cache.small} ({@code small}) or {@code jitnn.plan.cache}. */
+    private static int localPlans(boolean small) {
+        Storage.LOCK.lock();
+        try {
+            return (int) PlanCache.CACHE.values().stream().filter(c -> PlanCache.local(c) && PlanCache.small(c) == small).count();
+        } finally {
+            Storage.LOCK.unlock();
+        }
+    }
+
+    private static void smallPlans(int limit, long bytes) {
+        Storage.LOCK.lock();
+        try {
+            TornadoExecutor.CACHE_SMALL = limit;
+            TornadoExecutor.CACHE_SMALL_BYTES = bytes;
+        } finally {
+            Storage.LOCK.unlock();
+        }
+    }
+
+    /** Runs {@code count} element-wise traces of new sizes (a new plan each) and checks the bounds after each. */
+    private static void newPlans(int count, Runnable check) {
         JitnnRuntime.with(Backend.TORNADO, () -> {
-            for (int k = 1; k <= 3 * TornadoExecutor.CACHE_SIZE; k++) {
+            for (int k = 1; k <= count; k++) {
                 int n = 64 * k; // a new size every time: a new plan
                 float[] x = ramp(n);
                 float[] y = Tensor.of(x, n).mul(2).add(1).toFloatArray();
                 for (int i = 0; i < n; i++) {
                     assertEquals(2 * x[i] + 1, y[i], 1e-6f);
                 }
-                assertTrue(localPlans() <= limit, "plans " + localPlans() + " over the bound " + limit);
+                check.run();
             }
             return null;
         });
+    }
+
+    @Test
+    void planCacheStaysWithinItsBound() {
+        // jitnn.plan.cache bounds the plans that are not small. These plans have a few KB of intermediates,
+        // so the small plans' threshold is set below zero: every plan counts against jitnn.plan.cache
+        int limit = Math.max(TornadoExecutor.CACHE_SIZE, PlanCache.RESERVED.get()) * TornadoExecutor.SLOTS;
+        int smallLimit = TornadoExecutor.CACHE_SMALL;
+        long smallBytes = TornadoExecutor.CACHE_SMALL_BYTES;
+        JitnnRuntime.reset();
+        smallPlans(smallLimit, -1);
+        try {
+            newPlans(3 * TornadoExecutor.CACHE_SIZE, () -> assertTrue(localPlans() <= limit, "plans " + localPlans() + " over the bound " + limit));
+        } finally {
+            smallPlans(smallLimit, smallBytes);
+        }
+    }
+
+    @Test
+    void smallPlansStayWithinTheirOwnBound() {
+        int limit = Math.max(TornadoExecutor.CACHE_SIZE, PlanCache.RESERVED.get()) * TornadoExecutor.SLOTS;
+        int smallLimit = TornadoExecutor.CACHE_SMALL;
+        long smallBytes = TornadoExecutor.CACHE_SMALL_BYTES;
+        // small plans do not count against jitnn.plan.cache: more of them than its bound are kept
+        JitnnRuntime.reset();
+        newPlans(limit + 1, () -> assertEquals(0, localPlans(false), "no plan here is large"));
+        assertTrue(localPlans(true) > limit, "small plans " + localPlans(true) + " were evicted under jitnn.plan.cache " + limit);
+        // and they stay within jitnn.plan.cache.small (lowered to 4 so that the test compiles few plans)
+        int lowered = 4 * TornadoExecutor.SLOTS;
+        JitnnRuntime.reset();
+        smallPlans(4, smallBytes);
+        try {
+            newPlans(3 * lowered, () -> assertTrue(localPlans(true) <= lowered, "small plans " + localPlans(true) + " over the bound " + lowered));
+            assertEquals(lowered, localPlans(true), "the small plans' bound was reached");
+        } finally {
+            smallPlans(smallLimit, smallBytes);
+        }
+    }
+
+    @Test
+    void plansWithLargeInputsOrWeightsAreNotSmall() {
+        int n = (int) (TornadoExecutor.CACHE_SMALL_BYTES / 4) + 1024;
+        for (boolean persistent : new boolean[] { false, true }) {
+            JitnnRuntime.reset();
+            JitnnRuntime.with(Backend.TORNADO, () -> {
+                Tensor x = Tensor.of(ramp(n), n);
+                // a scalar result: next to no intermediates
+                (persistent ? Tensor.persistent(x) : x).sum().item();
+                return null;
+            });
+            assertEquals(0, localPlans(true), persistent ? "a large weight" : "a large input");
+            assertEquals(1, localPlans(false));
+        }
     }
 
     @Test

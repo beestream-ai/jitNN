@@ -58,21 +58,29 @@ final class PlanCache {
             // every concurrency slot compiles its own plans, so the cache holds CACHE_SIZE per slot
             // and device: the least recently used plan of this device that no thread is running is
             // closed (another device's plans are closed by its own threads)
+            // Small plans (few bytes of buffers: the data-dependent steps of a detector's post-processing)
+            // are counted apart, against CACHE_SMALL: keeping them costs little, recompiling them a lot
             int limit = Math.max(CACHE_SIZE, RESERVED.get()) * SLOTS;
-            int local = 0;
+            int smallLimit = CACHE_SMALL * SLOTS;
+            int large = 0, small = 0;
             for (CompiledTrace c : values()) {
                 if (local(c)) {
-                    local++;
+                    if (small(c)) {
+                        small++;
+                    } else {
+                        large++;
+                    }
                 }
             }
-            if (local <= limit) {
+            boolean evictSmall = small > smallLimit;
+            if (large <= limit && !evictSmall) {
                 return false;
             }
             // never the plan just added (the last entry), which its caller is about to run
             CompiledTrace victim = null;
             CompiledTrace newest = null;
             for (CompiledTrace c : values()) {
-                if (victim == null && local(c) && !c.busy) {
+                if (victim == null && local(c) && !c.busy && small(c) == evictSmall) {
                     victim = c;
                 }
                 newest = c;
@@ -84,6 +92,11 @@ final class PlanCache {
             return false;
         }
     };
+
+    /** A plan whose buffers (intermediates, inputs and copies of weights) fit {@code jitnn.plan.cache.smallBytes}: kept under {@code jitnn.plan.cache.small}. */
+    static boolean small(CompiledTrace ct) {
+        return ct.heldBytes <= CACHE_SMALL_BYTES;
+    }
 
     /**
      * Whether {@code ct} runs on this thread's device. Plans are closed only by threads of their own
