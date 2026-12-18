@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import ai.beestream.jitnn.engine.Engine;
 import ai.beestream.jitnn.engine.Node;
 
 /**
@@ -42,6 +43,7 @@ final class Autograd {
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+        Engine.flushIfLong();
     }
 
     private static void backwardInner(Tensor root, Tensor seed) throws Exception {
