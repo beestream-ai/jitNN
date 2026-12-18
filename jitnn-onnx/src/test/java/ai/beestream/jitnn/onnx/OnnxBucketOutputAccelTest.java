@@ -17,7 +17,6 @@ package ai.beestream.jitnn.onnx;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -34,7 +33,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * A bucketed session's outputs: one that carries padding is cut back on the host; one that carries
- * none stays lazy, so what the caller computes from it joins the model's plan.
+ * none is on the host too, so what the caller computes from it does not join the model's plan.
  */
 class OnnxBucketOutputAccelTest {
 
@@ -44,7 +43,7 @@ class OnnxBucketOutputAccelTest {
     }
 
     @Test
-    void unpaddedOutputStaysLazyAndPaddedOutputIsCut(@TempDir Path dir) throws Exception {
+    void unpaddedOutputIsComputedAndPaddedOutputIsCut(@TempDir Path dir) throws Exception {
         Path file = reluModel(dir);
         JitnnRuntime.with(Backend.TORNADO, () -> {
             try {
@@ -57,7 +56,7 @@ class OnnxBucketOutputAccelTest {
                 }
                 // batch 4 is a bucket: nothing padded, nothing to cut
                 Tensor full = s.run(Map.of("x", Tensor.of(x, 4, 4))).get("y");
-                assertFalse(full.storage().isHostValid(), "an output without padding stays lazy");
+                assertTrue(full.storage().isHostValid(), "an output without padding is on the host");
                 float[] plusOne = full.add(1f).toFloatArray();
                 for (int i = 0; i < x.length; i++) {
                     assertEquals(relu[i] + 1, plusOne[i], 0f);
