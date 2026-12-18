@@ -16,12 +16,12 @@
 package ai.beestream.jitnn.tf;
 
 import java.io.IOException;
-import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -103,8 +103,13 @@ public final class TfModel implements AutoCloseable {
 
     // ---------------------------------------------------------------- loading
 
+    /**
+     * Maps a file, little-endian. Opened with {@link FileChannel#open}, not {@code RandomAccessFile}: on
+     * Windows a mapping keeps the sharing mode the file was opened with, and only NIO's lets the file be
+     * deleted while it is mapped.
+     */
     private static ByteBuffer map(Path file) throws IOException {
-        try (RandomAccessFile f = new RandomAccessFile(file.toFile(), "r"); FileChannel ch = f.getChannel()) {
+        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
             return ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size()).order(ByteOrder.LITTLE_ENDIAN);
         }
     }
