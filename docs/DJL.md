@@ -28,7 +28,7 @@ their versions:
         <dependency>
             <groupId>ai.beestream</groupId>
             <artifactId>jitnn-bom</artifactId>
-            <version>0.2.0</version>
+            <version>0.3.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -84,18 +84,18 @@ Leave `TORNADOVM_HOME` unset: the TornadoVM jars on the class path bring the run
 ### The class path
 
 `dependency:copy-dependencies` puts every jar in `target/dependency`. For a CUDA program with DJL
-0.41.0 and jitNN 0.2.0 (TornadoVM 8.3.0), that is:
+0.41.0 and jitNN 0.3.0 (TornadoVM 8.3.0), that is:
 
 | Group | Jars |
 |---|---|
 | DJL | `api-0.41.0`, `basicdataset-0.41.0`, `model-zoo-0.41.0` |
-| jitNN | `jitnn-core-0.2.0`, `jitnn-djl-0.2.0`, `jitnn-onnx-0.2.0` |
+| jitNN | `jitnn-core-0.3.0`, `jitnn-djl-0.3.0`, `jitnn-onnx-0.3.0` |
 | TornadoVM runtime | `tornado-api`, `tornado-runtime`, `tornado-drivers-common`, `tornado-drivers-cuda` (each `-8.3.0-jdk22plus`) |
 | TornadoVM libraries | `tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`, `tornado-mlx`, `tornado-nccl` (each `-8.3.0-jdk22plus`) |
 | TornadoVM compiler | `tc-codegen`, `tc-debug`, `tc-frontend`, `tc-ir`, `tc-lower`, `tc-opt`, `tc-runtime`, `tc-tornado` (each `-8.3.0-jdk22plus`) |
 | Other | `gson-2.13.1`, `jna-5.17.0`, `commons-codec-1.17.1`, `commons-compress-1.27.1`, `commons-csv-1.14.1`, `commons-io-2.16.1`, `error_prone_annotations-2.38.0`, `slf4j-api-2.0.17`, plus an SLF4J binding such as `slf4j-simple-2.0.17` |
 
-To load TensorFlow models, add `jitnn-tf-0.2.0` (an optional dependency of `jitnn-djl`).
+To load TensorFlow models, add `jitnn-tf-0.3.0` (an optional dependency of `jitnn-djl`).
 On Apple silicon, AMD or OpenCL, `tornado-drivers-metal`, `tornado-drivers-hip` or
 `tornado-drivers-opencl` replaces `tornado-drivers-cuda`. Without a GPU, only `tornado-api` remains of TornadoVM.
 
@@ -107,8 +107,8 @@ To run an unreleased jitNN, install it into the local Maven repository from a ch
 ./mvnw -B -q install -DskipTests
 ```
 
-Then import `jitnn-bom` at the version in the checkout's `pom.xml` (for example `0.3.0-dev` on `develop`)
-instead of `0.2.0`. The jitNN jars on the class path carry that version; the rest is unchanged.
+Then import `jitnn-bom` at the version in the checkout's `pom.xml` (for example `0.4.0-dev` on `develop`)
+instead of `0.3.0`. The jitNN jars on the class path carry that version; the rest is unchanged.
 
 ### DJL's integration suite
 
