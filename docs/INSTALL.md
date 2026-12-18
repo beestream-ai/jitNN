@@ -273,8 +273,8 @@ Maintainers release from the Actions tab: Release > Run workflow. `develop` and 
 next version with `-dev` (for example `0.4.0-dev`), and the run releases it without `-dev` unless
 given another. It sets that version on a commit of its own and tags it `v0.4.0`, runs the tests,
 publishes the modules and the BOM to Maven Central and GitHub Packages, creates the GitHub release
-and moves `develop` to the next version (`0.5.0-dev`). "Dry run" stops after building, testing and
-signing.
+and moves `develop` to the next version (`0.5.0-dev`), with its README and docs pointing at the
+release. "Dry run" stops after building, testing and signing.
 [RELEASING.md](RELEASING.md) covers the Maven Central setup and the workflow's options.
 
 ## Test data
