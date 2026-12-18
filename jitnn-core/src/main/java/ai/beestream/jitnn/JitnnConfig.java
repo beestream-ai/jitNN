@@ -315,6 +315,12 @@ public final class JitnnConfig {
     /** {@code jitnn.graph.maxTasks}. */
     public static final Option<Integer> GRAPH_MAX_TASKS = integer("jitnn.graph.maxTasks", 40, RUNTIME, "`40`", "tasks per TornadoVM task graph; longer traces become a chain of graphs (a graph holds at most 256 tasks and 8 KiB of bytecode)");
 
+    /** {@code jitnn.trace.flushOperators}. */
+    public static final Option<Integer> TRACE_FLUSH_OPERATORS = integer("jitnn.trace.flushOperators", 10000, RUNTIME, "`10000`", "after `backward()` with an earlier step still waiting, run the recorded operators once more than this many are waiting, so a training loop that never reads a value does not queue every step until its first read; the one-element results (losses) are fetched so they stay readable. `0`: never").runtime();
+
+    /** {@code jitnn.trace.flushBytes}. */
+    public static final Option<Long> TRACE_FLUSH_BYTES = longValue("jitnn.trace.flushBytes", 64L << 20, RUNTIME, "`67108864` (64 MiB)", "after `backward()` with an earlier step still waiting, run the recorded operators once their outputs take more than this many bytes, which bounds the memory a long loop needs at its first read. `0`: never").runtime();
+
     /** {@code jitnn.hostPool.bytes}. */
     public static final Option<Long> HOST_POOL_BYTES = longValue("jitnn.hostPool.bytes", 256L << 20, RUNTIME, "`268435456` (256 MiB)", "host arrays kept for reuse: outputs that outlive their plan's next run are copied into one, returned on `Tensor.release` or collection");
 

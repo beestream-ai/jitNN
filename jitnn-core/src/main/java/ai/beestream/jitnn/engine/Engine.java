@@ -209,25 +209,95 @@ public final class Engine {
         return true;
     }
 
+    /**
+     * Marks the end of a training step (optimisers' and modules' {@code zeroGrad} call it): a flush
+     * by {@link #flushIfLong} then runs whole steps, the operators recorded up to here.
+     */
+    public static void markStep() {
+        if (!CAPTURING.get()) {
+            Trace.markStep();
+        }
+    }
+
+    /**
+     * Runs operators this thread has recorded when more than {@code jitnn.trace.flushOperators}
+     * wait, or their outputs take more than {@code jitnn.trace.flushBytes}, and an earlier backward
+     * pass waits too (a loop that reads a value every step keeps its backward pass and optimiser
+     * step in one plan). Called after each backward pass. With a step mark ({@link #markStep}) it
+     * runs the operators up to the mark, whole steps, so each flush replays one plan and the
+     * gradients never cross plans; without one, everything, once four times over a limit. Fetches
+     * the one-element results it runs (losses, metrics), which a later run of the same plan would
+     * otherwise reuse the buffers of, and the results the operators left waiting read. Does nothing
+     * while capturing or on the reference backend, which runs each operator as it is recorded.
+     */
+    public static void flushIfLong() {
+        if (Trace.backwardRecorded() < 2 || CAPTURING.get()) {
+            return;
+        }
+        JitnnConfig c = JitnnConfig.current();
+        long operators = c.get(JitnnConfig.TRACE_FLUSH_OPERATORS);
+        long bytes = c.get(JitnnConfig.TRACE_FLUSH_BYTES);
+        int mark = Trace.stepMark();
+        boolean steps = mark > 0 && mark < Trace.size();
+        long factor = steps ? 1 : 4;
+        boolean many = operators > 0 && Trace.size() > operators * factor;
+        boolean large = bytes > 0 && Trace.bytes() > bytes * factor;
+        if (!(many || large)) {
+            return;
+        }
+        if (!steps) {
+            sync(scalars(Trace.pending(), null));
+            return;
+        }
+        java.util.Set<Storage> later = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        List<Node> pending = Trace.pending();
+        for (Node n : pending.subList(mark, pending.size())) {
+            for (Tensor t : n.inputs) {
+                later.add(t.storage());
+            }
+        }
+        List<Node> prefix = Trace.drainPrefix(mark);
+        run(prefix, scalars(prefix, later));
+    }
+
+    /** The one-element non-persistent outputs of {@code nodes}, and those in {@code alsoWanted}. */
+    private static Tensor[] scalars(List<Node> nodes, java.util.Set<Storage> alsoWanted) {
+        List<Tensor> out = new java.util.ArrayList<>();
+        java.util.Set<Storage> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Node n : nodes) {
+            for (Tensor t : n.outputs) {
+                Storage s = t.storage();
+                if (!s.persistent && (s.numel == 1 || alsoWanted != null && alsoWanted.contains(s)) && seen.add(s)) {
+                    out.add(t);
+                }
+            }
+        }
+        return out.toArray(new Tensor[0]);
+    }
+
     /** Runs everything recorded on this thread, fetching {@code wanted} to the host. */
     public static void sync(Tensor... wanted) {
         if (CAPTURING.get()) {
             throw new IllegalStateException("the code being captured reads a tensor, which would run the operators being captured");
         }
-        List<Node> nodes = Trace.drain();
-        if (!nodes.isEmpty()) {
-            try {
-                if (backend() == Backend.CPU) {
-                    CpuExecutor.run(nodes, wanted);
-                } else {
-                    TornadoExecutor.run(nodes, wanted);
-                }
-            } catch (RuntimeException e) {
-                throw JitnnException.wrap("running " + nodes.size() + " operators on " + (backend() == Backend.CPU ? "the CPU backend" : Devices.name()), e);
-            }
-        }
+        run(Trace.drain(), wanted);
         for (Tensor t : wanted) {
             ensureHost(t.storage());
+        }
+    }
+
+    private static void run(List<Node> nodes, Tensor[] wanted) {
+        if (nodes.isEmpty()) {
+            return;
+        }
+        try {
+            if (backend() == Backend.CPU) {
+                CpuExecutor.run(nodes, wanted);
+            } else {
+                TornadoExecutor.run(nodes, wanted);
+            }
+        } catch (RuntimeException e) {
+            throw JitnnException.wrap("running " + nodes.size() + " operators on " + (backend() == Backend.CPU ? "the CPU backend" : Devices.name()), e);
         }
     }
 
