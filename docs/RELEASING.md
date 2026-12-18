@@ -22,6 +22,12 @@ and `jitnn-llm` do not go to Maven Central.
 alone. `scripts/ci/release-versions.sh` works the versions out; run it at the checkout's root to
 see what a run would do.
 
+Last, the run points the README and the docs on `develop` at the release, on a commit of its own:
+the `jitnn-bom` version to import, the jar names and `develop`'s version in the examples
+(`scripts/ci/release-docs.sh`). A pre-release, or a release older than the one the docs name,
+leaves the release in them alone. The versions in this file are examples, and stay. If the step
+warns, run `bash scripts/ci/release-docs.sh <version>` on `develop` and open a pull request.
+
 ## The workflow's inputs
 
 | Input | Meaning |

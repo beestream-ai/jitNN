@@ -8,6 +8,8 @@
 # develop to the next development version, pushed straight to develop: by default the next minor
 # version with -dev (0.2.0 -> 0.3.0-dev), or "next version". develop only moves forward, so
 # releasing 0.1.1 leaves it at 0.2.0-dev, and a pre-release such as 0.2.0-rc.1 leaves it alone.
+# Then it points develop's README and docs at the release (the jitnn-bom version to import, the jar
+# names) and at develop's version, with scripts/ci/release-docs.sh, on a commit of its own.
 # With "dry run" ticked it stops after building, testing, signing and collecting the files; with
 # "packages" unticked it skips GitHub Packages.
 #
@@ -191,23 +193,38 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # Like TornadoVM's release: develop moves to the next version straight away (main gets it when
-      # develop is next merged into it). The release is done by now, so a failure here only warns.
-      - name: Move develop to the next development version
-        if: ${{ env.PUBLISH == 'true' && env.NEXT_VERSION != '' }}
+      # develop is next merged into it), on a commit of its own. A second commit points develop's
+      # README and docs at the release and at develop's new version (scripts/ci/release-docs.sh;
+      # nothing for a pre-release). The release is done by now, so a failure here only warns.
+      - name: Move develop to the next development version and update the docs
+        if: ${{ env.PUBLISH == 'true' }}
         run: |
           for _ in 1 2 3; do
             git fetch -q origin develop
             git checkout -q -B develop origin/develop
             dev=$(awk '/<artifactId>jitnn-parent<\/artifactId>/ {p=1; next} p && /<version>/ {gsub(/.*<version>|<\/version>.*/, ""); print; exit}' pom.xml)
             # only forward: X.Y.Z of the next version above develop's
-            if [ "${NEXT_VERSION%-dev}" = "${dev%%-*}" ] || [ "$(printf '%s\n%s\n' "${dev%%-*}" "${NEXT_VERSION%-dev}" | sort -V | tail -1)" = "${dev%%-*}" ]; then
-              echo "::notice::develop stays at $dev: it is not below $NEXT_VERSION"; exit 0
+            if [ -z "$NEXT_VERSION" ]; then
+              echo "::notice::develop stays at $dev after the pre-release $VERSION"
+            elif [ "${NEXT_VERSION%-dev}" = "${dev%%-*}" ] || [ "$(printf '%s\n%s\n' "${dev%%-*}" "${NEXT_VERSION%-dev}" | sort -V | tail -1)" = "${dev%%-*}" ]; then
+              echo "::notice::develop stays at $dev: it is not below $NEXT_VERSION"
+            else
+              ./mvnw -B -q -Pllm versions:set -DnewVersion="$NEXT_VERSION" -DgenerateBackupPoms=false -DprocessAllModules=true
+              git commit -qam "Start $NEXT_VERSION after releasing $VERSION"
             fi
-            ./mvnw -B -q -Pllm versions:set -DnewVersion="$NEXT_VERSION" -DgenerateBackupPoms=false -DprocessAllModules=true
-            git commit -qam "Start $NEXT_VERSION after releasing $VERSION"
+            if ! bash scripts/ci/release-docs.sh "$VERSION"; then
+              git checkout -q -- .
+              echo "::warning::could not point the docs at $VERSION: run bash scripts/ci/release-docs.sh $VERSION on develop"
+            elif ! git diff --quiet; then
+              git commit -qam "Point the docs at jitNN $VERSION"
+            fi
+            changes=$(git log --format=%s origin/develop..develop | paste -sd ';' -)
+            if [ -z "$changes" ]; then
+              echo "::notice::develop needs no change"; exit 0
+            fi
             if git push -q origin develop; then
-              echo "::notice::develop moved from $dev to $NEXT_VERSION"; exit 0
+              echo "::notice::develop: $changes"; exit 0
             fi
             sleep 10   # develop moved meanwhile: try again on top of it
           done
-          echo "::warning::could not push $NEXT_VERSION to develop: run ./mvnw -Pllm versions:set -DnewVersion=$NEXT_VERSION -DgenerateBackupPoms=false -DprocessAllModules=true on develop"
+          echo "::warning::could not push to develop: on develop, run ./mvnw -Pllm versions:set -DnewVersion=$NEXT_VERSION -DgenerateBackupPoms=false -DprocessAllModules=true (unless it is there already) and bash scripts/ci/release-docs.sh $VERSION"
