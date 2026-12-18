@@ -335,6 +335,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
         synchronized (this) {
             tensor = t;
             packed = null;
+            maskKept = null;
             left = upload;
             if (left == joined) {
                 return;
@@ -427,7 +428,6 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     /** Makes this array hold {@code result} (the in-place operators); returns this array. */
     JitnnNDArray replace(JitnnNDArray result) {
-        maskKept = null;
         rebind(result.tensor(), result.upload());
         dataType = result.dataType;
         shape = result.shape;

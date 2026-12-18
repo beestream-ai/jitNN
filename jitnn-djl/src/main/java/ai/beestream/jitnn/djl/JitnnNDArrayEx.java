@@ -679,6 +679,19 @@ final class JitnnNDArrayEx implements NDArrayEx {
      * the row taps times that. The tap matrices are persistent and cached per (input size, output size).
      */
     private NDArray resizeBilinearLikePyTorch(int width, int height) {
+        int[] d = JitnnNDArray.dims(array.getShape());
+        boolean batched = d.length == 4;
+        Taps columns = taps(d[batched ? 2 : 1], width);
+        Taps rows = taps(d[batched ? 1 : 0], height);
+        try {
+            return resizeBilinearLikePyTorch(width, height, columns.matrix, rows.matrix);
+        } finally {
+            columns.users.decrementAndGet();
+            rows.users.decrementAndGet();
+        }
+    }
+
+    private NDArray resizeBilinearLikePyTorch(int width, int height, Tensor columnTaps, Tensor rowTaps) {
         Tensor x = t();
         boolean batched = x.rank() == 4;
         int[] d = x.shape().dims();
@@ -686,9 +699,9 @@ final class JitnnNDArrayEx implements NDArrayEx {
         int h = d[batched ? 1 : 0], w = d[batched ? 2 : 1], c = d[batched ? 3 : 2];
         Tensor nchw = (batched ? x : x.reshape(1, h, w, c)).permute(0, 3, 1, 2);
         // columns: [n*c*h, w] x [width, w]^T -> [n*c*h, width]
-        Tensor cols = nchw.reshape(n * c * h, w).matmul(aaMatrix(w, width), false, true);
+        Tensor cols = nchw.reshape(n * c * h, w).matmul(columnTaps, false, true);
         // rows: [height, h] x [n*c, h, width] -> [n*c, height, width]
-        Tensor rows = aaMatrix(h, height).matmul(cols.reshape(n * c, h, width));
+        Tensor rows = rowTaps.matmul(cols.reshape(n * c, h, width));
         Tensor y = rows.reshape(n, c, height, width).permute(0, 2, 3, 1);
         if (!batched) {
             y = y.reshape(height, width, c);
@@ -706,33 +719,78 @@ final class JitnnNDArrayEx implements NDArrayEx {
         boolean pack = in != null && !in.signed() && type == DataType.UINT8 && y.numel() % 4 == 0;
         Tensor words = pack ? JitnnNDArray.pack(y) : null;
         // run the resize now, so the trace that follows (the model) starts from a tensor of the target
-        // shape: the source size varies per image and would otherwise give every size its own model plan
-        ai.beestream.jitnn.engine.Engine.sync();
+        // shape: the source size varies per image and would otherwise give every size its own model plan.
+        // The result is fetched, as the next image of this size runs the same plan over the same buffers,
+        // and what is recorded for earlier images is left to the model's trace
+        ai.beestream.jitnn.engine.Engine.syncApart(pack ? words : y);
         if (pack) {
             return new JitnnNDArray(array.jm(), new JitnnNDArray.Packed(words, y.numel(), false), JitnnNDArray.shapeOf(y), type);
         }
         return array.wrap(y, type);
     }
 
-    private static final Map<Long, Tensor> AA_MATRICES = new java.util.concurrent.ConcurrentHashMap<>();
+    /** A cached tap matrix and how many resizes are using it. */
+    private static final class Taps {
+        final Tensor matrix;
+        final java.util.concurrent.atomic.AtomicInteger users = new java.util.concurrent.atomic.AtomicInteger();
 
-    /** The dense [outSize, inSize] matrix of {@link #aaWeights} taps, persistent on the device, cached. */
-    private static Tensor aaMatrix(int inSize, int outSize) {
-        if (AA_MATRICES.size() > 256) {
-            AA_MATRICES.clear();
+        Taps(Tensor matrix) {
+            this.matrix = matrix;
         }
-        return AA_MATRICES.computeIfAbsent(((long) inSize << 32) | outSize, k -> {
-            Object[] taps = aaWeights(inSize, outSize);
-            int[] start = (int[]) taps[0], len = (int[]) taps[1];
-            double[][] ws = (double[][]) taps[2];
-            float[] m = new float[outSize * inSize];
-            for (int i = 0; i < outSize; i++) {
-                for (int j = 0; j < len[i]; j++) {
-                    m[i * inSize + start[i] + j] = (float) ws[i][j];
-                }
+    }
+
+    /** Tap matrices kept, and their bytes (the two used last are always kept). The count is not final so that tests can lower it. */
+    static volatile int TAPS_MAX = 256;
+    private static final long TAPS_BYTES = 64L << 20;
+
+    /** The tap matrices by (input size, output size), the least recently used first; guarded by itself. */
+    private static final Map<Long, Taps> AA_MATRICES = new java.util.LinkedHashMap<>(16, 0.75f, true);
+
+    /**
+     * The dense [outSize, inSize] matrix of {@link #aaWeights} taps, persistent on the device, cached. The
+     * caller gives it back by counting {@code users} down once its resize has run.
+     */
+    private static Taps taps(int inSize, int outSize) {
+        synchronized (AA_MATRICES) {
+            // releasing runs what this thread has recorded, so it waits for a resize with nothing recorded
+            if (ai.beestream.jitnn.engine.Engine.pending() == 0) {
+                evictTaps();
             }
-            return Tensor.persistent(Tensor.of(m, outSize, inSize));
-        });
+            Taps t = AA_MATRICES.computeIfAbsent(((long) inSize << 32) | outSize, k -> new Taps(aaMatrix(inSize, outSize)));
+            t.users.incrementAndGet();
+            return t;
+        }
+    }
+
+    /** Releases the least recently used matrices over the bounds, so that their plans can be bound to new ones when the size comes back. */
+    private static void evictTaps() {
+        long bytes = 0;
+        for (Taps t : AA_MATRICES.values()) {
+            bytes += 4L * t.matrix.numel();
+        }
+        var it = AA_MATRICES.values().iterator();
+        for (int left = AA_MATRICES.size(); left > 2 && (left > TAPS_MAX || bytes > TAPS_BYTES) && it.hasNext();) {
+            Taps t = it.next();
+            if (t.users.get() == 0) {
+                it.remove();
+                left--;
+                bytes -= 4L * t.matrix.numel();
+                t.matrix.release();
+            }
+        }
+    }
+
+    private static Tensor aaMatrix(int inSize, int outSize) {
+        Object[] taps = aaWeights(inSize, outSize);
+        int[] start = (int[]) taps[0], len = (int[]) taps[1];
+        double[][] ws = (double[][]) taps[2];
+        float[] m = new float[outSize * inSize];
+        for (int i = 0; i < outSize; i++) {
+            for (int j = 0; j < len[i]; j++) {
+                m[i * inSize + start[i] + j] = (float) ws[i][j];
+            }
+        }
+        return Tensor.persistent(Tensor.of(m, outSize, inSize));
     }
 
     /** PyTorch's antialiased bilinear taps (aten UpSampleKernel, _compute_indices_weights_aa) for one axis. */
