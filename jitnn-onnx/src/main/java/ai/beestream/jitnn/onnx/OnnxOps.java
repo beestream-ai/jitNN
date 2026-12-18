@@ -1146,7 +1146,9 @@ final class OnnxOps {
                 System.arraycopy(xt.shape().dims(), 0, d, rank - xt.rank(), xt.rank());
                 xt = xt.reshape(d);
             }
-            return one(Value.of(xt.expand(Shape.of(toInts(dims))), x.type));
+            Shape to = Shape.of(toInts(dims));
+            // the broadcast kernels are FP32: integers (BERT's attention mask) go through it, as in Slice
+            return one(Value.of(xt.dtype() == DType.I32 ? xt.to(DType.F32).expand(to).to(DType.I32) : xt.expand(to), x.type));
         });
         HANDLERS.put("Tile", (n, in) -> one(t(in, 0).tile(toInts(in.get(1).longs()))));
         HANDLERS.put("Cast", (n, in) -> {
