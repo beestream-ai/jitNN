@@ -39,11 +39,47 @@ public final class Engine {
         if (p != null) {
             return checked(Backend.valueOf(p.trim().toUpperCase(java.util.Locale.ROOT)));
         }
-        try {
-            Class.forName("uk.ac.manchester.tornado.runtime.TornadoCoreRuntime", false, Engine.class.getClassLoader());
+        return DefaultBackend.VALUE;
+    }
+
+    /**
+     * The backend when {@code -Djitnn.backend} is not set, chosen once: {@code tornado} when TornadoVM
+     * lists a GPU (or {@code -Djitnn.device} picks a device), else the host, {@code cpu} with the Vector
+     * API and {@code reference} without, with one message that says what is missing for a GPU.
+     */
+    private static final class DefaultBackend {
+        static final Backend VALUE = choose();
+
+        private static Backend choose() {
+            Backend host = VECTOR_API ? Backend.CPU : Backend.REFERENCE;
+            if (!Runtimes.tornadoVm()) {
+                return host; // no TornadoVM on the class path: the host, as before
+            }
+            Runtimes.setup();
+            java.util.Map<Runtimes.Gpu, Runtimes.Status> statuses = Runtimes.current();
+            if (Devices.requested()) {
+                return Backend.TORNADO;
+            }
+            String why = null;
+            if (Runtimes.noneUsable(statuses)) {
+                why = Runtimes.missing(statuses);
+                if (why.isEmpty()) {
+                    why = "no TornadoVM backend runs on this OS";
+                }
+            } else if (!Devices.accelerator()) {
+                why = "TornadoVM lists no GPU (" + Devices.listed().size() + " host CPU devices)";
+                String missing = Runtimes.missing(statuses);
+                why += missing.isEmpty() ? "" : "; " + missing;
+            }
+            if (why != null) {
+                System.err.println(Runtimes.hostMessage(why, VECTOR_API));
+                return host;
+            }
+            String partial = Runtimes.partial(statuses);
+            if (!partial.isEmpty()) {
+                System.err.println("[jitnn] " + partial); // a GPU runs, but another one could with what is missing
+            }
             return Backend.TORNADO;
-        } catch (ClassNotFoundException e) {
-            return VECTOR_API ? Backend.CPU : Backend.REFERENCE;
         }
     }
 
@@ -54,7 +90,28 @@ public final class Engine {
         if (b == Backend.CPU && !VECTOR_API) {
             throw new IllegalStateException("the CPU backend needs the Vector API: run the JVM with --add-modules jdk.incubator.vector");
         }
+        if (b == Backend.TORNADO && Runtimes.tornadoVm()) {
+            Runtimes.setup();
+            if (Runtimes.noneUsable(Runtimes.current()) && JitnnConfig.current().get(JitnnConfig.TORNADO_BACKENDS).equals("auto")) {
+                String missing = Runtimes.missing(Runtimes.current());
+                throw new IllegalStateException("the tornado backend needs a GPU runtime" + (missing.isEmpty() ? "" : ": " + missing)
+                        + " (-Djitnn.tornado.backends=all tries every TornadoVM driver)");
+            }
+        }
         return b;
+    }
+
+    /** The TornadoVM device of a spec: a backend's name ({@code cuda}, {@code cuda:1}) or {@code <driver>:<device>}. */
+    public static uk.ac.manchester.tornado.api.common.TornadoDevice tornadoDevice(String spec) {
+        return Devices.tornadoDevice(spec);
+    }
+
+    /**
+     * What jitNN finds on this machine: the GPU runtimes, the devices TornadoVM lists and the backend
+     * and device plans run on (starts TornadoVM).
+     */
+    public static String report() {
+        return Runtimes.report(backend(), Devices.requested() || backend() == Backend.TORNADO ? Devices.plansDevice() : null, Devices.listed(), VECTOR_API);
     }
 
     /** This thread's backend. */
@@ -199,6 +256,11 @@ public final class Engine {
      */
     public static java.util.Map<String, long[]> cpuStats() {
         return CpuExecutor.stats();
+    }
+
+    /** The device plans run on unless a thread picks another ({@link Devices#plansDevice}). */
+    public static String device() {
+        return Devices.plansDevice();
     }
 
     /**

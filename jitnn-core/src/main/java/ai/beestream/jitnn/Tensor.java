@@ -67,7 +67,7 @@ public final class Tensor implements AutoCloseable {
         if (s.numel() != data.length) {
             throw new IllegalArgumentException(data.length + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(floats(data.length == 0 ? new float[1] : data), DType.F32, false));
+        return new Tensor(s, Storage.ofHost(floats(data.length == 0 ? new float[1] : data), DType.F32, s.numel(), false));
     }
 
     /**
@@ -163,7 +163,7 @@ public final class Tensor implements AutoCloseable {
         if (s.numel() != data.length) {
             throw new IllegalArgumentException(data.length + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(ints(data.length == 0 ? new int[1] : data), DType.I32, false));
+        return new Tensor(s, Storage.ofHost(ints(data.length == 0 ? new int[1] : data), DType.I32, s.numel(), false));
     }
 
     /**
@@ -193,7 +193,7 @@ public final class Tensor implements AutoCloseable {
         Shape s = Shape.of(dims);
         FloatArray a = new FloatArray(Math.max(s.numel(), 1));
         a.init(value);
-        return new Tensor(s, Storage.ofHost(a, DType.F32, false));
+        return new Tensor(s, Storage.ofHost(a, DType.F32, s.numel(), false));
     }
 
     /** The n x m matrix with ones on diagonal k (0 main, positive above, negative below), zeros elsewhere. */
@@ -288,7 +288,7 @@ public final class Tensor implements AutoCloseable {
         // which would run everything recorded so far
         boolean plainHost = init.storage.isHostValid() && !init.storage.isPersistent() && init.storage.dtype() == DType.F32 && init.storage.host() instanceof FloatArray;
         float[] values = plainHost ? java.util.Arrays.copyOf(((FloatArray) init.storage.host()).toHeapArray(), init.numel()) : init.toFloatArray();
-        Tensor p = new Tensor(init.shape, Storage.ofHost(floats(values.length == 0 ? new float[1] : values), DType.F32, true));
+        Tensor p = new Tensor(init.shape, Storage.ofHost(floats(values.length == 0 ? new float[1] : values), DType.F32, init.numel(), true));
         return p;
     }
 
@@ -379,9 +379,25 @@ public final class Tensor implements AutoCloseable {
                 }
             }
         }
+        if (traced && outputs.length > 0 && allEmpty(outputs)) {
+            // nothing to compute: an operator whose outputs have no elements never runs
+            for (Tensor t : outputs) {
+                t.storage.markEmptyComputed();
+            }
+            return;
+        }
         if (traced) {
             Engine.record(node);
         }
+    }
+
+    private static boolean allEmpty(Tensor[] outputs) {
+        for (Tensor t : outputs) {
+            if (t.numel() != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

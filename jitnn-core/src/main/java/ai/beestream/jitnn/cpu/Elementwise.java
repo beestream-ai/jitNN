@@ -22,7 +22,6 @@ import java.nio.ByteOrder;
 import ai.beestream.jitnn.kernels.ElementwiseKernels;
 
 import jdk.incubator.vector.FloatVector;
-import jdk.incubator.vector.IntVector;
 import jdk.incubator.vector.VectorOperators;
 import jdk.incubator.vector.VectorSpecies;
 
@@ -219,22 +218,11 @@ public final class Elementwise {
     }
 
     /**
-     * e^x in vector lanes, within 3e-7 relative of {@code Math.exp}: x = n ln 2 + r with {@code |r| <= ln 2 / 2},
-     * a degree-6 polynomial for e^r, 2^n built in the exponent bits; 0 below -87.3, infinity above
-     * 88.7, NaN for NaN. About twice as fast as the Vector API's EXP on Apple silicon.
+     * e^x in vector lanes, through the Vector API's EXP: faster than a hand-written polynomial on Apple
+     * silicon and on Arm Neoverse servers with JDK 25.
      */
     public static FloatVector exp(FloatVector x) {
-        FloatVector c = x.max(-87.3f).min(88.7f);
-        // round to nearest by adding and subtracting 1.5 * 2^23
-        FloatVector n = c.mul(1.44269504f).add(12582912f).sub(12582912f);
-        FloatVector r = n.fma(FloatVector.broadcast(S, -0.693145752f), c).add(n.mul(-1.42860677e-6f));
-        FloatVector p = r.fma(1.38888889e-3f, 8.33333333e-3f).fma(r, FloatVector.broadcast(S, 4.16666667e-2f)).fma(r, FloatVector.broadcast(S, 1.66666667e-1f))
-                .fma(r, FloatVector.broadcast(S, 0.5f)).fma(r, FloatVector.broadcast(S, 1f)).fma(r, FloatVector.broadcast(S, 1f));
-        IntVector bits = ((IntVector) n.convert(VectorOperators.F2I, 0)).add(127).lanewise(VectorOperators.LSHL, 23);
-        FloatVector e = p.mul(bits.reinterpretAsFloats());
-        e = e.blend(0f, x.compare(VectorOperators.LT, -87.3f));
-        e = e.blend(Float.POSITIVE_INFINITY, x.compare(VectorOperators.GT, 88.7f));
-        return e.blend(x, x.test(VectorOperators.IS_NAN));
+        return x.lanewise(VectorOperators.EXP);
     }
 
     private static final float SQRT_2_OVER_PI = 0.79788456f;

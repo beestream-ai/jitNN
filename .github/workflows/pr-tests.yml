@@ -7,6 +7,10 @@
 # when the first failed. Every build includes jitnn-llm (-Pllm; jitllm comes from Maven Central).
 # scripts/ci/accel-tests.sh runs one backend, with the data gates (MNIST, CIFAR-10, transformers,
 # Hugging Face, the LLM) whose data is staged on the runner (scripts/ci/stage-test-data.sh).
+# Each self-hosted job then runs DJL's integration suite on jitNN on its own backend (CUDA, Metal,
+# macOS OpenCL), and the djl-host jobs run it on the reference and CPU backends on GitHub-hosted
+# runners, in parallel with the chains, as they need no GPU (scripts/ci/djl-integration.sh; tests
+# listed in scripts/ci/djl-known-failures.txt may fail).
 # The jitllm bump workflow (jitllm-bump.yml) starts this workflow on its branches by hand.
 #
 # The runners need a JDK 22+ and the backends' GPU drivers. TornadoVM itself comes from Maven Central
@@ -20,13 +24,27 @@
 #   JITNN_DATA                         staged test data (default ~/jitnn-data)
 #   JITNN_DEVICE_MEMORY                TornadoVM device-memory budget (default 12GB)
 #
-# Self-hosted runners execute the pull request's code, so jobs run only for branches of this
-# repository, never for forks.
+# Self-hosted runners execute the pull request's code, and this repository is public, so the trust
+# job decides first, on a GitHub-hosted runner, whether they may:
+#   - branches of this repository, workflow_dispatch, and forks whose author has write access here
+#     (admin, maintain or write) run at once;
+#   - any other fork waits for a maintainer's approval in the gpu-runners environment (Settings >
+#     Environments > gpu-runners, with required reviewers): the approve job asks for it, once per run,
+#     and the self-hosted jobs start only once it is approved. Approve only after reading the diff,
+#     scripts and workflows above all: it runs on the self-hosted runners as their user. Without that
+#     environment, or with no required reviewers in it, those jobs are skipped.
+# author_association is not used: MEMBER and COLLABORATOR also cover people with read access only.
+# Draft pull requests are skipped.
+# A pull request runs the workflow file as it is in that pull request, so a fork can edit these jobs
+# away: the boundary is the repository setting Settings > Actions > General > "Approval for running
+# fork pull request workflows from contributors", which must be "Require approval for all external
+# contributors". A maintainer then approves every fork run before anything runs, after checking that
+# it leaves .github/ alone.
 name: PR tests
 
 on:
   pull_request:
-    branches: [main]
+    branches: [develop, main]
     types: [opened, synchronize, reopened, ready_for_review]
     # Only pull requests that change code run the tests: not ones that touch only Markdown, the
     # docs site, licences or the other workflows. Later patterns override earlier ones.
@@ -58,11 +76,68 @@ env:
   MEMORY_OVERRIDE: ${{ vars.JITNN_DEVICE_MEMORY }}
 
 jobs:
+  # Whether the self-hosted jobs may run this pull request's code at once (trusted), or only after a
+  # maintainer approves it in the gpu-runners environment (approval).
+  trust:
+    name: trust
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read  # the gpu-runners environment's protection rules
+    outputs:
+      trusted: ${{ steps.check.outputs.trusted }}
+      approval: ${{ steps.check.outputs.approval }}
+    steps:
+      - id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          if [ "$FORK" != true ]; then
+              echo "trusted=true" >> "$GITHUB_OUTPUT"
+              exit 0
+          fi
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq .permission 2>/dev/null || echo none)
+          echo "$AUTHOR has $permission access to $GITHUB_REPOSITORY"
+          case $permission in
+              admin|maintain|write)
+                  echo "trusted=true" >> "$GITHUB_OUTPUT"
+                  exit 0 ;;
+          esac
+          echo "trusted=false" >> "$GITHUB_OUTPUT"
+          # an environment GitHub creates on first use has no reviewers and would approve by itself
+          reviewers=$(gh api "repos/$GITHUB_REPOSITORY/environments/gpu-runners" \
+              --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length' 2>/dev/null) || reviewers=0
+          case $reviewers in ''|*[!0-9]*) reviewers=0 ;; esac  # a missing environment prints an error body
+          if [ "$reviewers" -gt 0 ]; then
+              echo "approval=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::$AUTHOR has no write access: the self-hosted jobs wait for a maintainer to approve the gpu-runners environment"
+          else
+              echo "approval=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::skipping the self-hosted jobs: $AUTHOR has no write access and the gpu-runners environment has no required reviewers"
+          fi
+
+  # A maintainer's approval for a fork without write access: this job waits in the gpu-runners
+  # environment until a required reviewer approves it, and runs none of the pull request's code.
+  approve:
+    name: approve (gpu-runners)
+    needs: trust
+    if: needs.trust.outputs.approval == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: gpu-runners
+    steps:
+      - run: echo "approved to run ${{ github.event.pull_request.head.sha }} on the self-hosted runners"
+
   linux-cuda:
     name: linux-x64 / CUDA
-    if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    needs: [trust, approve]
+    # trusted at once, or once a maintainer approved the gpu-runners environment
+    if: ${{ !cancelled() && (needs.trust.outputs.trusted == 'true' || needs.approve.result == 'success') }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 180
     steps:
@@ -71,6 +146,7 @@ jobs:
         shell: bash
         run: bash scripts/ci/select-jdk.sh
       - name: Build and run the host tests
+        id: host
         shell: bash
         run: ./mvnw -B -ntp -Pllm install
       - name: Accelerator tests
@@ -80,6 +156,13 @@ jobs:
           DEVICE_OVERRIDE: ${{ vars.JITNN_DEVICE_CUDA }}
           SDK_VAR: TORNADOVM_CUDA_HOME
         run: bash scripts/ci/accel-tests.sh cuda
+      - name: DJL integration suite
+        # after the accelerator tests, pass or fail, as long as the build installed jitNN
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        shell: bash
+        env:
+          DEVICE_OVERRIDE: ${{ vars.JITNN_DEVICE_CUDA }}
+        run: bash scripts/ci/djl-integration.sh cuda
       - name: Upload the test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -92,7 +175,7 @@ jobs:
   linux-opencl:
     name: linux-x64 / OpenCL
     needs: linux-cuda
-    # after the CUDA job, pass or fail; skipped with it (forks, drafts)
+    # after the CUDA job, pass or fail; skipped with it (untrusted forks not approved, drafts)
     if: ${{ !cancelled() && needs.linux-cuda.result != 'skipped' }}
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 180
@@ -122,9 +205,9 @@ jobs:
 
   macos-metal:
     name: macos-arm64 / Metal
-    if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)
+    needs: [trust, approve]
+    # trusted at once, or once a maintainer approved the gpu-runners environment
+    if: ${{ !cancelled() && (needs.trust.outputs.trusted == 'true' || needs.approve.result == 'success') }}
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
     steps:
@@ -133,6 +216,7 @@ jobs:
         shell: bash
         run: bash scripts/ci/select-jdk.sh
       - name: Build and run the host tests
+        id: host
         shell: bash
         run: ./mvnw -B -ntp -Pllm install
       - name: Accelerator tests
@@ -142,6 +226,13 @@ jobs:
           DEVICE_OVERRIDE: ${{ vars.JITNN_DEVICE_METAL }}
           SDK_VAR: TORNADOVM_METAL_HOME
         run: bash scripts/ci/accel-tests.sh metal
+      - name: DJL integration suite
+        # after the accelerator tests, pass or fail, as long as the build installed jitNN
+        if: ${{ !cancelled() && steps.host.outcome == 'success' }}
+        shell: bash
+        env:
+          DEVICE_OVERRIDE: ${{ vars.JITNN_DEVICE_METAL }}
+        run: bash scripts/ci/djl-integration.sh metal
       - name: Upload the test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -154,7 +245,7 @@ jobs:
   macos-opencl:
     name: macos-arm64 / OpenCL
     needs: macos-metal
-    # after the Metal job, pass or fail; skipped with it (forks, drafts)
+    # after the Metal job, pass or fail; skipped with it (untrusted forks not approved, drafts)
     if: ${{ !cancelled() && needs.macos-metal.result != 'skipped' }}
     runs-on: [self-hosted, macOS, ARM64]
     timeout-minutes: 180
@@ -164,6 +255,7 @@ jobs:
         shell: bash
         run: bash scripts/ci/select-jdk.sh
       - name: Build
+        id: build
         shell: bash
         run: ./mvnw -B -ntp -Pllm install -DskipTests
       - name: Accelerator tests
@@ -173,11 +265,65 @@ jobs:
           DEVICE_OVERRIDE: ${{ vars.JITNN_DEVICE_OPENCL_MAC }}
           SDK_VAR: TORNADOVM_OPENCL_MAC_HOME
         run: bash scripts/ci/accel-tests.sh opencl
+      - name: DJL integration suite
+        # after the accelerator tests, pass or fail, as long as the build installed jitNN
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        env:
+          DEVICE_OVERRIDE: ${{ vars.JITNN_DEVICE_OPENCL_MAC }}
+        run: bash scripts/ci/djl-integration.sh opencl
       - name: Upload the test reports
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: test-reports-macos-arm64-opencl
+          path: ci-reports/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # DJL's integration suite on the reference and CPU backends, which need no GPU: on GitHub-hosted
+  # runners, one per backend, in parallel with the self-hosted chains. They run the pull request's
+  # code without access to the self-hosted runners, so forks need no approval here.
+  djl-host:
+    name: DJL / ${{ matrix.backend }}
+    needs: trust
+    if: ${{ !cancelled() && needs.trust.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [reference, cpu]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          # 21 builds DJL with Gradle; the last one listed (25) is JAVA_HOME
+          java-version: |
+            21
+            25
+          cache: maven
+      - name: Cache DJL's integration build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/jitnn-ci
+          key: djl-integration-${{ runner.os }}-0.41.0
+      - name: Build
+        id: build
+        shell: bash
+        run: ./mvnw -B -ntp install -DskipTests
+      - name: DJL integration suite
+        shell: bash
+        env:
+          DJL_XMX: 10g
+        # setup-java exports each JDK's home as JAVA_HOME_<version>_X64
+        run: DJL_JAVA_HOME=$JAVA_HOME_21_X64 bash scripts/ci/djl-integration.sh ${{ matrix.backend }}
+      - name: Upload the test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-reports-djl-${{ matrix.backend }}
           path: ci-reports/
           if-no-files-found: ignore
           retention-days: 14

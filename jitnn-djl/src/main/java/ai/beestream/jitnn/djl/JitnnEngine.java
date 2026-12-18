@@ -37,7 +37,8 @@ import ai.beestream.jitnn.Backend;
 /**
  * A DJL engine that runs DJL code on jitNN: NDArray operators become lazy jitNN operators,
  * compiled into one TornadoVM plan per step and replayed; DJL's blocks, losses, optimisers and
- * trainers work on top, and {@code Model.load} reads ONNX files through jitnn-onnx.
+ * trainers work on top, and {@code Model.load} reads ONNX files through jitnn-onnx and TensorFlow
+ * models through jitnn-tf (see {@link JitnnModel}).
  *
  * <p>Its rank (0) makes it DJL's default engine when it is on the class path; set
  * {@code ai.djl.default_engine} to choose another. Operators jitNN lacks run on the engine named by
@@ -125,7 +126,7 @@ public final class JitnnEngine extends Engine {
         return false;
     }
 
-    /** True when jitNN runs operators on a TornadoVM device (else on the host reference). */
+    /** True when jitNN runs operators on a TornadoVM device (else on the host: the cpu or reference backend). */
     static boolean onDevice() {
         return ai.beestream.jitnn.JitnnRuntime.backend() == Backend.TORNADO;
     }
@@ -201,6 +202,11 @@ public final class JitnnEngine extends Engine {
     }
 
     void zeroGradients() {
+        zeroGradients(false);
+    }
+
+    /** Clears every trainable array's gradient; {@code stored} also zeroes the kept copies. */
+    void zeroGradients(boolean stored) {
         synchronized (trainable) {
             Iterator<WeakReference<JitnnNDArray>> it = trainable.iterator();
             while (it.hasNext()) {
@@ -208,7 +214,7 @@ public final class JitnnEngine extends Engine {
                 if (a == null) {
                     it.remove();
                 } else {
-                    a.clearGradient();
+                    a.clearGradient(stored);
                 }
             }
         }
@@ -216,6 +222,12 @@ public final class JitnnEngine extends Engine {
 
     @Override
     public String toString() {
-        return ENGINE_NAME + ':' + getVersion() + (onDevice() ? " (TornadoVM)" : " (host reference)");
+        Backend b = ai.beestream.jitnn.JitnnRuntime.backend();
+        String where = switch (b) {
+            case TORNADO -> "TornadoVM";
+            case CPU -> "cpu";
+            case REFERENCE -> "reference";
+        };
+        return ENGINE_NAME + ':' + getVersion() + " (" + where + ")";
     }
 }
