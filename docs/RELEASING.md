@@ -3,7 +3,7 @@
 Maintainers release jitNN from the Actions tab: **Release > Run workflow**
 (`.github/workflows/release.yml`). One run sets the version, builds and tests, and publishes:
 
-- the modules (`jitnn-core`, `-nn`, `-onnx`, `-tf`, `-gguf`, `-djl`), `jitnn-parent` and `jitnn-bom`
+- the modules (`jitnn-core`, `-nn`, `-onnx`, `-tf`, `-gguf`, `-djl`, and the three of `jitnn-spring-ai`), `jitnn-parent` and `jitnn-bom`
   to **Maven Central**, each jar with its sources and Javadoc jars, every file signed with GPG;
 - the same to **GitHub Packages**;
 - a **GitHub release** with the one jar, `jitnn-<version>.jar` (every module but `jitnn-llm`, and TornadoVM
