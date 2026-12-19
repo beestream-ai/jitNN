@@ -48,6 +48,46 @@ public final class JitnnNDArray extends NDArrayAdapter {
     private Tensor tensor;
 
     /**
+     * Host data that {@link JitnnNDManager} uploaded into persistent device storage (a large input such as an
+     * image): released when the last open array over that storage closes. A compiled plan binds persistent
+     * storages by identity, so without the release every upload (one per predict call) compiled and cached a plan
+     * of its own; released, the plan is rebound to the next upload of the same shape.
+     */
+    static final class Upload {
+        final Tensor tensor;
+        /** Open arrays over the upload; the creating array counts from the start, and 0 means released. */
+        private final java.util.concurrent.atomic.AtomicInteger open = new java.util.concurrent.atomic.AtomicInteger(1);
+
+        Upload(Tensor tensor) {
+            this.tensor = tensor;
+        }
+
+        /** Counts one more open array, unless the upload was already released. */
+        boolean retain() {
+            for (int n = open.get(); n > 0; n = open.get()) {
+                if (open.compareAndSet(n, n + 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Counts one array fewer; the last one releases the storage. */
+        void drop() {
+            if (open.decrementAndGet() == 0) {
+                tensor.release();
+            }
+        }
+    }
+
+    /**
+     * The upload this array's tensor reads (shares its storage), or null. Guarded by this array's monitor, so that
+     * closing (from any thread) and handing the array another tensor ({@link #replace}, {@link #intern},
+     * {@link #set(java.nio.Buffer)}) take the array's count off the upload exactly once.
+     */
+    private Upload upload;
+
+    /**
      * The exact values of a FLOAT64, integer or string array created from host data, or null (see
      * {@link HostValues}). Operators whose inputs all have them compute on the host, and reading
      * the array back returns them. Cleared whenever the tensor can change in place.
@@ -131,12 +171,78 @@ public final class JitnnNDArray extends NDArrayAdapter {
         if (dataType == DataType.STRING) {
             throw new UnsupportedOperationException("jitNN string arrays support creation, reading, equality and shape operations only");
         }
-        return jm().wrap(t, type);
+        JitnnNDArray r = jm().wrap(t, type);
+        r.join(upload());
+        return r;
+    }
+
+    /** The upload this array counts as open over, or null. */
+    synchronized Upload upload() {
+        return upload;
+    }
+
+    /** Makes this new array the creator of {@code u} (counted from the start). */
+    synchronized void own(Upload u) {
+        upload = u;
+    }
+
+    /**
+     * Counts this array as open over {@code u} if its tensor shares the upload's storage (the same storage object:
+     * a view, or a model output that is its input, as ONNX Identity returns).
+     */
+    void join(Upload u) {
+        if (u == null) {
+            return;
+        }
+        synchronized (this) {
+            if (upload == null && tensor.storage() == u.tensor.storage() && !isReleased() && u.retain()) {
+                upload = u;
+            }
+        }
+    }
+
+    /** Takes this array's count off its upload, once; the last count releases the upload's storage. */
+    private void leave() {
+        Upload u;
+        synchronized (this) {
+            u = upload;
+            upload = null;
+        }
+        if (u != null) {
+            u.drop();
+        }
+    }
+
+    /** Makes this array read {@code t}, counted over {@code joined} instead of its current upload if they differ. */
+    private void rebind(Tensor t, Upload joined) {
+        Upload left;
+        synchronized (this) {
+            tensor = t;
+            maskKept = null;
+            left = upload;
+            if (left == joined) {
+                return;
+            }
+            upload = null;
+            if (joined != null && !isReleased() && t.storage() == joined.tensor.storage() && joined.retain()) {
+                upload = joined;
+            }
+        }
+        if (left != null) {
+            left.drop();
+        }
+    }
+
+    @Override
+    public void close() {
+        super.close();
+        leave();
     }
 
     /** {@code t}, a reshape of this array's tensor, with this array's type and host values. */
     private JitnnNDArray keep(Tensor t) {
         JitnnNDArray r = jm().wrap(t, dataType);
+        r.join(upload());
         r.keepHost(host);
         return r;
     }
@@ -242,8 +348,22 @@ public final class JitnnNDArray extends NDArrayAdapter {
         return t.dtype() == DType.I32 ? t : t.to(DType.I32);
     }
 
+    /** Kept positions when this array was last used as a 1-D boolean mask (see booleanMask); cleared by in-place updates. */
+    int[] maskKept;
+
     private DataType promote(NDArray other) {
         DataType o = other.getDataType();
+        if (dataType.isFloating() && o.isFloating()) {
+            // PyTorch's promotion: the wider floating type (float32 op float64 gives float64);
+            // float16 with bfloat16 gives float32. Values stay FP32 on the device either way.
+            if (dataType == o) {
+                return dataType;
+            }
+            if (dataType.getNumOfBytes() != o.getNumOfBytes()) {
+                return dataType.getNumOfBytes() > o.getNumOfBytes() ? dataType : o;
+            }
+            return DataType.FLOAT32;
+        }
         if (dataType.isFloating()) {
             return dataType;
         }
@@ -260,7 +380,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
 
     /** Makes this array hold {@code result} (the in-place operators); returns this array. */
     JitnnNDArray replace(JitnnNDArray result) {
-        tensor = result.tensor;
+        rebind(result.tensor, result.upload());
         host = result.host;
         dataType = result.dataType;
         shape = result.shape;
@@ -293,7 +413,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     @Override
     public void intern(NDArray replaced) {
         JitnnNDArray r = jm().from(replaced);
-        tensor = r.tensor;
+        rebind(r.tensor, r.upload());
         host = r.host;
         dataType = r.dataType;
         shape = r.shape;
@@ -316,7 +436,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
             tensor.assign(a.tensor);
             host = null;
         } else {
-            tensor = a.tensor;
+            rebind(a.tensor, a.upload());
             host = a.host;
         }
         a.close();
@@ -1686,7 +1806,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
     public NDArray take(NDManager m, NDArray index) {
         Tensor idx = ints(of(index));
         Tensor flat = tensor.reshape(-1).indexSelect(0, idx.reshape(-1));
-        return jm().wrap(flat.reshape(idx.shape().dims()), dataType);
+        return wrap(flat.reshape(idx.shape().dims()), dataType);
     }
 
     @Override
@@ -1756,6 +1876,36 @@ public final class JitnnNDArray extends NDArrayAdapter {
         }
         if (ax == 0 && index.getShape().equals(shape)) {
             return wrap(tensor.maskedSelect(of(index)), dataType);
+        }
+        if (index.getShape().dimension() == 1 && ax < shape.dimension() && index.getShape().get(0) == shape.get(ax)) {
+            // a 1-D mask over one axis (DJL's SSD translator filters [k, anchors] on axis 1 twice with the
+            // same mask): the result size depends on the data, so the mask is read to the host once and
+            // the kept positions go back as an INT32 index for one indexSelect. They are not remembered for
+            // a persistent mask, whose values can be written in place
+            JitnnNDArray mask = index instanceof JitnnNDArray j && !j.tensor.isPersistent() ? j : null;
+            int[] kept = mask != null ? mask.maskKept : null;
+            if (kept == null) {
+                float[] m = hostValues(of(index));
+                int[] k = new int[m.length];
+                int c = 0;
+                for (int i = 0; i < m.length; i++) {
+                    if (m[i] != 0f) {
+                        k[c++] = i;
+                    }
+                }
+                kept = Arrays.copyOf(k, c);
+                if (mask != null) {
+                    // the same mask is often applied to several arrays: read it from the device once
+                    mask.maskKept = kept;
+                }
+            }
+            int count = kept.length;
+            if (count == 0) {
+                long[] empty = shape.getShape().clone();
+                empty[ax] = 0;
+                return getManager().zeros(new Shape(empty), dataType);
+            }
+            return wrap(tensor.indexSelect(ax, Tensor.of(kept, count)), dataType);
         }
         AdvancedIndex ix = AdvancedIndex.mask(jm(), shape, index, ax);
         return wrap(AdvancedIndex.gather(tensor, ix), dataType);

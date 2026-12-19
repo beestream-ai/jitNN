@@ -45,7 +45,9 @@ with `-Djitnn.docs.write=true` to rewrite them).
 | `jitnn.cpu.reuse.traces` | `32` | trace structures each thread remembers for that reuse |
 | `jitnn.cpu.stats` | `false` | time every `cpu` operator and print calls, time and reference fallbacks at exit; `JitnnRuntime.cpuStats()` gives counts without it |
 | `jitnn.cpu.stats.shapes` | `false` | with `jitnn.cpu.stats`: one row per operator and shape |
-| `jitnn.plan.cache` | `16` (`64` under `jitnn-djl` when not set) | compiled plans kept; the least recently used is closed, saving parameters first |
+| `jitnn.plan.cache` | `16` (`64` under `jitnn-djl` when not set) | compiled plans kept (plans with at most `jitnn.plan.cache.smallBytes` of buffers count against `jitnn.plan.cache.small` instead); the least recently used is closed, saving parameters first |
+| `jitnn.plan.cache.small` | `1024` | small compiled plans kept (at most `jitnn.plan.cache.smallBytes` of buffers, such as the data-dependent steps of a detector's post-processing), apart from `jitnn.plan.cache`: recompiling them costs more than keeping them |
+| `jitnn.plan.cache.smallBytes` | `1048576` (1 MB) | bytes of intermediates, inputs and weights up to which a plan counts as small for `jitnn.plan.cache.small` |
 | `jitnn.plan.idleBytes` | `67108864` (64 MiB) | a plan holding at least this much intermediate memory is closed after `jitnn.plan.idleExecutions` executions without it, and recompiled if needed again |
 | `jitnn.plan.idleExecutions` | `256` | executions of other plans before an idle large plan is closed (checked every 32) |
 | `jitnn.plan.carry` | `true` | an input that is an output of the same plan's previous execution (a gradient accumulated without `zeroGrad`) is copied on the device instead of round-tripping through the host; the plan recompiles once when this is first seen |

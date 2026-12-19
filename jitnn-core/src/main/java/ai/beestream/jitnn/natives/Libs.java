@@ -58,6 +58,12 @@ public final class Libs {
         if (lib == Lib.CUDNN && (function.equals("convFused") || function.equals("convFusedHalf"))) {
             return Cuda.probeConvFused(function.equals("convFusedHalf"));
         }
+        if (lib == Lib.CUDNN && (function.equals("softmax") || function.equals("softmaxPadded"))) {
+            // a small and a large width of the class: the failure depends on the width
+            boolean pow2 = function.equals("softmax");
+            String small = Cuda.probeSoftmaxMasked(pow2 ? 8 : 5);
+            return small != null ? small : Cuda.probeSoftmaxMasked(pow2 ? 8192 : 1000);
+        }
         if (lib == Lib.CUDNN && (function.equals("convNhwc") || function.equals("convNhwcHalf"))) {
             return Cuda.probeConvLast(function.equals("convNhwcHalf"));
         }
@@ -674,10 +680,18 @@ public final class Libs {
         }
     }
 
-    /** y = softmax(x) over the rows of x [rows, cols] (not the log form). */
+    /**
+     * y = softmax(x) over the rows of x [rows, cols] (not the log form). cuDNN 9.24 (RTX 5090) gives a
+     * row whose largest value is -Float.MAX_VALUE (finfo.min over every key: a fully masked row)
+     * weights of 1 over the next power of two above cols, not 1 / cols, for widths that are not powers
+     * of two (wrong at the widths 3 to 129 measured, right at 1000 and above). Such widths
+     * ("softmaxPadded") and powers of two ("softmax") each take cuDNN only where its probe of such rows
+     * passes ({@link Cuda#probeSoftmaxMasked}).
+     */
     public static boolean softmax(Emitter e, FloatArray x, FloatArray y, int rows, int cols) {
-        if (Native.use("softmax", Lib.CUDNN)) {
-            Cuda.softmax(e, x, y, rows, cols);
+        String fn = Integer.bitCount(cols) == 1 ? "softmax" : "softmaxPadded";
+        if (Native.use(fn, Lib.CUDNN)) {
+            Cuda.softmax(e, fn, x, y, rows, cols);
             return true;
         }
         if (exact(x, (long) rows * cols) && exact(y, (long) rows * cols) && Native.use("softmax", Lib.MLX)) {

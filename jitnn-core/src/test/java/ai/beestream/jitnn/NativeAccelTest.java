@@ -158,6 +158,17 @@ class NativeAccelTest {
     void softmax() {
         same("softmax 64 x 1000", () -> Tensor.uniform(40, -4, 4, 64, 1000).softmax(), 1e-5, 1e-6);
         same("softmax 512 x 37", () -> Tensor.uniform(41, -4, 4, 512, 37).softmax(), 1e-5, 1e-6);
+        // fully masked rows (every value finfo.min: 1 / cols each) next to partially masked ones, at widths
+        // that are and are not powers of two (cuDNN 9.24 gave 1/8 for a fully masked row of 5)
+        for (int cols : new int[] { 5, 8, 37, 100 }) {
+            float[] x = new float[4 * cols];
+            java.util.Arrays.fill(x, -Float.MAX_VALUE);
+            for (int c = 0; c < cols; c += 2) {
+                x[2 * cols + c] = 0.1f * c;
+            }
+            x[4 * cols - 1] = 1f;
+            same("softmax, masked rows of " + cols, () -> Tensor.of(x, 4, cols).softmax(), 1e-5, 1e-6);
+        }
     }
 
     @Test

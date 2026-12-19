@@ -569,6 +569,9 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     @Override
     public NDArray resize(int width, int height, int interpolation) {
+        if (interpolation == 1) {
+            return resizeBilinearLikePyTorch(width, height);
+        }
         // DJL images are HWC (or NHWC): resize through NCHW
         Tensor x = t();
         boolean batched = x.rank() == 4;
@@ -732,7 +735,8 @@ final class JitnnNDArrayEx implements NDArrayEx {
             parts[i + 1] = of(arrays.get(i));
         }
         int ax = axis < 0 ? axis + t().rank() + 1 : axis;
-        return array.wrap(Tensor.stack(ax, parts), array.getDataType());
+        Tensor host = joinOnHost(ax, parts, true);
+        return array.wrap(host != null ? host : Tensor.stack(ax, parts), array.getDataType());
     }
 
     @Override
@@ -747,7 +751,75 @@ final class JitnnNDArrayEx implements NDArrayEx {
             parts[i + 1] = of(arrays.get(i));
         }
         int ax = axis < 0 ? axis + t().rank() : axis;
-        return array.wrap(Tensor.cat(ax, parts), array.getDataType());
+        Tensor host = joinOnHost(ax, parts, false);
+        return array.wrap(host != null ? host : Tensor.cat(ax, parts), array.getDataType());
+    }
+
+    /** Joins of host data up to this many elements are done on the host ({@link #joinOnHost}). */
+    static final int HOST_JOIN_MAX = 1 << 16;
+
+    /**
+     * {@code parts} stacked or concatenated along {@code ax} on the host, or null (trace it) when a part is not plain
+     * host data (pending, on a device, persistent, a view, tracking gradients), the shapes do not fit, or the result
+     * is large. DJL's batchifiers pad and stack a translator's host inputs (token ids of different lengths) with
+     * these operators; traced, the plan's key held every part's length, so each batch compiled and cached a plan of
+     * its own (with its TornadoVM task graphs and device buffers), and the model's plan when the trace reached it.
+     * On the host the result is host data of one shape: the same values, copied.
+     */
+    static Tensor joinOnHost(int ax, Tensor[] parts, boolean stack) {
+        int[] first = parts[0].shape().dims();
+        long total = 0;
+        for (Tensor p : parts) {
+            ai.beestream.jitnn.engine.Storage s = p.storage();
+            if (!s.isHostValid() || s.isPersistent() || s.dtype() != ai.beestream.jitnn.DType.F32 || s.numel() != p.numel() || p.requiresGrad()) {
+                return null;
+            }
+            int[] d = p.shape().dims();
+            if (d.length != first.length) {
+                return null;
+            }
+            for (int i = 0; i < d.length; i++) {
+                if (d[i] != first[i] && (stack || i != ax)) {
+                    return null;
+                }
+            }
+            total += p.numel();
+        }
+        if (total > HOST_JOIN_MAX || ax < 0 || ax > first.length - (stack ? 0 : 1)) {
+            return null;
+        }
+        int[] dims;
+        if (stack) {
+            dims = new int[first.length + 1];
+            for (int i = 0, j = 0; i < dims.length; i++) {
+                dims[i] = i == ax ? parts.length : first[j++];
+            }
+        } else {
+            dims = first.clone();
+            dims[ax] = 0;
+            for (Tensor p : parts) {
+                dims[ax] += p.shape().dims()[ax];
+            }
+        }
+        int outer = 1;
+        for (int i = 0; i < ax; i++) {
+            outer *= first[i];
+        }
+        float[][] data = new float[parts.length][];
+        for (int k = 0; k < parts.length; k++) {
+            int n = parts[k].numel();
+            data[k] = n == 0 ? new float[0] : java.util.Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) parts[k].storage().host()).toHeapArray(), n);
+        }
+        float[] out = new float[(int) total];
+        int pos = 0;
+        for (int o = 0; o < outer; o++) {
+            for (int k = 0; k < parts.length; k++) {
+                int inner = outer == 0 ? 0 : data[k].length / outer;
+                System.arraycopy(data[k], o * inner, out, pos, inner);
+                pos += inner;
+            }
+        }
+        return Tensor.of(out, dims);
     }
 
     // Multibox (SSD) operators, with MXNet's semantics, computed on the host.
@@ -1005,5 +1077,146 @@ final class JitnnNDArrayEx implements NDArrayEx {
     @Override
     public NDArray getArray() {
         return array;
+    }
+
+    /**
+     * DJL's bilinear resize as its PyTorch engine computes it (DJL 0.38, PyTorch 2.7.1): the image goes
+     * to float32, is interpolated with PyTorch's antialiased bilinear weights (a triangle filter
+     * stretched by the scale when downscaling; plain bilinear with half-pixel centres when upscaling),
+     * and is cast back to its own type (uint8 images truncate). Separable, recorded on the device as two
+     * matrix products with dense tap matrices: the image as NCHW times the column taps transposed, then
+     * the row taps times that. The tap matrices are persistent and cached per (input size, output size).
+     */
+    private NDArray resizeBilinearLikePyTorch(int width, int height) {
+        int[] d = JitnnNDArray.dims(array.getShape());
+        boolean batched = d.length == 4;
+        Taps columns = taps(d[batched ? 2 : 1], width);
+        Taps rows = taps(d[batched ? 1 : 0], height);
+        try {
+            return resizeBilinearLikePyTorch(width, height, columns.matrix, rows.matrix);
+        } finally {
+            columns.users.decrementAndGet();
+            rows.users.decrementAndGet();
+        }
+    }
+
+    private NDArray resizeBilinearLikePyTorch(int width, int height, Tensor columnTaps, Tensor rowTaps) {
+        Tensor x = t();
+        boolean batched = x.rank() == 4;
+        int[] d = x.shape().dims();
+        int n = batched ? d[0] : 1;
+        int h = d[batched ? 1 : 0], w = d[batched ? 2 : 1], c = d[batched ? 3 : 2];
+        Tensor nchw = (batched ? x : x.reshape(1, h, w, c)).permute(0, 3, 1, 2);
+        // columns: [n*c*h, w] x [width, w]^T -> [n*c*h, width]
+        Tensor cols = nchw.reshape(n * c * h, w).matmul(columnTaps, false, true);
+        // rows: [height, h] x [n*c, h, width] -> [n*c, height, width]
+        Tensor rows = rowTaps.matmul(cols.reshape(n * c, h, width));
+        Tensor y = rows.reshape(n, c, height, width).permute(0, 2, 3, 1);
+        if (!batched) {
+            y = y.reshape(height, width, c);
+        }
+        DataType type = array.getDataType();
+        // the cast back to an integer type truncates
+        if (!type.isFloating()) {
+            y = y.trunc();
+        }
+        // run the resize now, so the trace that follows (the model) starts from a tensor of the target
+        // shape: the source size varies per image and would otherwise give every size its own model plan.
+        // The result is fetched, as the next image of this size runs the same plan over the same buffers,
+        // and what is recorded for earlier images is left to the model's trace
+        ai.beestream.jitnn.engine.Engine.syncApart(y);
+        return array.wrap(y, type);
+    }
+
+    /** A cached tap matrix and how many resizes are using it. */
+    private static final class Taps {
+        final Tensor matrix;
+        final java.util.concurrent.atomic.AtomicInteger users = new java.util.concurrent.atomic.AtomicInteger();
+
+        Taps(Tensor matrix) {
+            this.matrix = matrix;
+        }
+    }
+
+    /** Tap matrices kept, and their bytes (the two used last are always kept). The count is not final so that tests can lower it. */
+    static volatile int TAPS_MAX = 256;
+    private static final long TAPS_BYTES = 64L << 20;
+
+    /** The tap matrices by (input size, output size), the least recently used first; guarded by itself. */
+    private static final Map<Long, Taps> AA_MATRICES = new java.util.LinkedHashMap<>(16, 0.75f, true);
+
+    /**
+     * The dense [outSize, inSize] matrix of {@link #aaWeights} taps, persistent on the device, cached. The
+     * caller gives it back by counting {@code users} down once its resize has run.
+     */
+    private static Taps taps(int inSize, int outSize) {
+        synchronized (AA_MATRICES) {
+            // releasing runs what this thread has recorded, so it waits for a resize with nothing recorded
+            if (ai.beestream.jitnn.engine.Engine.pending() == 0) {
+                evictTaps();
+            }
+            Taps t = AA_MATRICES.computeIfAbsent(((long) inSize << 32) | outSize, k -> new Taps(aaMatrix(inSize, outSize)));
+            t.users.incrementAndGet();
+            return t;
+        }
+    }
+
+    /** Releases the least recently used matrices over the bounds, so that their plans can be bound to new ones when the size comes back. */
+    private static void evictTaps() {
+        long bytes = 0;
+        for (Taps t : AA_MATRICES.values()) {
+            bytes += 4L * t.matrix.numel();
+        }
+        var it = AA_MATRICES.values().iterator();
+        for (int left = AA_MATRICES.size(); left > 2 && (left > TAPS_MAX || bytes > TAPS_BYTES) && it.hasNext();) {
+            Taps t = it.next();
+            if (t.users.get() == 0) {
+                it.remove();
+                left--;
+                bytes -= 4L * t.matrix.numel();
+                t.matrix.release();
+            }
+        }
+    }
+
+    private static Tensor aaMatrix(int inSize, int outSize) {
+        Object[] taps = aaWeights(inSize, outSize);
+        int[] start = (int[]) taps[0], len = (int[]) taps[1];
+        double[][] ws = (double[][]) taps[2];
+        float[] m = new float[outSize * inSize];
+        for (int i = 0; i < outSize; i++) {
+            for (int j = 0; j < len[i]; j++) {
+                m[i * inSize + start[i] + j] = (float) ws[i][j];
+            }
+        }
+        return Tensor.persistent(Tensor.of(m, outSize, inSize));
+    }
+
+    /** PyTorch's antialiased bilinear taps (aten UpSampleKernel, _compute_indices_weights_aa) for one axis. */
+    private static Object[] aaWeights(int inSize, int outSize) {
+        double scale = (double) inSize / outSize;
+        double support = scale >= 1.0 ? scale : 1.0;
+        double invscale = scale >= 1.0 ? 1.0 / scale : 1.0;
+        int[] start = new int[outSize], len = new int[outSize];
+        double[][] w = new double[outSize][];
+        for (int i = 0; i < outSize; i++) {
+            double center = scale * (i + 0.5);
+            int xmin = Math.max((int) (center - support + 0.5), 0);
+            int xsize = Math.min((int) (center + support + 0.5), inSize) - xmin;
+            double[] ws = new double[xsize];
+            double total = 0;
+            for (int j = 0; j < xsize; j++) {
+                double x = Math.abs((j + xmin - center + 0.5) * invscale);
+                ws[j] = x < 1.0 ? 1.0 - x : 0.0;
+                total += ws[j];
+            }
+            for (int j = 0; j < xsize; j++) {
+                ws[j] = total != 0 ? ws[j] / total : 0;
+            }
+            start[i] = xmin;
+            len[i] = xsize;
+            w[i] = ws;
+        }
+        return new Object[] { start, len, w };
     }
 }
