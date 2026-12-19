@@ -1,17 +1,36 @@
-# Releases jitNN: run it from the Actions tab (Release > Run workflow) with a version such as
-# 0.1.0. It sets every module to that version, builds and tests on the reference and CPU
-# backends, commits the version change on its own and tags that commit v<version> (main keeps its
-# -SNAPSHOT version), publishes the modules and jitnn-bom to GitHub Packages, and creates a GitHub
-# Release with one jar, jitnn-<version>.jar (every module), and the Javadoc attached. With "dry run" ticked it stops after
-# building, testing and collecting the files; with "packages" unticked it skips GitHub Packages.
+# Releases jitNN from main: run it from the Actions tab (Release > Run workflow). develop, and main
+# once develop is merged into it, carry the next version with -dev, such as 0.2.0-dev; by default
+# the run releases that version without -dev (0.2.0), and "version" picks another, such as 0.1.1 or
+# 0.2.0-rc.1. It sets every module to that version, builds and tests on the reference and CPU
+# backends, commits the version change on its own and tags that commit v<version>, publishes the
+# modules, jitnn-parent and jitnn-bom to Maven Central and GitHub Packages, and creates a GitHub
+# Release with one jar, jitnn-<version>.jar (every module), and the Javadoc attached. Last, it moves
+# develop to the next development version, pushed straight to develop: by default the next minor
+# version with -dev (0.2.0 -> 0.3.0-dev), or "next version". develop only moves forward, so
+# releasing 0.1.1 leaves it at 0.2.0-dev, and a pre-release such as 0.2.0-rc.1 leaves it alone.
+# With "dry run" ticked it stops after building, testing, signing and collecting the files; with
+# "packages" unticked it skips GitHub Packages.
+#
+# "central" picks what happens on Maven Central (docs/RELEASING.md):
+#   publish   upload, wait for Central's checks, publish (permanent: a version cannot be replaced)
+#   validate  upload and wait for Central's checks only, then stop: nothing is tagged or published
+#             anywhere; drop the deployment at https://central.sonatype.com/publishing/deployments
+#   skip      leave Maven Central out
+# It needs the secrets MAVEN_CENTRAL_USERNAME and MAVEN_CENTRAL_PASSWORD (a Central Portal user
+# token), MAVEN_GPG_PRIVATE_KEY (an ASCII-armoured secret key whose public key is on
+# keyserver.ubuntu.com or keys.openpgp.org) and MAVEN_GPG_PASSPHRASE.
 name: Release
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, for example 0.1.0 (no leading v)"
-        required: true
+        description: "Version to release, such as 0.2.0 or 0.2.0-rc.1 (no leading v). Empty: main's version without -dev"
+        required: false
+        type: string
+      next_version:
+        description: "Version develop moves to afterwards, such as 0.3.0-dev. Empty: the next minor version with -dev"
+        required: false
         type: string
       dry_run:
         description: "Build, test and package only: no tag, packages or release"
@@ -21,6 +40,11 @@ on:
         description: "Publish the modules and jitnn-bom to GitHub Packages"
         type: boolean
         default: true
+      central:
+        description: "Maven Central: publish, validate (upload and check only, then stop), or skip"
+        type: choice
+        options: [publish, validate, skip]
+        default: publish
 
 permissions:
   contents: write
@@ -34,20 +58,43 @@ jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version }}
+      VERSION_INPUT: ${{ inputs.version }}
+      NEXT_VERSION_INPUT: ${{ inputs.next_version }}
+      # true when this run publishes: tags, GitHub Packages, the GitHub Release, develop's next version
+      PUBLISH: ${{ !inputs.dry_run && inputs.central != 'validate' }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
 
-      - name: Check the version
+      # sets VERSION (to release), CURRENT_VERSION (main's) and NEXT_VERSION (develop's next; empty: none)
+      - name: Work out the versions
         run: |
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || [[ "$VERSION" == *SNAPSHOT* ]]; then
-            echo "::error::'$VERSION' is not a release version such as 0.1.0 or 0.2.0-rc.1"; exit 1
+          bash scripts/ci/release-versions.sh "$VERSION_INPUT" "$NEXT_VERSION_INPUT" > "$RUNNER_TEMP/versions"
+          tee -a "$GITHUB_ENV" < "$RUNNER_TEMP/versions"
+
+      - name: Check the Maven Central secrets
+        if: ${{ inputs.central != 'skip' }}
+        env:
+          CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          GPG_KEY: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          missing=()
+          [ -n "$GPG_KEY" ] || missing+=(MAVEN_GPG_PRIVATE_KEY)
+          [ -n "$GPG_PASSPHRASE" ] || missing+=(MAVEN_GPG_PASSPHRASE)
+          if [ "$DRY_RUN" != true ]; then
+            [ -n "$CENTRAL_USERNAME" ] || missing+=(MAVEN_CENTRAL_USERNAME)
+            [ -n "$CENTRAL_PASSWORD" ] || missing+=(MAVEN_CENTRAL_PASSWORD)
           fi
-          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
-            echo "::error::tag v$VERSION already exists"; exit 1
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::missing secrets for Maven Central: ${missing[*]} (or run with central: skip)"; exit 1
+          fi
+          if curl -sf -o /dev/null "https://repo1.maven.org/maven2/ai/beestream/jitnn-core/$VERSION/jitnn-core-$VERSION.pom"; then
+            echo "::error::jitnn $VERSION is already on Maven Central"; exit 1
           fi
 
       - uses: actions/setup-java@v4
@@ -56,6 +103,8 @@ jobs:
           java-version: "25"
           cache: maven
           server-id: github
+          # imports the signing key (nothing when the secret is empty)
+          gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
 
       - name: Set the version
         run: ./mvnw -B -q -Pllm versions:set -DnewVersion="$VERSION" -DgenerateBackupPoms=false -DprocessAllModules=true
@@ -68,14 +117,44 @@ jobs:
           bash docs/build-javadoc.sh "$RUNNER_TEMP/apidocs"
           (cd "$RUNNER_TEMP/apidocs" && zip -qr "$RUNNER_TEMP/jitnn-$VERSION-javadoc.zip" .)
 
+      - name: Sign the release files (dry run)
+        if: ${{ inputs.dry_run && inputs.central != 'skip' }}
+        run: ./mvnw -B -Pcentral -DskipTests verify
+        env:
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+
+      - name: Publish to Maven Central
+        if: ${{ !inputs.dry_run && inputs.central != 'skip' }}
+        run: |
+          cat > "$RUNNER_TEMP/central-settings.xml" <<'EOF'
+          <settings>
+            <servers>
+              <server>
+                <id>central</id>
+                <username>${env.MAVEN_CENTRAL_USERNAME}</username>
+                <password>${env.MAVEN_CENTRAL_PASSWORD}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+          ./mvnw -B -s "$RUNNER_TEMP/central-settings.xml" -Pcentral -DskipTests deploy \
+            -Djitnn.central.autoPublish=${{ inputs.central == 'publish' }} -Djitnn.central.waitUntil=validated
+          if [ "${{ inputs.central }}" = validate ]; then
+            echo "::notice::jitnn $VERSION passed Central's checks and waits unpublished: drop it at https://central.sonatype.com/publishing/deployments"
+          fi
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+
       - name: Publish to GitHub Packages
-        if: ${{ !inputs.dry_run && inputs.packages }}
+        if: ${{ env.PUBLISH == 'true' && inputs.packages }}
         run: ./mvnw -B -DskipTests deploy -DaltDeploymentRepository=github::https://maven.pkg.github.com/${{ github.repository }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Tag the release
-        if: ${{ !inputs.dry_run }}
+        if: ${{ env.PUBLISH == 'true' }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -86,18 +165,49 @@ jobs:
       - name: Collect the release files
         run: |
           mkdir -p "$RUNNER_TEMP/assets"
+          # the one jar: every module, and TornadoVM with every backend (runs with java alone, no TornadoVM SDK)
           cp "jitnn-all/target/jitnn-$VERSION.jar" "$RUNNER_TEMP/assets/"
           cp "$RUNNER_TEMP/jitnn-$VERSION-javadoc.zip" "$RUNNER_TEMP/assets/"
           ls -l "$RUNNER_TEMP/assets"
-          # the one jar must keep every module's service registrations
-          for f in ai.beestream.jitnn.engine.TracePass ai.beestream.jitnn.engine.LibraryProbe ai.djl.engine.EngineProvider; do
-            unzip -p "$RUNNER_TEMP/assets/jitnn-$VERSION.jar" "META-INF/services/$f" | grep -q . || { echo "::error::$f missing from the one jar"; exit 1; }
+          # it must keep every module's service registrations, TornadoVM's drivers and the library modules'
+          # (cuBLAS, cuDNN, MLX, ...)
+          jar="$RUNNER_TEMP/assets/jitnn-$VERSION.jar"
+          for f in ai.beestream.jitnn.engine.TracePass ai.beestream.jitnn.engine.LibraryProbe ai.djl.engine.EngineProvider \
+                   uk.ac.manchester.tornado.runtime.TornadoBackendProvider uk.ac.manchester.tornado.runtime.library.spi.TornadoLibraryProvider; do
+            unzip -p "$jar" "META-INF/services/$f" | grep -q . || { echo "::error::$f missing from jitnn-$VERSION.jar"; exit 1; }
+          done
+          # and every driver: Metal, CUDA, HIP and OpenCL
+          for d in metal.MetalTornadoDriverProvider cuda.CUDATornadoDriverProvider hip.HIPTornadoDriverProvider opencl.OCLTornadoDriverProvider; do
+            unzip -p "$jar" META-INF/services/uk.ac.manchester.tornado.runtime.TornadoBackendProvider | grep -qx "uk.ac.manchester.tornado.drivers.$d" \
+              || { echo "::error::the $d driver is missing from jitnn-$VERSION.jar"; exit 1; }
           done
 
       - name: Create the GitHub Release
-        if: ${{ !inputs.dry_run }}
+        if: ${{ env.PUBLISH == 'true' }}
         run: |
           gh release create "v$VERSION" "$RUNNER_TEMP"/assets/* --verify-tag --title "jitNN $VERSION" --generate-notes \
             $([[ "$VERSION" == *-* ]] && echo --prerelease)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Like TornadoVM's release: develop moves to the next version straight away (main gets it when
+      # develop is next merged into it). The release is done by now, so a failure here only warns.
+      - name: Move develop to the next development version
+        if: ${{ env.PUBLISH == 'true' && env.NEXT_VERSION != '' }}
+        run: |
+          for _ in 1 2 3; do
+            git fetch -q origin develop
+            git checkout -q -B develop origin/develop
+            dev=$(awk '/<artifactId>jitnn-parent<\/artifactId>/ {p=1; next} p && /<version>/ {gsub(/.*<version>|<\/version>.*/, ""); print; exit}' pom.xml)
+            # only forward: X.Y.Z of the next version above develop's
+            if [ "${NEXT_VERSION%-dev}" = "${dev%%-*}" ] || [ "$(printf '%s\n%s\n' "${dev%%-*}" "${NEXT_VERSION%-dev}" | sort -V | tail -1)" = "${dev%%-*}" ]; then
+              echo "::notice::develop stays at $dev: it is not below $NEXT_VERSION"; exit 0
+            fi
+            ./mvnw -B -q -Pllm versions:set -DnewVersion="$NEXT_VERSION" -DgenerateBackupPoms=false -DprocessAllModules=true
+            git commit -qam "Start $NEXT_VERSION after releasing $VERSION"
+            if git push -q origin develop; then
+              echo "::notice::develop moved from $dev to $NEXT_VERSION"; exit 0
+            fi
+            sleep 10   # develop moved meanwhile: try again on top of it
+          done
+          echo "::warning::could not push $NEXT_VERSION to develop: run ./mvnw -Pllm versions:set -DnewVersion=$NEXT_VERSION -DgenerateBackupPoms=false -DprocessAllModules=true on develop"
