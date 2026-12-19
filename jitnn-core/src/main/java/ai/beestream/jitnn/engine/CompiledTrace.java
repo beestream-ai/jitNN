@@ -66,6 +66,11 @@ final class CompiledTrace {
     int[] carry;
     /** Per input slot, the intermediate slot of the previous execution it was seen to read (-1: none); null when none was seen. */
     int[] seenCarry;
+    /**
+     * Per slot: an intermediate the plan copies to its host array at the end of every execution (requested
+     * when it was compiled), so it is host-valid once the plan has run; null when there is none.
+     */
+    boolean[] toHost;
 
     /** "graph.task" keys of the profiler log and the operator each task belongs to (profiling only). */
     java.util.Map<String, String> taskLabels;

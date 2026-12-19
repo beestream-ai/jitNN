@@ -219,12 +219,15 @@ final class PlanRunner {
                 if (previous.dropped) {
                     // released by the user: nothing to keep
                 } else if (previous.hostValid) {
-                    // Keep the host copy the user may still read: detach it from the plan's array,
-                    // into a pooled array that returns when the tensor is released or collected.
-                    TornadoNativeArray own = HostPool.take(previous.dtype, previous.numel);
-                    copy((TornadoNativeArray) previous.array, own);
-                    previous.array = own;
-                    previous.lease = HostPool.lease(previous, own);
+                    if (previous.array == ct.arrays[i]) {
+                        // Keep the host copy the user may still read: detach it from the plan's array,
+                        // into a pooled array that returns when the tensor is released or collected.
+                        TornadoNativeArray own = HostPool.take(previous.dtype, previous.numel);
+                        copy((TornadoNativeArray) previous.array, own);
+                        previous.array = own;
+                        previous.lease = HostPool.lease(previous, own);
+                    }
+                    // else detached when its execution ended (an output copied by the execution)
                 } else {
                     previous.stale = true;
                 }
@@ -331,7 +334,19 @@ final class PlanRunner {
             } else if (ct.kinds[i] == CompiledTrace.INTERMEDIATE) {
                 s.boundTrace = ct;
                 s.boundExec = ct.executions;
-                s.hostValid = false;
+                // copied to the host by the execution itself (PlanCompiler: requested outputs)
+                s.hostValid = ct.toHost != null && ct.toHost[i];
+                if (s.hostValid) {
+                    transfers[6]++;
+                    transfers[7] += s.numel;
+                    // Detached now, under the lock, before the output is returned: readers take its host
+                    // array without the lock (Tensor.toFloatArray), and another thread's replay of this plan
+                    // writes the plan's array during its execution, with the lock released.
+                    TornadoNativeArray own = HostPool.take(s.dtype, s.numel);
+                    copy((TornadoNativeArray) ct.arrays[i], own);
+                    s.array = own;
+                    s.lease = HostPool.lease(s, own);
+                }
                 // A recycled buffer holds a later tensor's data now.
                 s.stale = ct.recyclable != null && ct.recyclable[i];
             }
@@ -409,6 +424,15 @@ final class PlanRunner {
                 }
                 if (s.version == version && s.writer == null && s.array == to && !s.hostValid) {
                     s.hostValid = true;
+                    if (!s.persistent && to == ct.arrays[indexOf(ct, s)]) {
+                        // Detached under the lock, as an output copied by its execution (execute): readers
+                        // take the host array without the lock, and another thread's replay of this plan
+                        // writes the plan's array (its execution, or its own fetch) with the lock released.
+                        TornadoNativeArray own = HostPool.take(s.dtype, s.numel);
+                        copy(to, own);
+                        s.array = own;
+                        s.lease = HostPool.lease(s, own);
+                    }
                     return;
                 }
                 if (s.hostValid) {

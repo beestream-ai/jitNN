@@ -51,6 +51,7 @@ with `-Djitnn.docs.write=true` to rewrite them).
 | `jitnn.plan.idleBytes` | `67108864` (64 MiB) | a plan holding at least this much intermediate memory is closed after `jitnn.plan.idleExecutions` executions without it, and recompiled if needed again |
 | `jitnn.plan.idleExecutions` | `256` | executions of other plans before an idle large plan is closed (checked every 32) |
 | `jitnn.plan.carry` | `true` | an input that is an output of the same plan's previous execution (a gradient accumulated without `zeroGrad`) is copied on the device instead of round-tripping through the host; the plan recompiles once when this is first seen |
+| `jitnn.plan.results` | `true` | the outputs requested at the sync that compiles a plan are copied to the host at the end of the plan's execution itself, instead of by a separate transfer and wait after it |
 | `jitnn.plan.memo` | `true` | a trace recorded again with the same operations, shapes and weights replays its last plan without rewriting the trace or building its key, once that plan has run twice; not for traces with a large host input |
 | `jitnn.promoteInputBytes` | `16777216` (16 MiB) | a host input at least this large that a later execution reads again becomes persistent device storage |
 | `jitnn.cudaGraph` | `true` | on CUDA, capture each plan as a CUDA graph and replay it |
@@ -173,6 +174,7 @@ except where the table says otherwise.
 | Condition | Kernel |
 |---|---|
 | a vendor library is enabled and takes the product | cuBLAS or MLX (see [NATIVE.md](NATIVE.md)) |
+| one row (M = 1, batch-one inference) and B stored [N, K] (a linear layer's weight) | `gemv`: one work-group of 64 threads per output, which stride over K and sum in local memory; the epilogue in the same kernel |
 | Metal, M and N multiples of 8, output at least 64x64 and K at least 16 | `gemmSimdgroup`: simdgroup 8x8 matrix units, 64x64 per 128 threads; the bias/ReLU epilogue is a second kernel |
 | output at least 64x64 but too few 64x64 tiles to fill the GPU | `gemm64SplitK`: K split into slices (up to `jitnn.splitK.groups` work-groups, at least 64 of K each), summed in order with the epilogue |
 | the device's tuning table has an entry for the shape, or for its class (ceiling log2 of M, N and K, and the transposes) | that variant |

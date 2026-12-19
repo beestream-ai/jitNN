@@ -306,6 +306,9 @@ public final class JitnnConfig {
     /** {@code jitnn.plan.carry}. */
     public static final Option<Boolean> PLAN_CARRY = bool("jitnn.plan.carry", true, RUNTIME, "`true`", "an input that is an output of the same plan's previous execution (a gradient accumulated without `zeroGrad`) is copied on the device instead of round-tripping through the host; the plan recompiles once when this is first seen");
 
+    /** {@code jitnn.plan.results}. */
+    public static final Option<Boolean> PLAN_RESULTS = bool("jitnn.plan.results", true, RUNTIME, "`true`", "the outputs requested at the sync that compiles a plan are copied to the host at the end of the plan's execution itself, instead of by a separate transfer and wait after it");
+
     /** {@code jitnn.plan.memo}. */
     public static final Option<Boolean> PLAN_MEMO = bool("jitnn.plan.memo", true, RUNTIME, "`true`", "a trace recorded again with the same operations, shapes and weights replays its last plan without rewriting the trace or building its key, once that plan has run twice; not for traces with a large host input");
 

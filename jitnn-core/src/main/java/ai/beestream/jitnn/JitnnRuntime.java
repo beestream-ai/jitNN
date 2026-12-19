@@ -165,7 +165,8 @@ public final class JitnnRuntime {
     /**
      * Host-device traffic of this JVM's plans so far: {@code [fetches to the host, elements
      * fetched, re-uploads of persistent storages written by another plan, elements re-uploaded,
-     * input copies, elements copied]}.
+     * input copies, elements copied, outputs copied to the host within a plan's execution (no
+     * separate fetch), their elements]}.
      */
     public static long[] transferStats() {
         return Engine.transferStats();

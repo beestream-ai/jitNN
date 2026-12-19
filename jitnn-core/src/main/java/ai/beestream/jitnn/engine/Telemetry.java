@@ -214,9 +214,10 @@ final class Telemetry {
     /**
      * Host-device traffic the executor causes: [persistent or output fetches to the host,
      * their elements, persistent re-uploads (a storage written by another plan), their elements,
-     * input copies, their elements].
+     * input copies, their elements, outputs copied to the host by the plan's execution itself, their
+     * elements]. The first pair counts separate fetches only.
      */
-    static final long[] transfers = new long[6];
+    static final long[] transfers = new long[8];
 
     /**
      * Bytes an operator reads and writes at least: its input and output tensors, once each (a

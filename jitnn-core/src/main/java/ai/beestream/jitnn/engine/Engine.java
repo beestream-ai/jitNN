@@ -539,10 +539,10 @@ public final class Engine {
     /**
      * Host-device traffic of this JVM's plans so far: [fetches to the host, elements fetched,
      * re-uploads of persistent storages written by another plan, elements re-uploaded, input
-     * copies, elements copied].
+     * copies, elements copied, outputs copied to the host within a plan's execution, their elements].
      */
     public static long[] transferStats() {
-        return TornadoExecutor.isLoaded() ? Telemetry.transferStats() : new long[6];
+        return TornadoExecutor.isLoaded() ? Telemetry.transferStats() : new long[8];
     }
 
     /** Closes every cached compiled plan, first saving persistent storages to the host. */

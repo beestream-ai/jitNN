@@ -551,11 +551,26 @@ public final class MatMul implements Op {
      * otherwise, and the 16x16 tiled kernel for small or thin products. {@code -Djitnn.gemm=}
      * {@code auto|simdgroup|128|64|16} overrides the choice.
      */
+    /**
+     * Whether an FP32 product of {@code m} rows runs as {@link GemmKernels#gemv}: with {@code jitnn.gemm=auto}, one
+     * row (batch-one inference) and B stored [N, K] (a linear layer's weight), whose rows the threads read in order.
+     * Never for an empty product (N = 0 or K = 0): the kernel's launch and its g / N assume N, K > 0.
+     */
+    static boolean gemv(String variant, int m, int n, int k, int tb) {
+        return variant.equals("auto") && m == 1 && n > 0 && k > 0 && tb != 0;
+    }
+
     static void emitGemm(Emitter e, FloatArray a, FloatArray b, FloatArray c, FloatArray bias, int m, int n, int k, int ta, int tb, int epilogue) {
         if (ai.beestream.jitnn.natives.Libs.gemm(e, a, b, c, bias, m, n, k, ta, tb, epilogue)) {
             return;
         }
         String variant = JitnnConfig.current().get(JitnnConfig.GEMM);
+        if (gemv(variant, m, n, k, tb)) {
+            // batch one: one work-group per output instead of ceil(N / 16) tiles with one busy row
+            FloatArray biasArg = bias != null ? bias : e.dummyF32();
+            e.task(Emitter.blocks1D(m * n, GemmKernels.GEMV_THREADS), (g, id) -> g.task(id, GemmKernels::gemv, e.context(), a, b, c, biasArg, m, n, k, ta, epilogue));
+            return;
+        }
         boolean big = (long) m * n >= 64L * 64 && k >= 16;
         if (variant.equals("auto") && !e.isMetal()) {
             // the device's tuning table, measured offline per shape class (Tuning), else the rules
