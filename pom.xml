@@ -14,18 +14,25 @@
   See the License for the specific language governing permissions and
   limitations under the License.
 -->
-<project xmlns="http://maven.apache.org/POM/4.0.0"
+<project child.project.url.inherit.append.path="false"
+         xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>ai.beestream</groupId>
     <artifactId>jitnn-parent</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.3.0-dev</version>
     <packaging>pom</packaging>
 
     <name>jitNN</name>
     <description>A machine-learning and deep-learning library for the JVM with every operator written as a TornadoVM kernel</description>
+
+    <url>https://github.com/beestream-ai/jitNN</url>
+    <organization>
+        <name>Beestream Ltd.</name>
+        <url>https://beestream.ai</url>
+    </organization>
 
     <licenses>
         <license>
@@ -34,6 +41,29 @@
             <distribution>repo</distribution>
         </license>
     </licenses>
+
+    <developers>
+        <developer>
+            <id>beestream</id>
+            <name>Beestream Ltd.</name>
+            <email>info@beestream.ai</email>
+            <organization>Beestream Ltd.</organization>
+            <organizationUrl>https://beestream.ai</organizationUrl>
+        </developer>
+    </developers>
+
+    <scm child.scm.connection.inherit.append.path="false"
+         child.scm.developerConnection.inherit.append.path="false"
+         child.scm.url.inherit.append.path="false">
+        <connection>scm:git:https://github.com/beestream-ai/jitNN.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/beestream-ai/jitNN.git</developerConnection>
+        <url>https://github.com/beestream-ai/jitNN</url>
+    </scm>
+
+    <issueManagement>
+        <system>GitHub</system>
+        <url>https://github.com/beestream-ai/jitNN/issues</url>
+    </issueManagement>
 
     <modules>
         <module>jitnn-core</module>
@@ -59,13 +89,21 @@
         <junit.version>5.10.1</junit.version>
         <djl.version>0.40.0</djl.version>
         <!-- reproducible jars: a fixed timestamp in every archive entry -->
-        <project.build.outputTimestamp>2026-11-08T00:00:00Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-17T15:13:49Z</project.build.outputTimestamp>
         <!-- Device for accelerator tests, as <driver>:<device> listed by the tornado devices command. -->
         <jitnn.test.device>0:0</jitnn.test.device>
         <jitnn.test.verbose>false</jitnn.test.verbose>
         <jitnn.test.profile>false</jitnn.test.profile>
         <jitnn.test.gemm>auto</jitnn.test.gemm>
         <jitnn.test.extra></jitnn.test.extra>
+        <!-- TornadoVM for the accelerator tests: the argfile of the SDK in TORNADOVM_HOME. Without one
+             (profile tornadovm-central), TornadoVM's runtime and one driver from Maven Central on the
+             test class path instead; tornado-api, which every module already has, stands in here. -->
+        <jitnn.test.tornado>@${env.TORNADOVM_HOME}/tornado-argfile</jitnn.test.tornado>
+        <jitnn.test.tornadovm.runtime>tornado-api</jitnn.test.tornadovm.runtime>
+        <jitnn.test.tornadovm.driver>tornado-api</jitnn.test.tornadovm.driver>
+        <!-- without an SDK, the backend: metal on Apple silicon, cuda with an NVIDIA driver loaded, else opencl -->
+        <jitnn.test.tornadovm.backend>opencl</jitnn.test.tornadovm.backend>
         <jitnn.test.backend>tornado</jitnn.test.backend>
         <!-- TornadoVM's device-memory budget for the accelerator tests (its default is 4GB). -->
         <jitnn.test.deviceMemory>12GB</jitnn.test.deviceMemory>
@@ -89,7 +127,8 @@
                 <scope>provided</scope>
             </dependency>
             
-            <!-- vendor library tasks (-Djitnn.native); the TornadoVM SDK provides them at run time -->
+            <!-- vendor library tasks (-Djitnn.native); at run time they come from the TornadoVM SDK or, without
+                 one, from Maven Central as the application's dependencies (docs/INSTALL.md#tornadovm-from-maven-central) -->
             <dependency>
                 <groupId>io.github.beehive-lab</groupId>
                 <artifactId>tornado-cublas</artifactId>
@@ -241,8 +280,9 @@
                     </configuration>
                 </plugin>
                 <!-- Default tests run on the CPU reference backend and need no accelerator.
-                     *AccelTest classes run under -Paccel-tests, with the tornado-argfile in TORNADOVM_HOME: an
-                     installed SDK's, or the one scripts/ci/accel-tests.sh writes for Maven Central's jars. -->
+                     *AccelTest classes run under -Paccel-tests, with the tornado-argfile in TORNADOVM_HOME (an
+                     installed SDK's, or the one scripts/ci/accel-tests.sh writes for Maven Central's jars) or,
+                     with TORNADOVM_HOME unset, on TornadoVM from Maven Central (profile tornadovm-central). -->
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
                     <artifactId>maven-surefire-plugin</artifactId>
@@ -312,6 +352,81 @@
     </build>
 
     <profiles>
+        <!-- Maven Central (docs/RELEASING.md): ./mvnw -Pcentral -DskipTests deploy adds the sources and
+             Javadoc jars, signs every file with GPG, and uploads the modules, jitnn-parent and
+             jitnn-bom as one deployment. jitnn-all and jitnn-examples are not published. -->
+        <profile>
+            <id>central</id>
+            <properties>
+                <!-- false: the deployment waits in the Portal for "Publish" or "Drop"; true: published once validated -->
+                <jitnn.central.autoPublish>false</jitnn.central.autoPublish>
+                <jitnn.central.waitUntil>validated</jitnn.central.waitUntil>
+                <!-- true: skip Central altogether (no bundle, no upload); a dry run uses verify instead -->
+                <jitnn.central.skipPublishing>false</jitnn.central.skipPublishing>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-source-plugin</artifactId>
+                        <version>3.3.1</version>
+                        <executions>
+                            <execution>
+                                <id>attach-sources</id>
+                                <goals>
+                                    <goal>jar-no-fork</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-javadoc-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>attach-javadocs</id>
+                                <goals>
+                                    <goal>jar</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.8</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- uploads one bundle of the whole build through the Central Portal; the server
+                         "central" in settings.xml holds the Portal user token -->
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.12.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <deploymentName>jitNN ${project.version}</deploymentName>
+                            <autoPublish>${jitnn.central.autoPublish}</autoPublish>
+                            <waitUntil>${jitnn.central.waitUntil}</waitUntil>
+                            <skipPublishing>${jitnn.central.skipPublishing}</skipPublishing>
+                            <excludeArtifacts>
+                                <artifact>jitnn-all</artifact>
+                                <artifact>jitnn-examples</artifact>
+                            </excludeArtifacts>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
         <!-- Javadoc of every package, the internal ones included, in their own group -->
         <profile>
             <id>javadoc-internals</id>
@@ -345,6 +460,82 @@
                 <module>jitnn-llm</module>
             </modules>
         </profile>
+        <!-- No TornadoVM SDK: the accelerator tests take TornadoVM from Maven Central, on the class path -->
+        <profile>
+            <id>tornadovm-central</id>
+            <activation>
+                <property>
+                    <name>!env.TORNADOVM_HOME</name>
+                </property>
+            </activation>
+            <properties>
+                <jitnn.test.tornado>--enable-native-access=ALL-UNNAMED</jitnn.test.tornado>
+                <jitnn.test.tornadovm.runtime>tornado-runtime</jitnn.test.tornadovm.runtime>
+                <jitnn.test.tornadovm.driver>tornado-drivers-${jitnn.test.tornadovm.backend}</jitnn.test.tornadovm.driver>
+            </properties>
+            <!-- jitNN's code refers to every library module on every backend (an SDK has them all);
+                 without the runtime they do not change the default backend of the plain tests -->
+            <dependencies>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cublas</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cudnn</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cufft</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cusparse</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-cutlass</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-mlx</artifactId>
+                    <scope>test</scope>
+                </dependency>
+                <dependency>
+                    <groupId>io.github.beehive-lab</groupId>
+                    <artifactId>tornado-nccl</artifactId>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>tornadovm-metal</id>
+            <activation>
+                <os>
+                    <family>mac</family>
+                    <arch>aarch64</arch>
+                </os>
+            </activation>
+            <properties>
+                <jitnn.test.tornadovm.backend>metal</jitnn.test.tornadovm.backend>
+            </properties>
+        </profile>
+        <profile>
+            <id>tornadovm-cuda</id>
+            <activation>
+                <file>
+                    <exists>/proc/driver/nvidia/version</exists>
+                </file>
+            </activation>
+            <properties>
+                <jitnn.test.tornadovm.backend>cuda</jitnn.test.tornadovm.backend>
+            </properties>
+        </profile>
         <profile>
             <id>accel-tests</id>
             <build>
@@ -360,7 +551,21 @@
                                 <includes>
                                     <include>**/*AccelTest.java</include>
                                 </includes>
-                                <argLine>@${env.TORNADOVM_HOME}/tornado-argfile --add-modules jdk.incubator.vector
+                                <!-- only in this JVM: plain tests must not see TornadoVM's runtime, which
+                                     makes it jitNN's default backend -->
+                                <additionalClasspathDependencies>
+                                    <dependency>
+                                        <groupId>io.github.beehive-lab</groupId>
+                                        <artifactId>${jitnn.test.tornadovm.runtime}</artifactId>
+                                        <version>${tornadovm.version}</version>
+                                    </dependency>
+                                    <dependency>
+                                        <groupId>io.github.beehive-lab</groupId>
+                                        <artifactId>${jitnn.test.tornadovm.driver}</artifactId>
+                                        <version>${tornadovm.version}</version>
+                                    </dependency>
+                                </additionalClasspathDependencies>
+                                <argLine>${jitnn.test.tornado} --add-modules jdk.incubator.vector
                                     -Dtornado.recover.bailout=False
                                     -Dtornado.device.memory=${jitnn.test.deviceMemory}
                                     -Djitnn.device=${jitnn.test.device}

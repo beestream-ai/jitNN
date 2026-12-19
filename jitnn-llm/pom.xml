@@ -22,7 +22,7 @@
     <parent>
         <groupId>ai.beestream</groupId>
         <artifactId>jitnn-parent</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.3.0-dev</version>
     </parent>
 
     <artifactId>jitnn-llm</artifactId>
@@ -31,7 +31,7 @@
 
     <properties>
         <!-- from Maven Central, built against jitNN's TornadoVM; .github/workflows/jitllm-bump.yml moves it -->
-        <jitllm.version>3.1.1-jdk22plus</jitllm.version>
+        <jitllm.version>3.2.0-jdk22plus</jitllm.version>
     </properties>
 
     <dependencies>

@@ -22,7 +22,7 @@
     <parent>
         <groupId>ai.beestream</groupId>
         <artifactId>jitnn-parent</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.3.0-dev</version>
     </parent>
 
     <artifactId>jitnn-djl</artifactId>
@@ -39,6 +39,13 @@
             <groupId>ai.beestream</groupId>
             <artifactId>jitnn-onnx</artifactId>
             <version>${project.version}</version>
+        </dependency>
+        <!-- Model.load reads TensorFlow models when jitnn-tf is on the class path -->
+        <dependency>
+            <groupId>ai.beestream</groupId>
+            <artifactId>jitnn-tf</artifactId>
+            <version>${project.version}</version>
+            <optional>true</optional>
         </dependency>
         <dependency>
             <groupId>io.github.beehive-lab</groupId>

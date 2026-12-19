@@ -3,9 +3,9 @@
 # the workflow watches Central rather than jitllm's GitHub releases, which reach Central hours later.
 # scripts/ci/jitllm-bump.sh picks Central's newest -jdk22plus release and replaces the old version
 # in every POM and doc; the change goes on a branch deps/jitllm-<version> and a pull request to
-# main, never to main itself. A version that already has a pull request, open, merged or closed, is
-# left alone (reopen a closed one to take it after all); a branch left without one, after a failed
-# run, gets its pull request on the next run. Run it by hand (Actions > jitllm bump > Run workflow)
+# develop, never to develop itself. A version that already has a pull request, open, merged or
+# closed, is left alone (reopen a closed one to take it after all); a branch left without one, after
+# a failed run, gets its pull request on the next run. Run it by hand (Actions > jitllm bump > Run workflow)
 # to check now or to ask for a given version.
 #
 # Pull requests opened with the workflow's own GITHUB_TOKEN do not start other workflows, so it
@@ -49,7 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: develop
           token: ${{ secrets.JITLLM_BUMP_TOKEN || github.token }}
 
       - name: Find the newest jitllm
@@ -103,7 +103,7 @@ jobs:
           Opened by the jitllm bump workflow (\`.github/workflows/jitllm-bump.yml\`).
           EOF
           )
-          url=$(gh pr create --base main --head "$branch" \
+          url=$(gh pr create --base develop --head "$branch" \
             --title "Bump jitllm from $CURRENT to $LATEST" --body "$body")
           echo "::notice::opened $url"
 
