@@ -229,9 +229,11 @@ public final class OnnxSession implements AutoCloseable {
             }
         }
         Map<String, Tensor> out = runExact(in);
-        // the bucket's plan runs as it is (one plan per bucket); the outputs are cut back on the host
-        // as they are read out, so no operator depends on the request's own sizes
-        ai.beestream.jitnn.JitnnRuntime.sync(out.values().toArray(new Tensor[0]));
+        // the bucket's plan runs as it is (one plan per bucket); outputs that carry padding are cut back
+        // on the host as they are read out, so no operator depends on the request's own sizes. Every output
+        // is brought to the host, also without padding to cut: left lazy, what the caller computes from it
+        // would join the model's plan and compile another one for the bucket
+        Map<String, int[]> cuts = new LinkedHashMap<>();
         for (OnnxModel.ValueInfo vo : model.graph().outputs()) {
             Tensor t = out.get(vo.name());
             if (t == null) {
@@ -252,9 +254,11 @@ public final class OnnxSession implements AutoCloseable {
                 }
             }
             if (cut) {
-                out.put(vo.name(), cutOnHost(t, keep));
+                cuts.put(vo.name(), keep);
             }
         }
+        ai.beestream.jitnn.JitnnRuntime.sync(out.values().toArray(new Tensor[0]));
+        cuts.forEach((name, keep) -> out.put(name, cutOnHost(out.get(name), keep)));
         return out;
     }
 

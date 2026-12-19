@@ -271,8 +271,14 @@ public final class Emitter {
         tasks.add(new Spec("t" + tasks.size(), grid, adder, node));
     }
 
-    /** Copies {@code src} into {@code dst} on the device, as a task of the last node emitted (a value the plan carries to its next execution). */
+    /**
+     * Copies {@code src} into {@code dst} on the device (a value the plan carries to its next
+     * execution), as a node of its own after the last node emitted: the split into task graphs may
+     * put each copy in a graph of its own. {@link #node()} stays the last operator's node.
+     */
     void carry(FloatArray src, FloatArray dst, int n) {
+        node++;
+        uses.add(new ArrayList<>());
         use(src);
         use(dst);
         task(grid1D(n), (g, id) -> g.task(id, ai.beestream.jitnn.kernels.ElementwiseKernels::copy, context(), src, dst, n));

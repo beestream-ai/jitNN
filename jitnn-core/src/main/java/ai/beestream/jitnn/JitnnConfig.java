@@ -319,7 +319,7 @@ public final class JitnnConfig {
     public static final Option<Boolean> DYNAMIC_SHAPES = bool("jitnn.dynamicShapes", true, RUNTIME, "`true`", "share kernels across array sizes (TornadoVM `withDynamicShapes()`), so a new batch or sequence size reuses compiled kernels");
 
     /** {@code jitnn.graph.maxTasks}. */
-    public static final Option<Integer> GRAPH_MAX_TASKS = integer("jitnn.graph.maxTasks", 40, RUNTIME, "`40`", "tasks per TornadoVM task graph; longer traces become a chain of graphs (a graph holds at most 256 tasks and 8 KiB of bytecode)");
+    public static final Option<Integer> GRAPH_MAX_TASKS = integer("jitnn.graph.maxTasks", 40, RUNTIME, "`40`; `240` on CUDA with CUDA graphs", "tasks per TornadoVM task graph; longer traces become a chain of graphs, each its own CUDA graph launch and wait (a graph holds at most 256 tasks)");
 
     /** {@code jitnn.hostPool.bytes}. */
     public static final Option<Long> HOST_POOL_BYTES = longValue("jitnn.hostPool.bytes", 256L << 20, RUNTIME, "`268435456` (256 MiB)", "host arrays kept for reuse: outputs that outlive their plan's next run are copied into one, returned on `Tensor.release` or collection");

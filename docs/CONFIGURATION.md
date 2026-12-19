@@ -55,7 +55,7 @@ with `-Djitnn.docs.write=true` to rewrite them).
 | `jitnn.promoteInputBytes` | `16777216` (16 MiB) | a host input at least this large that a later execution reads again becomes persistent device storage |
 | `jitnn.cudaGraph` | `true` | on CUDA, capture each plan as a CUDA graph and replay it |
 | `jitnn.dynamicShapes` | `true` | share kernels across array sizes (TornadoVM `withDynamicShapes()`), so a new batch or sequence size reuses compiled kernels |
-| `jitnn.graph.maxTasks` | `40` | tasks per TornadoVM task graph; longer traces become a chain of graphs (a graph holds at most 256 tasks and 8 KiB of bytecode) |
+| `jitnn.graph.maxTasks` | `40`; `240` on CUDA with CUDA graphs | tasks per TornadoVM task graph; longer traces become a chain of graphs, each its own CUDA graph launch and wait (a graph holds at most 256 tasks) |
 | `jitnn.hostPool.bytes` | `268435456` (256 MiB) | host arrays kept for reuse: outputs that outlive their plan's next run are copied into one, returned on `Tensor.release` or collection |
 | `jitnn.parallelCopyBytes` | `33554432` (32 MiB) | host inputs at least this large are copied into a plan's buffers by up to eight threads |
 | `jitnn.reuseBuffers` | `true` | reuse dead backward-pass and inference buffers inside a compiled step |

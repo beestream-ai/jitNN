@@ -157,6 +157,24 @@ class DjlEngineAccelTest {
     }
 
     @Test
+    void hostIndicesConvertOnTheHost() {
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            float[] ids = { 101, 2023, -3, 0, 7, 16777215 };
+            ai.beestream.jitnn.Tensor host = ai.beestream.jitnn.Tensor.of(ids, 2, 3);
+            ai.beestream.jitnn.Tensor i = JitnnNDArray.ints(host);
+            // token ids a translator created: converted without a plan, so reading them back needs no sync
+            assertEquals(ai.beestream.jitnn.DType.I32, i.dtype());
+            assertTrue(i.storage().isHostValid());
+            assertArrayEquals(new int[] { 2, 3 }, i.shape().dims());
+            assertArrayEquals(new int[] { 101, 2023, -3, 0, 7, 16777215 }, i.toIntArray());
+            // device data (pending operators) still converts on the device, to the same values
+            ai.beestream.jitnn.Tensor lazy = JitnnNDArray.ints(ai.beestream.jitnn.Tensor.of(ids, 2, 3).mul(1f));
+            assertArrayEquals(new int[] { 101, 2023, -3, 0, 7, 16777215 }, lazy.toIntArray());
+            return null;
+        });
+    }
+
+    @Test
     void identityOutputOutlivesItsInput(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
         java.nio.file.Path file = DjlEngineTest.identityModel(dir, 1024, 1024);
         float[] image = ai.beestream.jitnn.Tensor.uniform(7, -1, 1, 1024, 1024).toFloatArray();

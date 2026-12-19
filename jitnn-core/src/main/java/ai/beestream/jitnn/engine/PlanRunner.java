@@ -203,6 +203,12 @@ final class PlanRunner {
                 }
             }
         }
+        // A fetch from this plan (another thread reading an output) finishes before the slots are
+        // rebound: a fetched output is then host-valid and detached below, before this execution
+        // reuses its buffer. The lock is held from here until the plan is marked busy.
+        while (ct.busy) {
+            WRITTEN.awaitUninterruptibly();
+        }
         for (int i = 0; i < slots.size(); i++) {
             if (ct.kinds[i] != CompiledTrace.INTERMEDIATE) {
                 continue;
@@ -243,10 +249,6 @@ final class PlanRunner {
             // (awaitWritten) instead of for the lock, which is released while TornadoVM runs the plan,
             // so plans on other devices (data-parallel ranks, whose collectives wait for each
             // other) run at the same time.
-            // a fetch from this plan (another thread reading an output) finishes first
-            while (ct.busy) {
-                WRITTEN.awaitUninterruptibly();
-            }
             ct.busy = true;
             if (writes) {
                 for (int i = 0; i < slots.size(); i++) {
@@ -345,6 +347,9 @@ final class PlanRunner {
         return null;
     }
 
+    /** Test hook: runs in {@link #fetch} without the lock, just before the copy to the host; null in use. */
+    static volatile Runnable FETCH_HOOK;
+
     /**
      * Brings the newest device contents of {@code s} to its host array. The copy runs without the
      * lock, with the plan it reads from marked busy (not run, closed or evicted meanwhile), so ranks
@@ -390,6 +395,10 @@ final class PlanRunner {
                     LOCK.unlock();
                 }
                 try {
+                    Runnable hook = FETCH_HOOK;
+                    if (hook != null) {
+                        hook.run();
+                    }
                     ct.last.transferToHost(to);
                 } finally {
                     for (int h = 0; h < holds; h++) {

@@ -84,11 +84,14 @@ final class TornadoExecutor {
     static final boolean DEBUG_KEYS = JitnnConfig.current().get(JitnnConfig.DEBUG_KEYS);
     static final boolean PROFILE = JitnnConfig.current().get(JitnnConfig.PROFILE);
     /**
-     * Tasks per TornadoVM task graph before the trace is split into a chain of graphs. A graph's
-     * high-level bytecode buffer is 8 KiB and a task takes 15 + 5 bytes per argument (jitNN
+     * Tasks per TornadoVM task graph before the trace is split into a chain of graphs, when
+     * {@code jitnn.graph.maxTasks} is set or CUDA graphs are off ({@link PlanCompiler#maxTasks}). A
+     * graph's high-level bytecode buffer is 8 KiB and a task takes 15 + 5 bytes per argument (jitNN
      * kernels take up to 19), next to the transfer declarations: 40 tasks stays inside it.
      */
     static final int MAX_TASKS = JitnnConfig.current().get(JitnnConfig.GRAPH_MAX_TASKS);
+    /** Whether {@code jitnn.graph.maxTasks} was set; if not, CUDA graphs are longer ({@link PlanCompiler#maxTasks}). */
+    static final boolean MAX_TASKS_SET = JitnnConfig.current().isSet(JitnnConfig.GRAPH_MAX_TASKS);
     /** Reuse dead intermediates' buffers within a compiled trace (default on). */
     static final boolean REUSE = JitnnConfig.current().get(JitnnConfig.REUSE_BUFFERS);
     /**
