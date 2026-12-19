@@ -423,6 +423,9 @@ public final class JitnnConfig {
     /** {@code jitnn.conv.weightGroups}. */
     public static final Option<Integer> CONV_WEIGHT_GROUPS = integer("jitnn.conv.weightGroups", 256, KERNELS, "`256`", "the filter gradient is split over output positions until it reaches about this many work-groups");
 
+    /** {@code jitnn.conv.splitKChunk}. */
+    public static final Option<Integer> CONV_SPLIT_K_CHUNK = integer("jitnn.conv.splitKChunk", 32, KERNELS, "`32`", "forward convolutions on jitNN's implicit-GEMM kernels whose 64x64 output tiles leave the GPU idle split their reduction (input channels x kernel window) into slices of at least this many elements, up to `jitnn.splitK.groups` work-groups, summed in order with the epilogue; smaller slices give more work-groups and more partial sums to add (`64` is the old rule)");
+
     /** {@code jitnn.conv.weightChunk}. */
     public static final Option<Integer> CONV_WEIGHT_CHUNK = integer("jitnn.conv.weightChunk", 256, KERNELS, "`256`", "fewest output positions per slice of that split");
 
@@ -455,6 +458,9 @@ public final class JitnnConfig {
 
     /** {@code jitnn.onnx.halfActivations}. */
     public static final Option<Boolean> ONNX_HALF_ACTIVATIONS = bool("jitnn.onnx.halfActivations", true, MODELS, "`true`", "a half-precision session keeps activations in FP16 (`Autocast.enableHalf`); `false` keeps FP32 activations with FP16 products (`Autocast.enable`)");
+
+    /** {@code jitnn.tf.layout}. */
+    public static final Option<Boolean> TF_LAYOUT = bool("jitnn.tf.layout", true, MODELS, "`true`", "`jitnn-tf`: NHWC graphs keep the NCHW results of convolutions, pooling and LRN through bias adds, element-wise operators and concatenations, so a layout transpose runs only where an operator reads NHWC; `false` transposes around every convolution, pooling and LRN");
 
     /** {@code jitnn.onnx.fusedAttentionRows}. */
     public static final Option<Integer> ONNX_FUSED_ATTENTION_ROWS = integer("jitnn.onnx.fusedAttentionRows", 32, MODELS, "`32`", "rewritten attention uses the fused kernel when batch x heads is at most this, else batched GEMMs and a fused scale-softmax");

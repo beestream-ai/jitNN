@@ -103,6 +103,7 @@ backend problem.
 | `jitnn.conv1x1.backward` | `gemm` | `implicit`: the 1x1 input gradient uses the implicit-GEMM kernel instead of the batched GEMM |
 | `jitnn.convPhases` | `true` | input gradient of strided convolutions as a GEMM and a gather (when the column buffer fits in 256 MB), else one implicit GEMM per stride phase; `false` uses the general gathering kernel |
 | `jitnn.conv.weightGroups` | `256` | the filter gradient is split over output positions until it reaches about this many work-groups |
+| `jitnn.conv.splitKChunk` | `32` | forward convolutions on jitNN's implicit-GEMM kernels whose 64x64 output tiles leave the GPU idle split their reduction (input channels x kernel window) into slices of at least this many elements, up to `jitnn.splitK.groups` work-groups, summed in order with the epilogue; smaller slices give more work-groups and more partial sums to add (`64` is the old rule) |
 | `jitnn.conv.weightChunk` | `256` | fewest output positions per slice of that split |
 | `jitnn.rnn` | `fused` | LSTM layers of up to 512 hidden units and 256 batch rows run the whole sequence in one launch (forward and backward); `steps` launches tiled kernels per timestep, `simple` thread-per-cell kernels. GRU always runs per timestep (tiled, or thread-per-cell with `simple`) |
 | `jitnn.gguf.tiledRows` | `32` | GGUF weights: up to this many input rows use the quantised matrix-vector kernels; more rows dequantise and use the GEMM |
@@ -121,6 +122,7 @@ backend problem.
 | `jitnn.onnx.int8` | `true` | products of quantised models with a constant INT8 weight run in INT8 (tensor cores on CUDA), dequantised in the same kernel; `false` runs them in FP32 |
 | `jitnn.onnx.buckets` | empty | shape buckets for every ONNX session (`1,2,4,8,...`): symbolic batch and masked sequence dimensions are padded to the smallest bucket, so one plan is compiled per bucket (see `OnnxSession.withBuckets`) |
 | `jitnn.onnx.halfActivations` | `true` | a half-precision session keeps activations in FP16 (`Autocast.enableHalf`); `false` keeps FP32 activations with FP16 products (`Autocast.enable`) |
+| `jitnn.tf.layout` | `true` | `jitnn-tf`: NHWC graphs keep the NCHW results of convolutions, pooling and LRN through bias adds, element-wise operators and concatenations, so a layout transpose runs only where an operator reads NHWC; `false` transposes around every convolution, pooling and LRN |
 | `jitnn.onnx.fusedAttentionRows` | `32` | rewritten attention uses the fused kernel when batch x heads is at most this, else batched GEMMs and a fused scale-softmax |
 | `jitnn.djl.fallback` | empty | `jitnn-djl`: a DJL engine (for example `PyTorch`) on the class path that runs operators jitNN lacks; empty: those operators throw |
 | `jitnn.djl.persistentBytes` | `4194304` (4 MiB) | `jitnn-djl`: arrays created from host data at least this large are uploaded once into persistent device storage |

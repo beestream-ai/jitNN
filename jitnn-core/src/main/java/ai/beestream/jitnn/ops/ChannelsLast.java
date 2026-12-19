@@ -88,7 +88,7 @@ public final class ChannelsLast {
     private static boolean eligible(Node n) {
         // not in training: its batch norms and backward pass read NCHW, so every convolution would be
         // converted to NHWC and back (ResNet-50 CIFAR training on an A10: 39.5 against 34.8 ms per step)
-        if (n.op != Conv2d.OP || n.out(0).requiresGrad()) {
+        if (n.op != Conv2d.OP || n.out(0).requiresGrad() || Conv2d.uneven(n.iattr)) {
             return false;
         }
         int[] a = n.iattr;
@@ -106,7 +106,7 @@ public final class ChannelsLast {
      * MLX would run with Winograd): its transforms run channels-last too, so no conversion surrounds it.
      */
     private static boolean winograd(Node n) {
-        if (n.op != Conv2d.OP) {
+        if (n.op != Conv2d.OP || Conv2d.uneven(n.iattr)) {
             return false;
         }
         int[] a = n.iattr;

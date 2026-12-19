@@ -586,6 +586,9 @@ public final class Fusion {
         if (!sameShape(c, p)) {
             return null;
         }
+        if (p.op == Conv2d.OP) {
+            return convEpilogue(p, c, producer);
+        }
         if (p.op == Binary.OP && p.iattr[0] == Binary.Kind.ADD.code && c.op == RowNorm.OP && p.out(0).dtype() == DType.F16 && c.out(0).dtype() == DType.F16
                 && c.iattr.length == 4 && c.in(0).storage() == p.out(0).storage() && p.in(0).dtype() == DType.F16 && p.in(1).dtype() == DType.F16) {
             // half-precision inference: LayerNorm(a + b) reads a and b, the sum never stored
@@ -602,6 +605,53 @@ public final class Fusion {
             return new Node(Binary.OP, p.inputs, c.outputs, a, p.fattr, true);
         }
         return null;
+    }
+
+    /**
+     * An FP32 convolution's per-channel bias add (an add of a [C, 1, 1] or [1, C, 1, 1] tensor, the
+     * add + ReLU) or its ReLU, in the convolution's epilogue, or null. The epilogues compute the same
+     * FP32 operations in the same order: (sum + bias), then {@code r > 0 ? r : 0}, as the add, the
+     * add + ReLU and the ReLU kernels do. The bias must exist before the convolution runs (a
+     * constant, or a tensor produced earlier in the trace).
+     */
+    private static Node convEpilogue(Node p, Node c, IdentityHashMap<Storage, Integer> producer) {
+        int[] a = p.iattr;
+        // the convolution as recorded (no channels-last or other attributes appended), FP32 out
+        if (a.length != 14 || p.out(0).dtype() != DType.F32 || c.out(0).dtype() != DType.F32 || a[13] != 0) {
+            return null;
+        }
+        Storage y = p.out(0).storage();
+        if (c.op == Unary.OP && c.iattr[0] == Unary.Kind.RELU.code) {
+            int[] f = a.clone();
+            f[13] = 1;
+            return new Node(Conv2d.OP, p.inputs, c.outputs, f, p.fattr, true);
+        }
+        if (c.op != Binary.OP || a[12] != 0 || (c.iattr[0] != Binary.Kind.ADD.code && c.iattr[0] != Binary.Kind.ADD_RELU.code)) {
+            return null;
+        }
+        Tensor bias = c.in(0).storage() == y ? c.in(1) : c.in(1).storage() == y ? c.in(0) : null;
+        if (bias == null || bias.storage() == y || bias.dtype() != DType.F32 || !c.out(0).shape().equals(p.out(0).shape()) || !channelVector(bias, a[4])) {
+            return null;
+        }
+        Integer at = producer.get(y);
+        Integer made = producer.get(bias.storage());
+        if (at == null || made != null && made >= at) {
+            return null;
+        }
+        int[] f = a.clone();
+        f[12] = 1;
+        f[13] = c.iattr[0] == Binary.Kind.ADD_RELU.code ? 1 : 0;
+        return new Node(Conv2d.OP, new Tensor[] { p.in(0), p.in(1), bias }, c.outputs, f, p.fattr, true);
+    }
+
+    /** Whether t holds one value per channel of an [N, C, H, W] tensor: shape [C, 1, 1] or [1, C, 1, 1]. */
+    private static boolean channelVector(Tensor t, int channels) {
+        int[] d = t.shape().dims();
+        if (d.length < 3 || d.length > 4 || t.numel() != channels) {
+            return false;
+        }
+        int r = d.length;
+        return d[r - 1] == 1 && d[r - 2] == 1 && d[r - 3] == channels && (r == 3 || d[0] == 1);
     }
 
     /** Whether every input of c that is p's output has as many elements as p's output (the same shape or a reshaped view of it). */
