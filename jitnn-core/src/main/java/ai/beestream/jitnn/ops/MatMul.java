@@ -24,6 +24,7 @@ import ai.beestream.jitnn.engine.Emitter;
 import ai.beestream.jitnn.engine.Node;
 import ai.beestream.jitnn.engine.Op;
 import ai.beestream.jitnn.engine.Tuning;
+import ai.beestream.jitnn.kernels.FragmentGemmKernels;
 import ai.beestream.jitnn.kernels.GemmKernels;
 import ai.beestream.jitnn.kernels.MmaGemmKernels;
 
@@ -159,6 +160,10 @@ public final class MatMul implements Op {
         int m = node.iattr[0];
         int n = node.iattr[1];
         int k = node.iattr[2];
+        if (useFragments(e, node.in(0), node.in(1), m, n, k)) {
+            emitFragments(e, node.in(0), node.in(1), e.f32(node.out(0)), e.dummyF32(), m, n, k, 1, 0, 0, 1, 0, 0);
+            return;
+        }
         int ks = k / slices;
         FloatArray c = e.f32(node.out(0));
         FloatArray part = e.scratch(slices * m * n);
@@ -272,6 +277,10 @@ public final class MatMul implements Op {
         FloatArray c = e.f32(node.out(0));
         FloatArray bias = e.dummyF32();
         boolean f16 = node.in(0).dtype() == DType.F16;
+        if (node.iattr.length > 5 && useFragments(e, node.in(0), node.in(1), m, n, k)) {
+            emitFragments(e, node.in(0), node.in(1), c, bias, m, n, k, ta, tb, 0, node.iattr[5], node.iattr[6], node.iattr[7]);
+            return;
+        }
         if (node.iattr.length > 5 && useTensorCores(e)) {
             emitMma(e, node.in(0), node.in(1), c, bias, m, n, k, ta, tb, 0, node.iattr[5], node.iattr[6], node.iattr[7]);
             return;
@@ -322,6 +331,54 @@ public final class MatMul implements Op {
     /** Whether the tensor-core kernels are enabled ({@code -Djitnn.tensorCores=false} turns them off). */
     static boolean tensorCores() {
         return TENSOR_CORES;
+    }
+
+    /**
+     * True when an FP16 product runs on HIP's matrix fragments (WMMA, AMD RDNA3 and RDNA4;
+     * {@code -Djitnn.tensorCores=false} disables it): FP16 operands, whole 128 x 128 tiles of C, K a
+     * multiple of 32.
+     */
+    static boolean useFragments(Emitter e, Tensor at, Tensor bt, int m, int n, int k) {
+        return TENSOR_CORES && at.dtype() == DType.F16 && bt.dtype() == DType.F16 && m % FragmentGemmKernels.TILE == 0
+                && n % FragmentGemmKernels.TILE == 0 && k % FragmentGemmKernels.BK == 0 && e.hipMatrixFragments();
+    }
+
+    /** K slices for {@link #emitFragments}: as {@link #mmaSlices}, each slice a multiple of 32 deep; 1 when batched. */
+    private static int fragmentSlices(int m, int n, int k, int batch) {
+        int slices = batch > 1 ? 1 : mmaSlices(m, n, k);
+        while (slices > 1 && (k / slices) % FragmentGemmKernels.BK != 0) {
+            slices /= 2;
+        }
+        return slices;
+    }
+
+    /**
+     * C = op(A) op(B) (+ epilogue) on HIP's matrix fragments, for FP16 A and B ({@link #useFragments});
+     * batched when {@code batch > 1} (C[z] at z * m * n from A[z] at z * strideA and B[z] at z * strideB),
+     * else split along K, as the tensor-core kernels are, when the tiles alone would not fill the GPU.
+     */
+    static void emitFragments(Emitter e, Tensor at, Tensor bt, FloatArray c, FloatArray bias, int m, int n, int k, int ta, int tb, int epilogue, int batch,
+            int strideA, int strideB) {
+        var a = e.f16(at);
+        var b = e.f16(bt);
+        int sAr = ta == 0 ? k : 1;
+        int sAk = ta == 0 ? 1 : m;
+        int sBc = tb == 1 ? k : 1;
+        int sBk = tb == 1 ? 1 : n;
+        int threads = FragmentGemmKernels.GROUPS * 32;
+        int slices = fragmentSlices(m, n, k, batch);
+        int depth = slices > 1 ? k / slices : k;
+        int zA = batch > 1 ? strideA : depth * sAk;
+        int zB = batch > 1 ? strideB : depth * sBk;
+        WorkerGrid grid = Emitter.blocks3D(m / FragmentGemmKernels.TILE, n / FragmentGemmKernels.TILE, Math.max(batch, slices), threads);
+        FloatArray out = slices > 1 ? e.scratch(slices * m * n) : c;
+        e.task(grid, (g, id) -> g.task(id, FragmentGemmKernels::gemmStrided, e.context(), a, b, out, m, n, depth, sAr, sAk, sBc, sBk, zA, zB));
+        int mn = m * n;
+        if (slices > 1) {
+            e.task(Emitter.grid1D(mn), (g, id) -> g.task(id, GemmKernels::sumSplitK, e.context(), out, c, bias, slices, mn, n, epilogue));
+        } else if (epilogue != 0) {
+            e.task(Emitter.grid1D(mn), (g, id) -> g.task(id, GemmKernels::biasActivation, e.context(), c, bias, m, n, epilogue));
+        }
     }
 
     /**
@@ -424,6 +481,10 @@ public final class MatMul implements Op {
             return;
         }
         if (at.dtype() == DType.BF16 && bt.dtype() == DType.BF16 && ai.beestream.jitnn.natives.Libs.gemmBF16(e, e.bf16(at), e.bf16(bt), c, bias, m, n, k, ta, tb, epilogue)) {
+            return;
+        }
+        if (useFragments(e, at, bt, m, n, k)) {
+            emitFragments(e, at, bt, c, bias, m, n, k, ta, tb, epilogue, 1, 0, 0);
             return;
         }
         if (useTensorCores(e)) {

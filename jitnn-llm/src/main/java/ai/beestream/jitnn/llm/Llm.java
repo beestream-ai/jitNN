@@ -32,9 +32,10 @@ import ai.beestream.jitnn.gguf.GgufFile;
 /**
  * A GGUF language model that generates text, run by jitllm (TornadoVM's LLM engine, with its own
  * tokenizers, KV cache and tuned kernels for Llama, Mistral, Qwen, Phi, Granite, Gemma and other
- * families). jitllm runs on TornadoVM's default device, which jitNN also uses when
- * {@code -Djitnn.device} is not set; TornadoVM's backend priorities choose it, for example
- * {@code -Dtornado.cuda.priority=100} for the CUDA device.
+ * families). jitllm runs on TornadoVM's default device, the first device of the first backend
+ * TornadoVM loads (OpenCL's {@code 0:0} when OpenCL is loaded), not on jitNN's default device;
+ * TornadoVM's backend priorities choose it, for example {@code -Dtornado.cuda.priority=100} for the
+ * CUDA device, and {@code -Djitnn.device} does not.
  *
  * <pre>{@code
  * try (Llm llm = Llm.load(Path.of("Llama-3.2-1B-Instruct-Q8_0.gguf"))) {

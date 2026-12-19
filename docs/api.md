@@ -4,7 +4,7 @@ The Javadoc of jitNN's public API, every module (`jitnn-core`, `jitnn-nn`, `jitn
 `jitnn-tf`, `jitnn-djl`, `jitnn-llm`), is rebuilt on every push to `main` and published on GitHub Pages
 when the repository enables it:
 
-**[Open the jitNN API reference](https://beestream-ai.github.io/jitNN/)**
+**[Open the jitNN API reference](https://jitnn.beestream.ai/)**
 
 This site serves the same Javadoc under [api/](https://jitnn.readthedocs.io/en/latest/api/).
 
