@@ -226,10 +226,13 @@ public final class JitnnConfig {
     private static final Section NATIVE_LIBS = Section.NATIVE;
 
     /** {@code jitnn.backend}. */
-    public static final Option<String> BACKEND = choice("jitnn.backend", null, RUNTIME, "`tornado` with a TornadoVM runtime, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference`", new String[] { "tornado", "cpu", "reference" }, "where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time)");
+    public static final Option<String> BACKEND = choice("jitnn.backend", null, RUNTIME, "`tornado` when TornadoVM lists a GPU or `jitnn.device` is set, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference` (with a message that says what is missing for a GPU)", new String[] { "tornado", "cpu", "reference" }, "where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time)");
 
     /** {@code jitnn.device}. */
-    public static final Option<String> DEVICE = string("jitnn.device", "", RUNTIME, "TornadoVM's default device", "`<driver>:<device>`, as listed by `tornado --devices`");
+    public static final Option<String> DEVICE = string("jitnn.device", "", RUNTIME, "a Metal device, else a CUDA one, else a HIP one, else TornadoVM's default device (with several drivers, not TornadoVM's own default, OpenCL's `0:0`)", "the device plans run on: a backend's name, `metal`, `cuda`, `hip` or `opencl`, for its first device, or with the device's number, `cuda:1` for the second CUDA GPU; or `<driver>:<device>`, as `java -jar jitnn-<version>.jar` or `tornado --devices` list them");
+
+    /** {@code jitnn.tornado.backends}. */
+    public static final Option<String> TORNADO_BACKENDS = choice("jitnn.tornado.backends", "auto", RUNTIME, "`auto`", new String[] { "auto", "all" }, "the TornadoVM backends jitNN loads. `auto`: those that run on this OS (Metal on macOS; CUDA and HIP elsewhere; OpenCL everywhere) and whose runtime is installed (an OpenCL driver; the NVIDIA driver and CUDA Toolkit; ROCm), so only they are listed and numbered; with none, jitNN runs on the host and says what is missing. `all`: every driver on the class path, as TornadoVM loads them. `tornado.enabled.backends` or a `tornado.<backend>.priority` set by hand always wins");
 
     /** {@code jitnn.concurrency}. */
     public static final Option<Integer> CONCURRENCY = integer("jitnn.concurrency", 1, RUNTIME, "`1`", "concurrent execution slots, each with its own plans and device buffers (weights included); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot");
@@ -379,7 +382,7 @@ public final class JitnnConfig {
     public static final Option<Integer> SPLIT_K_GROUPS = integer("jitnn.splitK.groups", 256, KERNELS, "`256`", "work-groups a forward product should reach before it stops splitting K");
 
     /** {@code jitnn.tensorCores}. */
-    public static final Option<Boolean> TENSOR_CORES = bool("jitnn.tensorCores", true, KERNELS, "`true`", "on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+)");
+    public static final Option<Boolean> TENSOR_CORES = bool("jitnn.tensorCores", true, KERNELS, "`true`", "on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+); on HIP, FP16 products on whole 128 x 128 tiles run on the WMMA matrix cores of AMD RDNA4 GPUs (validated) and RDNA3 GPUs (expected to work)");
 
     /** {@code jitnn.transpose}. */
     public static final Option<String> TRANSPOSE = choice("jitnn.transpose", "32", KERNELS, "`32`", new String[] { "32", "16", "naive" }, "transpose kernel: `32` (32x32 tiles), `16` or `naive`").runtime();
@@ -466,7 +469,7 @@ public final class JitnnConfig {
     public static final Option<String> NATIVE = string("jitnn.native", null, NATIVE_LIBS, "`off`", "vendor libraries in place of jitNN kernels: `auto` (every library available on the device) or a list of `cublas`, `cudnn`, `cufft`, `cusparse`, `cutlass`, `mlx`; anything missing falls back to jitNN kernels. Under `auto`, FP32 convolutions use cuDNN only with `jitnn.native.tf32=true`; naming `cudnn` uses it for them regardless");
 
     /** {@code jitnn.withNative}. */
-    public static final Option<Boolean> WITH_NATIVE = bool("jitnn.withNative", false, NATIVE_LIBS, "`false`", "`true` is the same as `jitnn.native=auto` (the `--with-native` option of the [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking) scripts sets it)");
+    public static final Option<Boolean> WITH_NATIVE = bool("jitnn.withNative", false, NATIVE_LIBS, "`false`", "`true` is the same as `jitnn.native=auto`");
 
     /** {@code jitnn.halfAttention}. */
     /** {@code jitnn.tf32Attention}. */

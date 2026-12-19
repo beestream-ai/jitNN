@@ -40,8 +40,7 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
   `jitnn.plan.idleExecutions` executions are closed; an evicted plan fetches only the outputs its
   tasks wrote. `JitnnRuntime.transferStats()` counts the traffic.
 - **Tuning tables**: `engine.Tuning` reads the per-device GEMM tables in
-  `jitnn-core/src/main/resources/tuning`, written by `scripts/tune.py` in
-  [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).
+  `jitnn-core/src/main/resources/tuning`.
 - **Autotuning**: an operator with several kernel variants for a shape calls
   `Autotune.choose(emitter, family, shape, rule, candidates...)` while it emits. With
   `-Djitnn.autotune=on`, an undecided choice uses the rule and is recorded; after the plan runs (no
@@ -60,8 +59,8 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
 
 | Path | Contents |
 |---|---|
-| `jitnn-core/.../jitnn` | the API: `Tensor`, `Shape`, `DType`, `F`, `Grad`, `Autograd`, `Autocast`, `Linalg`, `Fft`, `SparseMatrix`, `CustomOp`, `RopeScaling`, `JitnnRuntime` (backend, sync points, profiling, statistics), `JitnnConfig` (options), `Backend` |
-| `jitnn-core/.../engine` | internal: `Engine` (behind `JitnnRuntime`), `Trace`, `Node`, `Op`, `Storage`, `Emitter`; `TornadoExecutor` and its parts (`TraceLayout`, `PlanMemo`, `PlanCache`, `PlanCompiler`, `PlanRunner`, `PlanRecovery`, `Telemetry`); `CpuExecutor`, `Devices`, `Tuning`, `Autotune`, `Native` (library detection and fallback); `TracePass` and `LibraryProbe`, which the operators and the library bindings register through `META-INF/services` |
+| `jitnn-core/.../jitnn` | the API: `Tensor`, `Shape`, `DType`, `F`, `Grad`, `Autograd`, `Autocast`, `Linalg`, `Fft`, `SparseMatrix`, `CustomOp`, `RopeScaling`, `JitnnRuntime` (backend, sync points, profiling, statistics), `JitnnConfig` (options), `Backend`, `Buckets`, `JitnnException`, `JitnnInfo` |
+| `jitnn-core/.../engine` | internal: `Engine` (behind `JitnnRuntime`), `Trace`, `Node`, `Op`, `Storage`, `Emitter`; `TornadoExecutor` and its parts (`TraceLayout`, `PlanMemo`, `PlanCache`, `PlanCompiler`, `PlanRunner`, `PlanRecovery`, `Telemetry`); `CpuExecutor`, `ReferenceExecutor`, `CompiledTrace`, `HostPool`, `Devices`, `Runtimes` (which TornadoVM backends to load), `Tuning`, `Autotune`, `Native` (library detection and fallback); `TracePass` and `LibraryProbe`, which the operators and the library bindings register through `META-INF/services` |
 | `jitnn-core/.../ops` | internal: one class per operator: emission, host reference, gradient; `Fusion` (inference fusion), `Fp8` |
 | `jitnn-core/.../kernels` | internal: the KernelContext kernels; `jitllm/` holds kernels copied from jitllm |
 | `jitnn-core/.../cpu` | internal: the `cpu` backend (see [CPU_BACKEND.md](CPU_BACKEND.md)) |
@@ -75,13 +74,24 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
 | `jitnn-gguf/.../gguf` | `GgufFile` (header, metadata and tensor list; tensors mapped or copied into TornadoVM arrays), `GgmlType`, `GgufTensorInfo` |
 | `jitnn-llm/.../llm` | `Llm` (a jitllm model loaded from a GGUF file, with the file's `GgufFile`) |
 | `jitnn-tf/.../tf` | `TfModel`, `TfGraph`, `TfGraphs` (SavedModel and GraphDef parsing), `Inliner` (function calls), `TensorBundle` (checkpoint variables), `Translator` (TensorFlow operations to the ONNX importer's) |
-| `jitnn-djl/.../djl` | `JitnnEngine` and `JitnnEngineProvider` (registered through `META-INF/services`), `JitnnNDManager`, `JitnnNDArray`, `JitnnNDArrayEx`, `JitnnIndexer`, `JitnnGradientCollector`, `JitnnModel`, `JitnnSymbolBlock` |
+| `jitnn-djl/.../djl` | `JitnnEngine` and `JitnnEngineProvider` (registered through `META-INF/services`), `JitnnNDManager`, `JitnnNDArray`, `JitnnNDArrayEx`, `JitnnIndexer`, `AdvancedIndex`, `JitnnGradientCollector`, `JitnnModel`, `JitnnSymbolBlock` |
 | `scripts/codegen` | GEMM, tensor-core GEMM (FP16 and INT8), simdgroup GEMM, implicit-GEMM convolution, Winograd convolution (`winograd*.py`), fused attention, fused-program (`fused_program.py`) and multi-tensor optimiser generators (Java has no macros; accumulators must be scalars) |
 | `scripts/pytorch` | golden tensors, the MNIST, CNN, transformer, generative and recurrent reference runs, jitNN's Philox in numpy |
 | `scripts/sklearn` | scikit-learn references for the classical machine-learning estimators |
 | `scripts/onnx` | ONNX goldens (ONNX Runtime outputs) and the ONNX Runtime side of the inference comparison |
 | `scripts/tf` | TensorFlow goldens (SavedModels, a frozen GraphDef and TensorFlow's outputs) |
 | `scripts/docs` | `architecture.py`, which draws `docs/images/architecture.svg` |
+| `scripts/ci` | the CI scripts: `accel-tests.sh` (one backend's device tests), `stage-test-data.sh`, `djl-integration.sh` (DJL's integration suite on jitNN) and its known failures, `jitllm-bump.sh`, `release-versions.sh`, `select-jdk.sh` |
+| `scripts/gguf` | `gguf_fixture.py`, which writes the GGUF test fixture |
+| `scripts/hf` | Hugging Face references (`hf_reference.py`, `hf_llama_reference.py`) for `HfAccelTest` and `HfTokenizerTest` |
+| `jitnn-examples` | runnable examples ([EXAMPLES.md](EXAMPLES.md)) |
+| `jitnn-bom` | the bill of materials |
+| `jitnn-all` | the one jar, every module but `jitnn-llm` with TornadoVM and every backend |
+
+The root `pom.xml` has these profiles: `accel-tests` (the device tests), `llm` (builds `jitnn-llm`),
+`tornadovm-central` (active without `TORNADOVM_HOME`: TornadoVM from Maven Central on the test class
+path), and `tornadovm-metal` and `tornadovm-cuda` (active on Apple silicon and with an NVIDIA driver
+loaded: the driver those tests use; OpenCL otherwise). [INSTALL.md](INSTALL.md#jitnn) shows them in use.
 
 
 ## API and internals
@@ -95,7 +105,7 @@ internal too.
 
 jitNN's own modules still use a few internals, which will become qualified exports once jitNN
 ships module descriptors: `jitnn-nn` the fused optimiser, gradient-statistics and tree kernels
-(`ops.OptimStep`, `ops.LayerwiseOptim`, `ops.GradStats`, `ops.Trees`), `jitnn-djl` `ops.OptimStep`,
+(`ops.OptimStep`, `ops.LayerwiseOptim`, `ops.GradStats`, `ops.Trees`), `jitnn-djl` `ops.OptimStep` and `engine.Storage`,
 `jitnn-onnx`'s INT8 operators `ops.Int8`, and `jitnn-onnx`'s exporter the recorded trace (`Engine.capture`, `engine.Node`, `engine.Storage`, `kernels.ElementwiseKernels`).
 
 ## Adding an operator
@@ -142,8 +152,8 @@ Kernels tagged `WORKAROUND(...)` avoid these:
 
 ## Vendor libraries
 
-- **Entry point.** Operators reach cuBLAS, cuDNN, cuFFT, cuSPARSE and MLX only through
-  `natives.Libs`. Each method returns false when no enabled, available library takes the call;
+- **Entry point.** Operators reach cuBLAS, cuBLASLt, cuDNN, cuFFT, cuSPARSE, CUTLASS and MLX only
+  through `natives.Libs`. Each method returns false when no enabled, available library takes the call;
   the operator then emits its own kernels.
 - **Library classes.** `natives.Cuda` and `natives.Mlx` hold the `TaskGraph.libraryTask` calls.
   They load only after `engine.Native` has probed the library on the device, so jitNN runs without
