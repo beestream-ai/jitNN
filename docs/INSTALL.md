@@ -6,62 +6,108 @@
 |---|---|---|
 | JDK | 22 or newer | compiled with `--release 22`; tested on JDK 25 |
 | TornadoVM | 8.3.0 (8.1.0 also runs, without the fused cuBLASLt and cuDNN epilogues) | needs `TornadoExecutionPlan.transferToDevice(Object...)`, `withDynamicShapes()` and the library tasks (`TaskGraph.libraryTask`) with their modules (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`, `tornado-mlx`, `tornado-nccl`), all on Maven Central |
-| A device | CUDA, OpenCL or Metal | optional: the reference backend runs on any CPU |
-| CUDA toolkit | 12 or 13; 13 for Blackwell GPUs (RTX 50 series) | optional, for the CUDA backend |
+| A device | CUDA, OpenCL, Metal or HIP | optional: the reference backend runs on any CPU |
+| CUDA toolkit | 12 or 13; 13 for Blackwell GPUs (RTX 50 series) | for the CUDA backend, which compiles its kernels with the toolkit's NVRTC: the driver alone is not enough |
 | cuDNN, MLX | cuDNN 9; MLX from `brew install mlx` | optional, for `-Djitnn.native` (see [NATIVE.md](NATIVE.md)); cuBLAS, cuFFT and cuSPARSE come with the CUDA toolkit |
 | Python packages | `torch`, `numpy`, `gguf` (llama.cpp's), `onnx`, `onnxruntime`: any recent; `scikit-learn` 1.9.1; `tensorflow` 2.x with Keras 3 | optional, only to regenerate the [references](#regenerating-the-references) |
 
 jitNN depends only on TornadoVM's `tornado-api` and library modules, which Maven fetches from
-Maven Central; the TornadoVM SDK provides them at run time. `jitnn-onnx` and `jitnn-tf` use their own protobuf reader, `jitnn-gguf` its own GGUF
-reader. `jitnn-djl` depends on DJL's `ai.djl:api` (0.38.0). The optional `jitnn-llm`
+Maven Central; at run time TornadoVM comes from Maven Central too, with no SDK installed
+([TornadoVM](#tornadovm)), or from a TornadoVM SDK. `jitnn-onnx` and `jitnn-tf` use their own protobuf reader, `jitnn-gguf` its own GGUF
+reader. `jitnn-djl` depends on DJL's `ai.djl:api` (0.40.0). The optional `jitnn-llm`
 (`./mvnw -Pllm ...`) takes jitllm from Maven Central; it must be built against jitNN's TornadoVM
-(jitNN uses jitllm 3.1.1, built against TornadoVM 8.3.0).
+(jitNN uses jitllm 3.2.0, built against TornadoVM 8.3.0).
 
 ## TornadoVM
 
-jitNN runs on a TornadoVM 8.3.0 SDK, the version it compiles against. Install it, and a JDK, with
-[SDKMAN!](https://sdkman.io), which keeps several versions side by side:
+jitNN runs on TornadoVM 8.3.0. There is nothing to install but a JDK 22 or newer and the GPU's
+driver, plus the CUDA toolkit on NVIDIA (TornadoVM compiles CUDA kernels with its NVRTC): TornadoVM's
+jars come from Maven Central, like any library. Without a build tool, take the one jar,
+`jitnn-<version>.jar`, which has TornadoVM inside with every backend and runs on any machine
+([The one jar](#the-one-jar-without-a-build-tool)). A [TornadoVM SDK](#a-tornadovm-sdk-optional) is
+optional.
+
+### TornadoVM from Maven Central
+
+TornadoVM's jars work like any other library: on the class path, with no launcher, argument file
+or module path. Two steps:
+
+**1. Depend on TornadoVM.** Next to the jitNN modules (see [Maven](#maven)), add TornadoVM's
+API, runtime and library modules, and the driver for your backend. jitNN declares TornadoVM
+`provided`, so Maven does not bring them by itself; `jitnn-bom` manages their versions. Inside
+`<dependencies>`:
+
+```xml
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-api</artifactId></dependency>
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-runtime</artifactId></dependency>
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-cublas</artifactId></dependency>
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-cudnn</artifactId></dependency>
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-cufft</artifactId></dependency>
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-cusparse</artifactId></dependency>
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-cutlass</artifactId></dependency>
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-mlx</artifactId></dependency>
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-nccl</artifactId></dependency>
+```
+
+and one driver:
+
+```xml
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-metal</artifactId></dependency>      <!-- Apple silicon -->
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-cuda</artifactId></dependency>       <!-- NVIDIA -->
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-hip</artifactId></dependency>        <!-- AMD (ROCm) -->
+    <dependency><groupId>io.github.beehive-lab</groupId><artifactId>tornado-drivers-opencl</artifactId></dependency>     <!-- OpenCL: Intel, AMD, NVIDIA, Apple -->
+```
+
+Keep every library module, whatever the backend: jitNN's code refers to all of them, and without
+one some operators fail with `NoClassDefFoundError`. They are small Java jars; the vendor libraries
+of `-Djitnn.native` (cuDNN, MLX) still need installing ([NATIVE.md](NATIVE.md)).
+
+**2. Build and run.** Run your program as any Java program: from your IDE, with
+`mvn exec:java -Dexec.mainClass=Hello`, or with `java`:
 
 ```bash
-curl -s "https://get.sdkman.io" | bash          # once, then open a new shell
-sdk install java 25.0.4-tem                     # any JDK 22+; the TornadoVM SDK does not include one
-sdk install tornadovm 8.3.0-jdk22plus-metal     # the SDK for your platform, from the table below
+mvn package dependency:copy-dependencies
+java -cp "target/dependency/*" uk.ac.manchester.tornado.drivers.TornadoDeviceQuery     # list the devices
+java --enable-native-access=ALL-UNNAMED -cp "target/classes:target/dependency/*" Hello  # TORNADO: [4.0, 5.0, 10.0, 11.0]
+```
+
+`--enable-native-access=ALL-UNNAMED` only keeps the JDK from warning that TornadoVM loads native
+code. `-Djitnn.device=0:1` picks another device and `-Djitnn.native=auto` the vendor libraries. For
+jitNN's CPU backend add `--add-modules jdk.incubator.vector -Djitnn.backend=cpu`
+([CPU_BACKEND.md](CPU_BACKEND.md)).
+
+- **One driver or several.** With one `tornado-drivers-*` jar, device `0:0` is that backend's first
+  device. With several, jitNN loads only those that run on the OS (Metal on macOS; CUDA and HIP
+  elsewhere; OpenCL everywhere) and whose runtime is installed: an OpenCL driver; the NVIDIA driver
+  and the CUDA Toolkit; ROCm with hipRTC. TornadoVM numbers the loaded ones OpenCL first (`0`), then
+  CUDA, HIP and Metal in that order: on macOS OpenCL `0` and Metal `1`, on Linux and Windows OpenCL
+  `0`, CUDA `1`, HIP `2`. jitNN's default device is a Metal one, else a CUDA one, else a HIP one, else
+  an OpenCL one, and `-Djitnn.device` takes a backend's name for another: `opencl`, `cuda:1`. With no
+  GPU runtime, jitNN runs on the host and says what is missing. This holds for an SDK with several
+  backends too: with OpenCL and CUDA installed and no `-Djitnn.device`, jitNN runs on CUDA. Set
+  `-Djitnn.device=opencl`, `tornado.enabled.backends` or a `tornado.<backend>.priority` to use OpenCL; `-Djitnn.tornado.backends=all` loads every driver.
+- **Upgrading TornadoVM** comes with upgrading jitNN: each `jitnn-bom` manages the TornadoVM its
+  jitNN was built against. To try another, give each TornadoVM dependency a `<version>` of its own.
+
+### A TornadoVM SDK (optional)
+
+An SDK brings the `tornado` launcher and a `tornado-argfile`. Install one, and a JDK, with
+[SDKMAN!](https://sdkman.io), and run through its argument file:
+
+```bash
+sdk install java 25.0.4-tem                     # any JDK 22+; the SDK does not include one
+sdk install tornadovm 8.3.0-jdk22plus-metal     # -metal or -opencl on Apple silicon; -cuda, -opencl or -full (every backend) on Linux x86-64
 tornado --devices                               # device ids, as <driver>:<device>
+java @$TORNADOVM_HOME/tornado-argfile -cp jitnn-<version>.jar:. Hello      # the plain jar, no TornadoVM jars
 ```
 
-| Platform | SDKMAN! identifier |
-|---|---|
-| macOS, Apple Silicon | `8.3.0-jdk22plus-metal` (recommended) or `8.3.0-jdk22plus-opencl` |
-| Linux x86-64, NVIDIA GPU | `8.3.0-jdk22plus-cuda` |
-| Linux x86-64, other OpenCL GPU | `8.3.0-jdk22plus-opencl` |
-| Linux x86-64, every backend in one SDK | `8.3.0-jdk22plus-full` |
-| Linux AArch64 (such as NVIDIA Grace), Windows | not on SDKMAN!: see below |
+Use the `jdk22plus` SDKs; the `jdk21` ones do not run jitNN. SDKs for Linux AArch64 (such as NVIDIA
+Grace) and Windows are not on SDKMAN!: unpack one from the
+[TornadoVM 8.3.0 release](https://github.com/beehive-lab/TornadoVM/releases/tag/v8.3.0) and point
+`TORNADOVM_HOME` and `PATH` at it.
 
-Use the `jdk22plus` SDKs; the `jdk21` ones do not run jitNN. Every SDK includes the library modules
-jitNN uses (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`,
-`tornado-mlx`, `tornado-nccl`).
-SDKMAN! sets `TORNADOVM_HOME` and `PATH` for the default version, which
-`sdk default tornadovm <identifier>` changes; `sdk use tornadovm <identifier>` switches the current
-shell only, and `sdk list tornadovm` shows what is available.
-
-### Without SDKMAN!
-
-Every SDK, including CUDA for Linux AArch64 and Windows, is attached to the
-[TornadoVM 8.3.0 release](https://github.com/beehive-lab/TornadoVM/releases/tag/v8.3.0) and on
-[tornadovm.org/downloads](https://www.tornadovm.org/downloads). Unpack it and point `TORNADOVM_HOME`
-at it:
-
-```bash
-curl -fLO https://github.com/beehive-lab/TornadoVM/releases/download/v8.3.0/tornadovm-8.3.0-jdk22plus-cuda-linux-aarch64.tar.gz
-tar xzf tornadovm-8.3.0-jdk22plus-cuda-linux-aarch64.tar.gz
-export TORNADOVM_HOME=$PWD/tornadovm-8.3.0-cuda PATH=$PWD/tornadovm-8.3.0-cuda/bin:$PATH
-tornado --devices
-```
-
-### Building TornadoVM
-
-Build from source only for TornadoVM's `develop` branch, with `JAVA_HOME` at the JDK you will run
-jitNN with:
+To run on TornadoVM's `develop` branch, build it from source with `JAVA_HOME` at the JDK you will
+run jitNN with:
 
 ```bash
 git clone -b develop https://github.com/beehive-lab/TornadoVM && cd TornadoVM
@@ -69,8 +115,8 @@ make jdk22plus BACKEND=opencl,metal      # or BACKEND=cuda, or several
 source setvars.sh                        # JAVA_HOME, TORNADOVM_HOME, PATH
 ```
 
-Run `source setvars.sh` in every shell that builds or runs jitNN, and pass the SDK's version on
-every Maven command (below).
+Run `source setvars.sh` in every shell that builds or runs jitNN, and pass the build's version on
+every Maven command, such as `-Dtornadovm.version=8.3.1-jdk22plus-dev` ([jitNN](#jitnn)).
 
 ## jitNN
 
@@ -81,6 +127,12 @@ git clone https://github.com/beestream-ai/jitNN && cd jitNN
 ./mvnw test -Paccel-tests -Djitnn.test.device=0:0    # plus the device tests
 ```
 
+The device tests need no SDK. With `TORNADOVM_HOME` unset, they put TornadoVM from Maven Central on
+the test class path, with the driver for the machine: Metal on Apple silicon, CUDA with an NVIDIA
+driver loaded, else OpenCL (`-Djitnn.test.tornadovm.backend=hip` or `=opencl` picks one). With an SDK in
+`TORNADOVM_HOME`, they run on it. `scripts/ci/accel-tests.sh` runs them as CI does
+([Continuous integration](#continuous-integration)).
+
 The Maven wrapper downloads Maven 3.9.6 on first use; `./mvnw -o` builds offline once the
 dependencies are in `~/.m2`. To build against a TornadoVM `develop` install instead of the
 release, pass its version on every Maven command: `-Dtornadovm.version=8.3.1-jdk22plus-dev`.
@@ -88,8 +140,10 @@ release, pass its version on every Maven command: `-Dtornadovm.version=8.3.1-jdk
 ### Releases
 
 Released versions are on the [GitHub releases page](https://github.com/beestream-ai/jitNN/releases).
-Each release has one jar, `jitnn-<version>.jar`, with every module in it, and the Javadoc. Releases
-published for Maven are also in GitHub Packages, one artifact per module.
+Each release has the one jar, `jitnn-<version>.jar` (every module but `jitnn-llm`, and TornadoVM with
+every backend), and the Javadoc. The
+modules and `jitnn-bom` are on [Maven Central](https://central.sonatype.com/namespace/ai.beestream)
+under `ai.beestream`, one artifact per module.
 
 #### Which module do I need
 
@@ -105,27 +159,22 @@ Depend on the module for what you do; Maven brings the jitNN modules it builds o
 | Use jitNN as DJL's engine | `jitnn-djl` | onnx, nn, core, DJL's `api` |
 
 `jitnn-llm` (text generation through jitllm) is not released; build it with `-Pllm`. TornadoVM is a
-`provided` dependency of every module: it comes from the TornadoVM SDK at run time
-(`java @$TORNADOVM_HOME/tornado-argfile ...`), never from Maven.
+`provided` dependency of every module, so Maven does not bring it with jitNN. At run time it comes
+from a TornadoVM SDK (`java @$TORNADOVM_HOME/tornado-argfile ...`), or from Maven Central as
+dependencies of your application ([TornadoVM from Maven Central](#tornadovm-from-maven-central)).
 
 #### Maven
 
-Import `jitnn-bom` once, then list modules without versions, so they always match:
+jitNN is on Maven Central, so there is no repository to add. Import `jitnn-bom` once, then list
+modules without versions, so they always match:
 
 ```xml
-<repositories>
-    <repository>
-        <id>github-jitnn</id>
-        <url>https://maven.pkg.github.com/beestream-ai/jitNN</url>
-    </repository>
-</repositories>
-
 <dependencyManagement>
     <dependencies>
         <dependency>
             <groupId>ai.beestream</groupId>
             <artifactId>jitnn-bom</artifactId>
-            <version>0.1.0-alpha</version>
+            <version>0.2.0</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -140,23 +189,24 @@ Import `jitnn-bom` once, then list modules without versions, so they always matc
 </dependencies>
 ```
 
-GitHub Packages asks for a login even for public packages: add a `<server>` with id `github-jitnn`,
-your GitHub user name and a personal access token with the `read:packages` scope to
-`~/.m2/settings.xml`.
-
 #### The one jar, without a build tool
 
-`jitnn-<version>.jar` holds every module except `jitnn-llm`, and nothing else: TornadoVM comes
-from its SDK, and DJL (only for `jitnn-djl`) from your application. Take it from the release page,
-or build it from a checkout:
+`jitnn-<version>.jar` holds every module except `jitnn-llm`, and TornadoVM with all four backends:
+Metal (Apple silicon), CUDA (NVIDIA), HIP (AMD) and OpenCL. It runs with `java` alone, no TornadoVM SDK, on any
+machine: a backend whose driver is not installed there is listed with no devices. DJL (only for
+`jitnn-djl`) comes from your application. Build it from the checkout:
 
 ```bash
 ./mvnw install -DskipTests       # writes jitnn-all/target/jitnn-<version>.jar
+VERSION=$(./mvnw -q help:evaluate -Dexpression=project.version -DforceStdout)   # 0.3.0-dev on develop
+JAR=jitnn-all/target/jitnn-$VERSION.jar
 ```
 
-The commands below use `jitnn-0.1.0-alpha.jar` and a program `Hello.java`. That release was built
-and tested against TornadoVM 8.1.0; the commands use the 8.3.0 SDK that the current code builds
-against.
+The same jar, with the release version in its name, is on the
+[releases page](https://github.com/beestream-ai/jitNN/releases); set `JAR` to the downloaded one
+to use it instead.
+
+The commands below run from the checkout, with a program `Hello.java` there:
 
 ```java
 import ai.beestream.jitnn.JitnnRuntime;
@@ -171,43 +221,61 @@ public class Hello {
 }
 ```
 
-**Compile.** `javac` also needs TornadoVM's API jar, from the SDK, because some `Tensor` methods
-take TornadoVM array types:
-
 ```bash
-javac -cp jitnn-0.1.0-alpha.jar:$TORNADOVM_HOME/share/java/tornado/tornado-api-8.3.0.jar Hello.java
-```
-
-**Run on a GPU.** The TornadoVM argument file sets up its JVM; `-Djitnn.device=<driver>:<device>`
-picks a device (`tornado --devices` lists them):
-
-```bash
-java @$TORNADOVM_HOME/tornado-argfile -cp jitnn-0.1.0-alpha.jar:. Hello
+javac -cp $JAR Hello.java
+java --enable-native-access=ALL-UNNAMED -cp $JAR:. Hello
 # TORNADO: [4.0, 5.0, 10.0, 11.0]
+java -jar $JAR                                                       # the GPU runtimes and devices
+java -jar $JAR examples                                              # the examples; java -jar $JAR MnistMlp runs one
 ```
 
-The argument file puts the current directory on the module path, so run from a directory without
-unrelated or damaged jars in it (macOS `._*.jar` files left by copying count too).
-`java @$TORNADOVM_HOME/tornado-argfile -cp jitnn-0.1.0-alpha.jar Hello.java` compiles and runs
-in one step.
+`java -jar` prints what jitNN finds: on a Mac
 
-**Run on the CPU, without TornadoVM.** Any JDK 22 or newer; the TornadoVM API jar must be on the
-class path (from the SDK, or `tornado-api-8.3.0-jdk22plus.jar` from
-[Maven Central](https://repo1.maven.org/maven2/io/github/beehive-lab/tornado-api/8.3.0-jdk22plus/)):
+```
+jitNN on Mac OS X aarch64, Java 25.0.1+8-LTS
+GPU runtimes:
+  Metal    found
+  CUDA     not on macOS
+  HIP      not on macOS
+  OpenCL   found
+Devices (-Djitnn.device=<name> or <number>):
+  opencl:0   0:0   Apple M4 Pro
+  metal:0    1:0   Apple M4 Pro   <- plans run here
+Backend: tornado, on metal:0 (1:0)
+```
+
+The default device is a Metal one (Apple silicon), else a CUDA one (NVIDIA), else a HIP one (AMD),
+else an OpenCL one. `-Djitnn.device` picks another by name, `opencl`, `cuda:1` (the second CUDA GPU),
+or by number. A backend whose runtime is missing is not loaded: the list says what is missing (an
+NVIDIA driver without the CUDA Toolkit, say), and with no GPU at all jitNN runs on the CPU backend
+and says why. When the toolkit is installed but not found, set `CUDA_PATH` to the CUDA Toolkit, or
+`ROCM_PATH` (or `HIP_PATH`) to the ROCm root for hipRTC. `-Djitnn.backend=cpu` or `=reference` runs on
+the host without the message. `-Djitnn.native=auto` picks the vendor libraries ([NATIVE.md](NATIVE.md)). `java --enable-native-access=ALL-UNNAMED -cp $JAR Hello.java`
+compiles and runs in one step.
+
+**Run on the CPU.** The same jar runs on jitNN's CPU backend:
 
 ```bash
-java --add-modules jdk.incubator.vector -Djitnn.backend=cpu -cp jitnn-0.1.0-alpha.jar:tornado-api-8.3.0-jdk22plus.jar:. Hello
+java --enable-native-access=ALL-UNNAMED --add-modules jdk.incubator.vector -Djitnn.backend=cpu -cp $JAR:. Hello
 # CPU: [4.0, 5.0, 10.0, 11.0]
 ```
 
 Without `--add-modules jdk.incubator.vector`, jitNN uses the `reference` backend (scalar Java).
 
+**With a TornadoVM SDK**, the one jar needs none of it: run it with `java` as above, not through
+the SDK's argument file, which would load a second TornadoVM next to the one inside. To run jitNN on
+an SDK, such as a TornadoVM `develop` build, use the modules from Maven or from this checkout
+([jitNN](#jitnn)) with the SDK's argument file instead.
+
 #### Making a release
 
-Maintainers release from the Actions tab: Release > Run workflow, with the version (for example
-`0.1.0-alpha`). It sets that version on a commit of its own and tags it `v0.1.0-alpha` (`main` keeps its
-`-SNAPSHOT` version), runs the tests, publishes the modules and the BOM to GitHub Packages and
-creates the GitHub release. "Dry run" stops after building and testing.
+Maintainers release from the Actions tab: Release > Run workflow. `develop` and `main` carry the
+next version with `-dev` (for example `0.3.0-dev`), and the run releases it without `-dev` unless
+given another. It sets that version on a commit of its own and tags it `v0.3.0`, runs the tests,
+publishes the modules and the BOM to Maven Central and GitHub Packages, creates the GitHub release
+and moves `develop` to the next version (`0.4.0-dev`). "Dry run" stops after building, testing and
+signing.
+[RELEASING.md](RELEASING.md) covers the Maven Central setup and the workflow's options.
 
 ## Test data
 
@@ -264,8 +332,9 @@ It puts everything in `~/jitnn-data` by default, with its own PyTorch venv there
 
 ## Continuous integration
 
-`.github/workflows/pr-tests.yml` builds and tests every pull request to `main` on two self-hosted
-runners. Each TornadoVM backend gets its own job, in two chains that run in parallel:
+`.github/workflows/pr-tests.yml` builds and tests every pull request to `develop` or `main` that
+changes more than Markdown or `docs/`, on two self-hosted runners. Each TornadoVM backend gets its
+own job, in two chains that run in parallel:
 
 | Runner labels | First job | Then |
 |---|---|---|
@@ -283,9 +352,13 @@ The second job of a chain starts when the first ends, even if the first failed. 
 takes TornadoVM from Maven Central at the pom's `tornadovm.version`: the runtime, the backend's driver
 and its library modules, copied to `target/tornadovm/<version>-<backend>` with a `tornado-argfile`
 that adds every `tornado.*` module there. It then prints the TornadoVM devices. It passes the data gates whose data it finds under `~/jitnn-data`, with a
-warning for each gate it skips. Each job uploads its reports (`ci-reports/<backend>`). Jobs run only
-for branches of this repository, not for forks, because self-hosted runners execute the pull
-request's code. Draft pull requests are skipped until they are marked ready. The script also runs
+warning for each gate it skips. Each job uploads its reports (`ci-reports/<backend>`). Self-hosted runners execute the pull
+request's code, so a first `trust` job decides on a GitHub-hosted runner: branches of this
+repository and forks whose author has write access run at once; other forks wait until a maintainer
+approves the `gpu-runners` environment (required reviewers, under Settings > Environments), and are
+skipped if it has none. Since a pull request runs its own copy of the workflow, the repository must
+also require approval for every fork run from external contributors (Settings > Actions > General),
+and a maintainer approves only after reading the diff, `.github/` and `scripts/` above all. Draft pull requests are skipped until they are marked ready. The script also runs
 locally, after `./mvnw install`.
 
 Each runner needs a JDK 22+ and its GPU drivers (CUDA, OpenCL, Metal), but no TornadoVM SDK: a
