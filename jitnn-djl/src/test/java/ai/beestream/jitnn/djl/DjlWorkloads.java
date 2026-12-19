@@ -87,6 +87,48 @@ final class DjlWorkloads {
         return out;
     }
 
+    /**
+     * DJL's SSD output translation in miniature (PtSsdTranslator): scores and boxes computed on the device, a score mask
+     * read once, both filtered by it, transposed and read row by row. Returns every value read, then (when {@code
+     * transfers} is not null) the transfers from the second filter to the last row read, as {@code transferStats}
+     * deltas: [fetches, elements, re-uploads, elements, input copies, elements].
+     */
+    static List<Float> ssdReads(long[] transfers) {
+        List<Float> out = new ArrayList<>();
+        try (NDManager m = NDManager.newBaseManager()) {
+            int anchors = 300;
+            float[] s = resizeInput(2 * anchors, 1f);
+            float[] b = resizeInput(4 * anchors, 10f);
+            NDArray prob = m.create(s, new Shape(2, anchors)).mul(1f);
+            // FLOAT64 boxes, as the translator's (its anchors are doubles), read with toDoubleArray
+            double[] bd = new double[b.length];
+            for (int i = 0; i < b.length; i++) {
+                bd[i] = b[i];
+            }
+            NDArray boxes = m.create(bd, new Shape(anchors, 4)).add(1.0);
+            NDArray cut = prob.get(1).gte(0.8f);
+            NDArray kept = boxes.transpose().booleanMask(cut, 1).transpose();
+            long[] before = ai.beestream.jitnn.JitnnRuntime.transferStats();
+            NDArray p = prob.booleanMask(cut, 1);
+            p = p.transpose();
+            for (int i = 0; i < p.getShape().get(0); i++) {
+                for (float v : p.get(i).toFloatArray()) {
+                    out.add(v);
+                }
+                for (double v : kept.get(i).toDoubleArray()) {
+                    out.add((float) v);
+                }
+            }
+            if (transfers != null) {
+                long[] after = ai.beestream.jitnn.JitnnRuntime.transferStats();
+                for (int i = 0; i < transfers.length; i++) {
+                    transfers[i] = after[i] - before[i];
+                }
+            }
+        }
+        return out;
+    }
+
     /** n values in [0, scale), deterministic. */
     static float[] resizeInput(int n, float scale) {
         float[] v = new float[n];

@@ -181,6 +181,158 @@ class DjlEngineAccelTest {
     }
 
     @Test
+    void ssdOutputReadsWithoutRoundTrips() {
+        List<Float> expected = JitnnRuntime.with(Backend.REFERENCE, () -> DjlWorkloads.ssdReads(null));
+        long[] transfers = new long[6];
+        List<Float> actual = JitnnRuntime.with(Backend.TORNADO, () -> DjlWorkloads.ssdReads(transfers));
+        assertEquals(expected, actual);
+        assertTrue(actual.size() >= 6 * 10, actual.size() + " values read");
+        // the second filter, the transpose and every row read work on data the mask's read already brought to the
+        // host: nothing goes back to the device and nothing more is read from it, save the filtered array's one fetch
+        assertEquals(0, transfers[2] + transfers[4], "uploads " + java.util.Arrays.toString(transfers));
+        assertTrue(transfers[0] <= 1, "fetches " + java.util.Arrays.toString(transfers));
+    }
+
+    @Test
+    void masksOnTheHostOnlyThisThreadsResult() throws Exception {
+        // a plan output synced on another thread stays lazy here and reads the right values; the same output masked
+        // on the thread that synced it is selected on the host
+        java.util.concurrent.ExecutorService other = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            other.submit(() -> JitnnRuntime.setBackend(Backend.TORNADO)).get();
+            JitnnNDArray y = (JitnnNDArray) other.submit(() -> {
+                NDArray v = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3)).mul(2f);
+                assertEquals(42f, v.sum().getFloat());
+                return v;
+            }).get();
+            assertTrue(!y.tensor().storage().isHostValid(), "computed by the plan, not fetched");
+            float[] read = JitnnRuntime.with(Backend.TORNADO, () -> {
+                NDArray r = y.booleanMask(mask, 1);
+                assertTrue(!((JitnnNDArray) r).tensor().storage().isHostValid(), "another thread's result: lazy");
+                return r.toFloatArray();
+            });
+            assertArrayEquals(new float[] { 2, 6, 8, 12 }, read);
+            NDArray own = other.submit(() -> y.booleanMask(mask, 1)).get();
+            assertTrue(((JitnnNDArray) own).tensor().storage().isHostValid(), "the syncing thread's result: on the host");
+            assertArrayEquals(new float[] { 2, 6, 8, 12 }, own.toFloatArray());
+        } finally {
+            other.shutdown();
+        }
+    }
+
+    @Test
+    void maskOfAnOutputReusedMeanwhileStaysLazy() {
+        // this thread's result, whose plan buffer a later execution then reused (as another thread running the same
+        // plan does): the host path does not throw but stays lazy, and reading the selection reports the data as gone
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                JitnnNDArray y = (JitnnNDArray) m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3)).mul(2f);
+                assertEquals(42f, y.sum().getFloat());
+                assertTrue(y.tensor().storage().isSyncedHere() && !y.tensor().storage().isHostValid(), "synced here, not fetched");
+                ai.beestream.jitnn.engine.StorageRaceHooks.rebind(y.tensor());
+                NDArray r = y.booleanMask(m.create(new boolean[] { true, false, true }), 1);
+                assertTrue(!((JitnnNDArray) r).tensor().storage().isHostValid(), "lazy");
+                RuntimeException gone = org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, r::toFloatArray);
+                StringBuilder causes = new StringBuilder();
+                for (Throwable c = gone; c != null; c = c.getCause()) {
+                    causes.append(c).append(" / ");
+                }
+                assertTrue(causes.toString().contains("gone") || causes.toString().contains("reused"), causes.toString());
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void packedBytesUnpackAndPackInOneKernelEach() {
+        for (int count : new int[] { 16, 1001, 4096 }) {
+            Object[] d = DjlEngineTest.randomPackedBytes(count, count);
+            int[] words = (int[]) d[0];
+            for (boolean signed : new boolean[] { false, true }) {
+                java.util.function.Supplier<float[]> unpack = () -> PackedBytes.unpack(ai.beestream.jitnn.Tensor.of(words, words.length), count, signed, new int[] { count }).toFloatArray();
+                long[] k0 = JitnnRuntime.trafficStats();
+                float[] dev = JitnnRuntime.with(Backend.TORNADO, unpack);
+                long[] k1 = JitnnRuntime.trafficStats();
+                assertArrayEquals((float[]) d[signed ? 2 : 1], dev, count + (signed ? " INT8" : " UINT8"));
+                assertArrayEquals(JitnnRuntime.with(Backend.REFERENCE, unpack), dev);
+                assertEquals(1, k1[0] - k0[0], "plans");
+                assertEquals(1, k1[1] - k0[1], "kernels of the unpack plan");
+            }
+            if (count % 4 == 0) {
+                // unpack then pack in one plan: two kernels, the words back
+                long[] k0 = JitnnRuntime.trafficStats();
+                int[] back = JitnnRuntime.with(Backend.TORNADO,
+                        () -> PackedBytes.pack(PackedBytes.unpack(ai.beestream.jitnn.Tensor.of(words, words.length), count, false, new int[] { count / 4, 4 })).toIntArray());
+                long[] k1 = JitnnRuntime.trafficStats();
+                assertArrayEquals(words, back);
+                assertEquals(2, k1[1] - k0[1], "kernels of the unpack and pack plan");
+            }
+        }
+    }
+
+    @Test
+    void packedBytesEdgeValuesAndPackOnDevice() {
+        ai.beestream.jitnn.Tensor w = ai.beestream.jitnn.Tensor.of(DjlEngineTest.edgeWords(), 2);
+        for (boolean signed : new boolean[] { false, true }) {
+            float[] dev = JitnnRuntime.with(Backend.TORNADO, () -> PackedBytes.unpack(w, 6, signed, new int[] { 6 }).toFloatArray());
+            assertArrayEquals(signed ? DjlEngineTest.EDGE_SIGNED : DjlEngineTest.EDGE_UNSIGNED, dev, signed ? "INT8" : "UINT8");
+        }
+        float[] v = { 0, 1, 127, 128, 255, 128, 1, 0 };
+        int[] expect = { 0 | (1 << 8) | (127 << 16) | (128 << 24), 255 | (128 << 8) | (1 << 16) };
+        assertArrayEquals(expect, JitnnRuntime.with(Backend.TORNADO, () -> PackedBytes.pack(ai.beestream.jitnn.Tensor.of(v, 8)).toIntArray()));
+    }
+
+    @Test
+    void packedBytesUploadOneBytePerValue() {
+        byte[] px = new byte[48 * 64 * 3];
+        float[] f = new float[px.length];
+        float[] v = DjlWorkloads.resizeInput(px.length, 256f);
+        for (int i = 0; i < px.length; i++) {
+            px[i] = (byte) (int) v[i];
+            f[i] = px[i] & 0xFF;
+        }
+        // the same UINT8 image packed (bytes) and unpacked (FP32 retagged), on the same backend: the same FP32 bits
+        java.util.function.Function<Boolean, List<Float>> program = packed -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                NDArray img = packed ? m.create(java.nio.ByteBuffer.wrap(px), new Shape(48, 64, 3), DataType.UINT8)
+                        : m.create(f, new Shape(48, 64, 3)).toType(DataType.UINT8, false);
+                assertEquals(packed, ((JitnnNDArray) img).packed() != null);
+                List<Float> out = new java.util.ArrayList<>();
+                for (float x : img.div(255.0).sum(new int[] { 2 }).toFloatArray()) {
+                    out.add(x);
+                }
+                // 30 x 20 x 3 outputs (a multiple of 4) stay packed; 31 x 21 x 3 = 1,953 do not and are unpacked
+                for (int[] size : new int[][] { { 30, 20 }, { 31, 21 } }) {
+                    NDArray r = ai.djl.modality.cv.util.NDImageUtils.resize(img, size[0], size[1], ai.djl.modality.cv.Image.Interpolation.BILINEAR);
+                    assertEquals(packed && size[0] * size[1] * 3 % 4 == 0, ((JitnnNDArray) r).packed() != null, java.util.Arrays.toString(size));
+                    assertEquals(DataType.UINT8, r.getDataType());
+                    for (float x : r.toType(DataType.FLOAT32, false).div(255.0).toFloatArray()) {
+                        out.add(x);
+                    }
+                }
+                return out;
+            }
+        };
+        long[] t0 = JitnnRuntime.transferStats();
+        List<Float> unpacked = JitnnRuntime.with(Backend.TORNADO, () -> program.apply(false));
+        long[] t1 = JitnnRuntime.transferStats();
+        List<Float> packed = JitnnRuntime.with(Backend.TORNADO, () -> program.apply(true));
+        long[] t2 = JitnnRuntime.transferStats();
+        assertEquals(unpacked.size(), packed.size());
+        assertEquals(48 * 64 + 30 * 20 * 3 + 31 * 21 * 3, packed.size());
+        for (int i = 0; i < unpacked.size(); i++) {
+            assertEquals(Float.floatToRawIntBits(unpacked.get(i)), Float.floatToRawIntBits(packed.get(i)), "value " + i);
+        }
+        // the packed image goes up as 48 * 64 * 3 / 4 words per plan (three plans), the unpacked one as one FP32 per value
+        long packedElements = t2[5] - t1[5];
+        long unpackedElements = t1[5] - t0[5];
+        assertTrue(unpackedElements >= 3L * px.length, unpackedElements + " input elements uploaded unpacked");
+        // (both runs upload the same resize constants besides the image)
+        assertTrue(2 * packedElements < unpackedElements, packedElements + " input elements uploaded packed, " + unpackedElements + " unpacked");
+    }
+
+    @Test
     void resizeLikePyTorch() {
         List<Float> expected = JitnnRuntime.with(Backend.REFERENCE, DjlWorkloads::resizeImages);
         List<Float> actual = JitnnRuntime.with(Backend.TORNADO, DjlWorkloads::resizeImages);

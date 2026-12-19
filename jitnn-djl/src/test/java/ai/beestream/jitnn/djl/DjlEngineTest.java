@@ -92,6 +92,91 @@ class DjlEngineTest {
     }
 
     @Test
+    void createsBytesPacked() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            byte[] px = new byte[19];
+            for (int i = 0; i < px.length; i++) {
+                px[i] = (byte) (i * 37 - 100);
+            }
+            for (DataType type : new DataType[] { DataType.UINT8, DataType.INT8 }) {
+                float[] expected = new float[px.length];
+                for (int i = 0; i < px.length; i++) {
+                    expected[i] = type == DataType.INT8 ? px[i] : px[i] & 0xFF;
+                }
+                JitnnNDArray a = (JitnnNDArray) m.create(java.nio.ByteBuffer.wrap(px), new Shape(19), type);
+                // one byte per value through the upload: four values to an INT32 word, the last word partly filled
+                assertTrue(a.packed() != null, type + " not packed");
+                assertEquals(5, a.packed().words().numel());
+                assertEquals(type, a.getDataType());
+                assertArrayEquals(expected, a.toType(DataType.FLOAT32, false).toFloatArray());
+                assertArrayEquals(expected, a.tensor().toFloatArray());
+                assertArrayEquals(px, a.toByteArray());
+                // reshape, retagging and duplicates stay packed (host data); arithmetic reads the unpacked values
+                assertTrue(((JitnnNDArray) a.reshape(1, 19)).packed() != null);
+                assertTrue(((JitnnNDArray) a.duplicate()).packed() != null);
+                float[] plus = a.add(0.5f).toFloatArray();
+                for (int i = 0; i < px.length; i++) {
+                    assertEquals(expected[i] + 0.5f, plus[i]);
+                }
+                // in place: the array then holds an ordinary tensor
+                a.addi(1);
+                assertTrue(a.packed() == null);
+                assertEquals(expected[3] + 1, a.toType(DataType.FLOAT32, false).toFloatArray()[3]);
+            }
+            // fewer than 16 values: plain FP32 host data, as before
+            assertTrue(((JitnnNDArray) m.create(java.nio.ByteBuffer.wrap(new byte[] { 1, 2, 3 }), new Shape(3), DataType.UINT8)).packed() == null);
+        }
+    }
+
+    @Test
+    void packedBytesInPlaceWritesMasksAndIndexes() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            int n = 20;
+            byte[] first = new byte[n];
+            byte[] second = new byte[n];
+            first[3] = 1;
+            second[5] = 1;
+            second[19] = 1;
+            NDArray rows = m.arange((float) n).reshape(1, n);
+            NDArray mask = m.create(java.nio.ByteBuffer.wrap(first), new Shape(n), DataType.BOOLEAN);
+            assertTrue(((JitnnNDArray) mask).packed() != null);
+            assertArrayEquals(new float[] { 3 }, rows.booleanMask(mask, 1).toFloatArray());
+            // new contents stay packed and the mask's remembered positions go
+            mask.set(java.nio.ByteBuffer.wrap(second));
+            assertTrue(((JitnnNDArray) mask).packed() != null);
+            assertArrayEquals(second, mask.toByteArray());
+            assertArrayEquals(new float[] { 5, 19 }, rows.booleanMask(mask, 1).toFloatArray());
+            // reading packed indices runs nothing that is recorded
+            NDArray pending = rows.add(1);
+            int recorded = ai.beestream.jitnn.JitnnRuntime.pending();
+            NDArray picked = rows.reshape(n).get(new NDIndex("{}", mask));
+            assertTrue(ai.beestream.jitnn.JitnnRuntime.pending() >= recorded, "the index read ran recorded operators");
+            assertArrayEquals(new float[] { 5, 19 }, picked.toFloatArray());
+            assertEquals(1, pending.toFloatArray()[0]);
+        }
+    }
+
+    @Test
+    void masksKeepExactDoubles() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray a = m.create(new double[] { 0.1, 0.2, 0.3, 0.4, 0.5, 0.6 }, new Shape(2, 3));
+            NDArray r = a.booleanMask(m.create(new boolean[] { true, false, true }), 1);
+            assertEquals(new Shape(2, 2), r.getShape());
+            assertArrayEquals(new double[] { 0.1, 0.3, 0.4, 0.6 }, r.toDoubleArray());
+            assertArrayEquals(new double[] { 0.4, 0.5, 0.6 }, a.booleanMask(m.create(new boolean[] { false, true }), 0).toDoubleArray());
+        }
+    }
+
+    @Test
+    void complexHostDataIsNotSlicedAsReal() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray c = m.create(new float[] { 1, 2, 3, 4 }).toType(DataType.COMPLEX64, false);
+            c.toByteBuffer();
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> c.get("1:3"));
+        }
+    }
+
+    @Test
     void emptyArrays() {
         try (NDManager m = NDManager.newBaseManager()) {
             NDArray e = m.create(new Shape(2, 0, 1));
@@ -113,6 +198,97 @@ class DjlEngineTest {
             assertEquals(new Shape(2, 0), full.get(":4, 3:4").getShape());
             assertEquals(new Shape(0), m.create(new Shape(2)).get("2:3").getShape());
             assertArrayEquals(new float[] { 3, 4 }, full.get("1:5, :").toFloatArray());
+        }
+    }
+
+    @Test
+    void resizesPackedBytesExactly() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            int h = 23, w = 31;
+            byte[] px = new byte[h * w * 3];
+            float[] f = new float[px.length];
+            float[] v = DjlWorkloads.resizeInput(px.length, 256f);
+            for (int i = 0; i < px.length; i++) {
+                px[i] = (byte) (int) v[i];
+                f[i] = px[i] & 0xFF;
+            }
+            NDArray packed = m.create(java.nio.ByteBuffer.wrap(px), new Shape(h, w, 3), DataType.UINT8);
+            NDArray plain = m.create(f, new Shape(h, w, 3)).toType(DataType.UINT8, false);
+            assertTrue(((JitnnNDArray) plain).packed() == null);
+            for (int[] size : new int[][] { { 12, 8 }, { 40, 20 } }) {
+                NDArray a = ai.djl.modality.cv.util.NDImageUtils.resize(packed, size[0], size[1], ai.djl.modality.cv.Image.Interpolation.BILINEAR);
+                NDArray b = ai.djl.modality.cv.util.NDImageUtils.resize(plain, size[0], size[1], ai.djl.modality.cv.Image.Interpolation.BILINEAR);
+                // the output of packed bytes is packed bytes again, with the same values as the FP32 path
+                assertTrue(((JitnnNDArray) a).packed() != null);
+                assertEquals(b.getShape(), a.getShape());
+                assertEquals(DataType.UINT8, a.getDataType());
+                assertArrayEquals(b.toType(DataType.FLOAT32, false).toFloatArray(), a.toType(DataType.FLOAT32, false).toFloatArray());
+                assertArrayEquals(b.toType(DataType.FLOAT32, false).div(255.0).toFloatArray(), a.div(255.0).toFloatArray());
+            }
+        }
+    }
+
+    /**
+     * Words of random bytes and, per byte, its UINT8 and INT8 value; {@code count} values (a tail word when not a
+     * multiple of 4). Shared with the device test.
+     */
+    /** Edge bytes: signed -128, -1, 0, 127 and unsigned 0, 128, 255, 6 values (a tail of 2 in the second word). */
+    static int[] edgeWords() {
+        byte[] b = { -128, -1, 0, 127, 0, (byte) 128, (byte) 255, 0 };
+        int[] w = new int[2];
+        for (int i = 0; i < b.length; i++) {
+            w[i / 4] |= (b[i] & 0xFF) << (8 * (i % 4));
+        }
+        return w;
+    }
+
+    static final float[] EDGE_SIGNED = { -128, -1, 0, 127, 0, -128 };
+    static final float[] EDGE_UNSIGNED = { 128, 255, 0, 127, 0, 128 };
+
+    @Test
+    void unpacksEdgeBytesAndRejectsTooLargeCount() {
+        Tensor w = Tensor.of(edgeWords(), 2);
+        assertArrayEquals(EDGE_SIGNED, PackedBytes.unpack(w, 6, true, new int[] { 6 }).toFloatArray());
+        assertArrayEquals(EDGE_UNSIGNED, PackedBytes.unpack(w, 6, false, new int[] { 6 }).toFloatArray());
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> PackedBytes.unpack(w, 9, false, new int[] { 9 }));
+    }
+
+    @Test
+    void packsValuesNotFromUnpack() {
+        float[] v = { 0, 1, 127, 128, 255, 128, 1, 0 };
+        int[] expect = { 0 | (1 << 8) | (127 << 16) | (128 << 24), 255 | (128 << 8) | (1 << 16) };
+        assertArrayEquals(expect, PackedBytes.pack(Tensor.of(v, 8)).toIntArray());
+    }
+
+    static Object[] randomPackedBytes(int count, long seed) {
+        java.util.Random r = new java.util.Random(seed);
+        byte[] b = new byte[(count + 3) / 4 * 4];
+        r.nextBytes(b);
+        int[] words = new int[b.length / 4];
+        float[] unsigned = new float[count];
+        float[] signed = new float[count];
+        for (int i = 0; i < b.length; i++) {
+            words[i / 4] |= (b[i] & 0xFF) << (8 * (i % 4));
+            if (i < count) {
+                unsigned[i] = b[i] & 0xFF;
+                signed[i] = b[i];
+            }
+        }
+        return new Object[] { words, unsigned, signed };
+    }
+
+    @Test
+    void unpacksAndPacksBytesExactly() {
+        for (int count : new int[] { 16, 1001 }) {
+            Object[] d = randomPackedBytes(count, count);
+            int[] words = (int[]) d[0];
+            Tensor w = Tensor.of(words, words.length);
+            assertArrayEquals((float[]) d[1], PackedBytes.unpack(w, count, false, new int[] { count }).toFloatArray());
+            assertArrayEquals((float[]) d[2], PackedBytes.unpack(w, count, true, new int[] { count }).toFloatArray());
+            // shape and the full words back
+            Tensor all = PackedBytes.unpack(w, words.length * 4, false, new int[] { words.length, 4 });
+            assertArrayEquals(new int[] { words.length, 4 }, all.shape().dims());
+            assertArrayEquals(words, PackedBytes.pack(all).toIntArray());
         }
     }
 
@@ -146,6 +322,250 @@ class DjlEngineTest {
                 org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () -> Engine.getInstance().newGradientCollector());
             }
             Engine.getInstance().newGradientCollector().close();
+        }
+    }
+
+    @Test
+    void slicesTransposesAndMasksHostDataOnTheHost() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray a = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3));
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            for (NDArray r : new NDArray[] { a.get(1), a.get(":, 1:"), a.transpose(), a.transpose().get(2) }) {
+                assertTrue(((JitnnNDArray) r).tensor().storage().isHostValid(), "not host data");
+            }
+            // a mask selects on the host only a result this thread's sync computed (masksOnTheHostOnlyWhatThisThreadComputed)
+            assertArrayEquals(new float[] { 4, 5, 6 }, a.get(1).toFloatArray());
+            assertArrayEquals(new float[] { 2, 3, 5, 6 }, a.get(":, 1:").toFloatArray());
+            assertArrayEquals(new float[] { 1, 4, 2, 5, 3, 6 }, a.transpose().toFloatArray());
+            assertArrayEquals(new float[] { 3, 6 }, a.transpose().get(2).toFloatArray());
+            assertArrayEquals(new float[] { 1, 3, 4, 6 }, a.booleanMask(mask, 1).toFloatArray());
+            assertArrayEquals(new float[] { 1, 3, 4, 6 }, a.transpose().booleanMask(mask, 0).transpose().toFloatArray());
+            NDArray c = m.create(DjlWorkloads.resizeInput(24, 1f), new Shape(2, 3, 4));
+            assertArrayEquals(c.toFloatArray(), c.transpose(2, 0, 1).transpose(1, 2, 0).toFloatArray());
+            assertEquals(c.get(1, 2, 3).getFloat(), c.transpose(2, 0, 1).get(3, 1, 2).getFloat());
+            assertEquals(new Shape(4, 2, 3), c.transpose(2, 0, 1).getShape());
+            List<Float> reads = DjlWorkloads.ssdReads(null);
+            assertTrue(reads.size() > 0 && reads.size() % 6 == 0);
+        }
+    }
+
+    @Test
+    void hostResultCapPicksThePath() {
+        int max = JitnnNDArray.HOST_RESULT_MAX;
+        try (NDManager m = NDManager.newBaseManager()) {
+            // slices: a row of exactly HOST_RESULT_MAX values runs on the host, a row of one more stays on the device path
+            for (int n : new int[] { max, max + 1 }) {
+                float[] v = DjlWorkloads.resizeInput(3 * n, 1f);
+                NDArray a = m.create(v, new Shape(3, n));
+                NDArray row = a.get(1);
+                assertEquals(n == max, onHost(row), "slice of " + n + " values on the host");
+                assertArrayEquals(java.util.Arrays.copyOfRange(v, n, 2 * n), row.toFloatArray());
+            }
+            // transposes: 64 x 64 = HOST_RESULT_MAX values on the host, 17 x 241 = HOST_RESULT_MAX + 1 on the device path
+            for (int[] d : new int[][] { { 64, 64 }, { 17, 241 } }) {
+                int n = d[0] * d[1];
+                float[] v = DjlWorkloads.resizeInput(n, 1f);
+                NDArray t = m.create(v, new Shape(d[0], d[1])).transpose();
+                assertEquals(n == max, onHost(t), "transpose of " + n + " values on the host");
+                float[] expected = new float[n];
+                for (int i = 0; i < d[0]; i++) {
+                    for (int j = 0; j < d[1]; j++) {
+                        expected[j * d[0] + i] = v[i * d[1] + j];
+                    }
+                }
+                assertArrayEquals(expected, t.toFloatArray());
+            }
+        }
+    }
+
+    private static boolean onHost(NDArray a) {
+        return ((JitnnNDArray) a).tensor().storage().isHostValid();
+    }
+
+    @Test
+    void transposeRejectsBadPermutations() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            // host data (the host path) and a device result (the device path) reject the same permutations
+            NDArray host = m.create(new float[] { 1, 2, 3, 4 }, new Shape(2, 2));
+            NDArray device = host.mul(2f);
+            for (NDArray a : new NDArray[] { host, device }) {
+                for (int[] axes : new int[][] { { 0, 0 }, { 1, 1 }, { 0, 1, 2 }, { 0 }, { 0, 2 } }) {
+                    org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> a.transpose(axes),
+                            java.util.Arrays.toString(axes));
+                }
+            }
+            assertArrayEquals(new float[] { 1, 3, 2, 4 }, host.transpose(1, 0).toFloatArray());
+            assertArrayEquals(new float[] { 1, 2, 3, 4 }, host.transpose(-2, -1).toFloatArray());
+        }
+    }
+
+    @Test
+    void masksATensorStillQueuedOnAnotherThread() throws Exception {
+        java.util.concurrent.ExecutorService other = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (NDManager m = NDManager.newBaseManager()) {
+            // x is recorded on this thread and not run yet; the other thread's trace is empty, so nothing there says
+            // x is waiting: the selection must not read x's storage (it has no contents) but stay lazy
+            NDArray x = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3)).mul(2f);
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            NDArray r = other.submit(() -> x.booleanMask(mask, 1)).get();
+            assertArrayEquals(new float[] { 2, 4, 6, 8, 10, 12 }, x.toFloatArray());
+            assertArrayEquals(new float[] { 2, 6, 8, 12 }, other.submit(() -> r.toFloatArray()).get());
+        } finally {
+            other.shutdown();
+        }
+    }
+
+    @Test
+    void masksOnTheHostOnlyWhatThisThreadComputed() {
+        // the host path takes only an output whose plan a sync on this thread ran to completion: host data the user
+        // created, and a result still pending on this thread, stay lazy; the values are the same either way
+        ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                NDArray mask = m.create(new boolean[] { true, false, true });
+                NDArray host = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3));
+                NDArray r = host.booleanMask(mask, 1);
+                assertTrue(!onHost(r), "host data the user created: lazy");
+                assertArrayEquals(new float[] { 1, 3, 4, 6 }, r.toFloatArray());
+                NDArray y = host.mul(2f);
+                // a computed mask: its read syncs this thread, which runs y's plan too, so y is this thread's own result
+                NDArray cut = m.create(new float[] { 1, 0, 1 }).gt(0.5f);
+                NDArray s = y.booleanMask(cut, 1);
+                assertTrue(onHost(s), "this thread's synced result: on the host");
+                assertEquals(0, ai.beestream.jitnn.JitnnRuntime.pending());
+                assertArrayEquals(new float[] { 2, 6, 8, 12 }, s.toFloatArray());
+            }
+            return null;
+        });
+    }
+
+    @Test
+    void masksAnotherThreadsResultLazily() throws Exception {
+        // a CPU-backend result computed on another thread, finished or still being written, never takes the host path:
+        // the selection stays lazy and reads the finished values
+        java.util.concurrent.ExecutorService other = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);
+            Tensor done = other.submit(() -> ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+                Tensor y = x.mul(3f);
+                y.toFloatArray();
+                return y;
+            })).get();
+            float[] read = ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+                NDArray r = new JitnnNDArray((JitnnNDManager) m, done, DataType.FLOAT32).booleanMask(mask, 1);
+                assertTrue(!onHost(r), "another thread's finished result: lazy");
+                return r.toFloatArray();
+            });
+            assertArrayEquals(new float[] { 3, 9, 12, 18 }, read);
+
+            BlockingCopy op = new BlockingCopy();
+            Tensor y = Tensor.result(x.shape(), ai.beestream.jitnn.DType.F32);
+            java.util.concurrent.Future<float[]> run = other.submit(() -> ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+                Tensor.record(op, new Tensor[] { x }, new Tensor[] { y }, null, null, true);
+                return y.toFloatArray();
+            }));
+            try {
+                assertTrue(op.started.await(10, java.util.concurrent.TimeUnit.SECONDS), "kernel started");
+                // one block: JitnnRuntime.with runs what is pending when it ends, so the read stays after the kernel
+                float[] late = ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+                    NDArray r = new JitnnNDArray((JitnnNDManager) m, y, DataType.FLOAT32).booleanMask(mask, 1);
+                    assertTrue(!onHost(r), "another thread's result being written: lazy");
+                    op.release.countDown();
+                    try {
+                        assertArrayEquals(new float[] { 101, 102, 103, 104, 105, 106 }, run.get());
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                    return r.toFloatArray();
+                });
+                assertArrayEquals(new float[] { 101, 103, 104, 106 }, late);
+            } finally {
+                op.release.countDown();
+            }
+        } finally {
+            other.shutdown();
+        }
+    }
+
+    @Test
+    void aFailedKernelLeavesNoHostMask() {
+        // the CPU backend's kernel throws after writing part of its output: the sync fails, so the output is not this
+        // thread's finished result, and a selection of it stays lazy instead of copying the partial values
+        Failing op = new Failing();
+        ai.beestream.jitnn.JitnnRuntime.with(ai.beestream.jitnn.Backend.CPU, () -> {
+            try (NDManager m = NDManager.newBaseManager()) {
+                Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);
+                Tensor y = Tensor.result(x.shape(), ai.beestream.jitnn.DType.F32);
+                Tensor.record(op, new Tensor[] { x }, new Tensor[] { y }, null, null, true);
+                org.junit.jupiter.api.Assertions.assertThrows(RuntimeException.class, () -> ai.beestream.jitnn.JitnnRuntime.sync());
+                assertTrue(!y.storage().isSyncedHere(), "a failed run marks nothing");
+                NDArray r = new JitnnNDArray((JitnnNDManager) m, y, DataType.FLOAT32).booleanMask(m.create(new boolean[] { true, false, true }), 1);
+                assertTrue(!onHost(r), "lazy");
+                assertTrue(ai.beestream.jitnn.JitnnRuntime.pending() > 0, "the selection is recorded, not run");
+                r.close();
+            }
+            return null;
+        });
+    }
+
+    /** Writes its output's first value, then throws, on the CPU backend. */
+    private static final class Failing implements ai.beestream.jitnn.engine.Op {
+        @Override
+        public String name() {
+            return "testFailing";
+        }
+
+        @Override
+        public void emit(ai.beestream.jitnn.engine.Emitter e, ai.beestream.jitnn.engine.Node node) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void reference(ai.beestream.jitnn.engine.Node node) {
+            cpu(node);
+        }
+
+        @Override
+        public boolean cpu(ai.beestream.jitnn.engine.Node node) {
+            ((uk.ac.manchester.tornado.api.types.arrays.FloatArray) node.out(0).storage().host()).set(0, 42f);
+            throw new IllegalStateException("kernel failed");
+        }
+    }
+
+    /** Copies its input plus 100, on the CPU backend once {@link #release} opens. */
+    private static final class BlockingCopy implements ai.beestream.jitnn.engine.Op {
+        final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+
+        @Override
+        public String name() {
+            return "testBlockingCopy";
+        }
+
+        @Override
+        public void emit(ai.beestream.jitnn.engine.Emitter e, ai.beestream.jitnn.engine.Node node) {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public void reference(ai.beestream.jitnn.engine.Node node) {
+            cpu(node);
+        }
+
+        @Override
+        public boolean cpu(ai.beestream.jitnn.engine.Node node) {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            var in = (uk.ac.manchester.tornado.api.types.arrays.FloatArray) node.in(0).storage().host();
+            var out = (uk.ac.manchester.tornado.api.types.arrays.FloatArray) node.out(0).storage().host();
+            for (int i = 0; i < node.out(0).numel(); i++) {
+                out.set(i, in.get(i) + 100);
+            }
+            return true;
         }
     }
 

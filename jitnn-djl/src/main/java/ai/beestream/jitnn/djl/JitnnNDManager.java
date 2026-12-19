@@ -116,13 +116,18 @@ public class JitnnNDManager extends BaseNDManager {
     @Override
     public JitnnNDArray create(Buffer data, Shape shape, DataType dataType) {
         int size = Math.toIntExact(shape.size());
-        float[] values = new float[size];
         Buffer b = data.duplicate();
         b.rewind();
         if (b instanceof ByteBuffer bytes) {
             bytes.order(ByteOrder.nativeOrder());
             b = dataType.asDataType(bytes);
         }
+        if (b instanceof ByteBuffer bytes && size >= PACK_MIN && (long) size * 4 < PERSISTENT_BYTES) {
+            // 8-bit values (a decoded image): kept packed, so a plan uploads one byte per value and converts on the
+            // device; arrays that would be persistent as FP32 keep that path (uploaded once, as before)
+            return new JitnnNDArray(this, new JitnnNDArray.Packed(Tensor.of(pack(bytes, size), (size + 3) / 4), size, dataType == DataType.INT8), shape, dataType);
+        }
+        float[] values = new float[size];
         if (b instanceof FloatBuffer f) {
             f.get(values, 0, size);
         } else if (b instanceof DoubleBuffer d) {
@@ -164,6 +169,21 @@ public class JitnnNDManager extends BaseNDManager {
             array.keepHost(HostValues.read(b, dataType, size));
         }
         return array;
+    }
+
+    /** 8-bit arrays of at least this many values are created packed ({@link JitnnNDArray#packed}). */
+    static final int PACK_MIN = 16;
+
+    /** The first {@code size} bytes of {@code bytes} (from its position), four to an INT32 word, the first in the low bits. */
+    static int[] pack(ByteBuffer bytes, int size) {
+        int[] w = new int[(size + 3) / 4];
+        ByteBuffer le = bytes.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        le.asIntBuffer().get(w, 0, size / 4);
+        int base = bytes.position();
+        for (int i = size / 4 * 4; i < size; i++) {
+            w[i >> 2] |= (bytes.get(base + i) & 0xFF) << ((i & 3) * 8);
+        }
+        return w;
     }
 
     /** Arrays created from host data at least this large are kept in persistent device storage. */

@@ -184,6 +184,22 @@ public final class Storage {
         return hostValid;
     }
 
+    /**
+     * The thread whose {@link Engine#sync} ran the operator that wrote this storage and returned without error, or
+     * null. Set by that thread after the run; a non-persistent storage is written by one operator only, recorded on
+     * one thread, so no other thread sets it.
+     */
+    volatile Thread syncedBy;
+
+    /**
+     * True when the calling thread computed the contents itself: a sync on this thread ran the operator that wrote
+     * this non-persistent storage and finished without error. False for host data, for results of other threads
+     * (queued, running or finished) and for persistent storage.
+     */
+    public boolean isSyncedHere() {
+        return syncedBy == Thread.currentThread() && !persistent;
+    }
+
     /** The element type. */
     public DType dtype() {
         return dtype;

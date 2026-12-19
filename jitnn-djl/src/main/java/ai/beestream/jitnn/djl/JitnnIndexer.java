@@ -21,6 +21,7 @@ import ai.djl.ndarray.index.NDIndex;
 import ai.djl.ndarray.index.full.NDIndexFullPick;
 import ai.djl.ndarray.index.full.NDIndexFullSlice;
 import ai.djl.ndarray.index.full.NDIndexFullTake;
+import ai.djl.ndarray.types.DataType;
 import ai.djl.ndarray.types.Shape;
 
 import ai.beestream.jitnn.Tensor;
@@ -64,7 +65,7 @@ final class JitnnIndexer extends NDArrayIndexer {
         JitnnNDArray a = manager.from(array);
         int axis = fullPick.getAxis();
         Tensor idx = JitnnNDArray.ints(a.of(fullPick.getIndices()));
-        if (idx.rank() < a.tensor().rank()) {
+        if (idx.rank() < a.getShape().dimension()) {
             idx = idx.unsqueeze(axis);
         }
         return a.wrap(a.tensor().gather(axis, idx), a.getDataType());
@@ -97,6 +98,17 @@ final class JitnnIndexer extends NDArrayIndexer {
     public NDArray get(NDArray array, NDIndexFullSlice fullSlice) {
         JitnnNDArray a = manager.from(array);
         Tensor t = a.tensor();
+        float[] v = a.getDataType() != DataType.COMPLEX64 && inside(fullSlice, array.getShape()) && fullSlice.getShape().size() <= JitnnNDArray.HOST_RESULT_MAX
+                ? JitnnNDArray.onHost(t, false) : null;
+        if (v != null) {
+            // host data (a read result, a row of it read next): sliced on the host, see JitnnNDArray.onHost
+            int[] pos = positions(fullSlice, array.getShape());
+            float[] out = new float[pos.length];
+            for (int i = 0; i < pos.length; i++) {
+                out[i] = v[pos[i]];
+            }
+            return a.wrap(Tensor.of(out, JitnnNDArray.dims(fullSlice.getSqueezedShape())), a.getDataType());
+        }
         long[] min = fullSlice.getMin();
         long[] step = fullSlice.getStep();
         long[] max = fullSlice.getMax();
@@ -137,6 +149,19 @@ final class JitnnIndexer extends NDArrayIndexer {
             }
         }
         return a.wrap(t.reshape(kept), a.getDataType());
+    }
+
+    /** True when the slice selects something on every axis and nothing past an end. */
+    private static boolean inside(NDIndexFullSlice slice, Shape full) {
+        for (int d = 0; d < full.dimension(); d++) {
+            long len = slice.getShape().get(d);
+            long first = slice.getMin()[d];
+            long last = first + (len - 1) * slice.getStep()[d];
+            if (len <= 0 || Math.min(first, last) < 0 || Math.max(first, last) >= full.get(d)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Flat positions of a slice region, in row-major order. */
