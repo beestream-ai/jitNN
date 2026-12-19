@@ -19,15 +19,21 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <!-- No parent on purpose: importing this BOM brings only jitNN's own module versions, not the
-         parent's managed TornadoVM, DJL and JUnit versions. -->
+    <!-- No parent on purpose: importing this BOM brings jitNN's own module versions and the TornadoVM
+         modules jitNN runs on, not the parent's DJL and JUnit versions or its provided scopes. -->
     <groupId>ai.beestream</groupId>
     <artifactId>jitnn-bom</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.3.0-dev</version>
     <packaging>pom</packaging>
 
     <name>jitNN BOM</name>
-    <description>Bill of materials: import it in dependencyManagement to use jitNN modules of one version without repeating it</description>
+    <description>Bill of materials: import it in dependencyManagement to use jitNN modules of one version, and the TornadoVM they run on, without repeating versions</description>
+
+    <url>https://github.com/beestream-ai/jitNN</url>
+    <organization>
+        <name>Beestream Ltd.</name>
+        <url>https://beestream.ai</url>
+    </organization>
 
     <licenses>
         <license>
@@ -36,6 +42,33 @@
             <distribution>repo</distribution>
         </license>
     </licenses>
+
+    <developers>
+        <developer>
+            <id>beestream</id>
+            <name>Beestream Ltd.</name>
+            <email>info@beestream.ai</email>
+            <organization>Beestream Ltd.</organization>
+            <organizationUrl>https://beestream.ai</organizationUrl>
+        </developer>
+    </developers>
+
+    <scm>
+        <connection>scm:git:https://github.com/beestream-ai/jitNN.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/beestream-ai/jitNN.git</developerConnection>
+        <url>https://github.com/beestream-ai/jitNN</url>
+    </scm>
+
+    <issueManagement>
+        <system>GitHub</system>
+        <url>https://github.com/beestream-ai/jitNN/issues</url>
+    </issueManagement>
+
+    <properties>
+        <!-- The TornadoVM jitNN is built against: equal to tornadovm.version in the root pom.xml (BomTornadoVersionTest checks it).
+             An application that needs another TornadoVM gives those dependencies a <version> of its own. -->
+        <tornadovm.version>8.3.0-jdk22plus</tornadovm.version>
+    </properties>
 
     <dependencyManagement>
         <dependencies>
@@ -69,6 +102,126 @@
                 <artifactId>jitnn-djl</artifactId>
                 <version>${project.version}</version>
             </dependency>
+
+            <!-- TornadoVM from Maven Central, for an application that runs jitNN without a TornadoVM SDK
+                 (docs/INSTALL.md#tornadovm-from-maven-central): the API, the runtime, one driver per
+                 backend and the library modules of -Djitnn.native -->
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-api</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-runtime</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-drivers-cuda</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-drivers-hip</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-drivers-metal</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-drivers-opencl</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cublas</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cudnn</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cufft</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cusparse</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-cutlass</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-mlx</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.beehive-lab</groupId>
+                <artifactId>tornado-nccl</artifactId>
+                <version>${tornadovm.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
+
+    <profiles>
+        <!-- Maven Central: the parent's central profile, for this POM, which has no parent -->
+        <profile>
+            <id>central</id>
+            <properties>
+                <!-- false: the deployment waits in the Portal for "Publish" or "Drop"; true: published once validated -->
+                <jitnn.central.autoPublish>false</jitnn.central.autoPublish>
+                <jitnn.central.waitUntil>validated</jitnn.central.waitUntil>
+                <!-- true: skip Central altogether (no bundle, no upload); a dry run uses verify instead -->
+                <jitnn.central.skipPublishing>false</jitnn.central.skipPublishing>
+            </properties>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.8</version>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- uploads one bundle of the whole build through the Central Portal; the server
+                         "central" in settings.xml holds the Portal user token -->
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.12.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <deploymentName>jitNN ${project.version}</deploymentName>
+                            <autoPublish>${jitnn.central.autoPublish}</autoPublish>
+                            <waitUntil>${jitnn.central.waitUntil}</waitUntil>
+                            <skipPublishing>${jitnn.central.skipPublishing}</skipPublishing>
+                            <excludeArtifacts>
+                                <artifact>jitnn-all</artifact>
+                                <artifact>jitnn-examples</artifact>
+                            </excludeArtifacts>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

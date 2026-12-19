@@ -64,6 +64,25 @@ public final class JitnnRuntime {
         return Engine.onDevice(spec, body);
     }
 
+    /**
+     * The TornadoVM device plans run on unless {@link #onDevice} picks another, as
+     * {@code "driver:device"}: {@code -Djitnn.device}, else the default device (a Metal one, else a
+     * CUDA one, else a HIP one, else TornadoVM's default). Its driver number is where that backend's
+     * other devices are: {@code "1:0"} on an NVIDIA machine with jitnn-VERSION.jar, whose second GPU
+     * is {@code "1:1"}.
+     */
+    public static String device() {
+        return Engine.device();
+    }
+
+    /**
+     * What jitNN finds on this machine: the GPU runtimes, the devices TornadoVM lists, and the backend
+     * and device plans run on, as {@code java -jar jitnn-VERSION.jar} prints it.
+     */
+    public static String report() {
+        return Engine.report();
+    }
+
     /** True when this thread's plans run through TornadoVM on a CUDA device. */
     public static boolean onCuda() {
         return Engine.onCuda();

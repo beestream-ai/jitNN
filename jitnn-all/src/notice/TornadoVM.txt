@@ -1,0 +1,5 @@
+This jar includes TornadoVM ${tornadovm.version} (https://github.com/beehive-lab/TornadoVM), its
+runtime, one backend's driver, every library module jitNN refers to and its compiler (the tc-* jars),
+as published on Maven Central under io.github.beehive-lab. TornadoVM is licensed under the Apache
+License, Version 2.0 (META-INF/LICENSE in this jar). Copyright the TornadoVM authors, APT Group,
+Department of Computer Science, The University of Manchester.
