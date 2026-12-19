@@ -2,8 +2,9 @@
 
 Every operator has a forward kernel, a gradient (a backward kernel or a composition of operators)
 and a double-precision host reference. The kernels, in `jitnn-core/.../kernels`, use TornadoVM's
-`KernelContext` API and run on CUDA, OpenCL and Metal. The first three sections are validated on
-all three backends; the sections from "Generative and recurrent models" on, on CUDA and OpenCL only.
+`KernelContext` API and run on CUDA, OpenCL, Metal and HIP. The first three sections are validated on
+CUDA, OpenCL and Metal; the sections from "Generative and recurrent models" on, on CUDA and OpenCL only.
+On HIP (AMD Radeon AI PRO R9700) the device tests of `jitnn-core` pass, and those of `jitnn-nn` that need no staged data.
 
 ## Core operators
 
@@ -49,13 +50,13 @@ Modules: `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool2d`, `
 | Embedding, with a padding index | `gatherRows` | deterministic segment sum `segmentSumRows` over indices grouped on the host (no atomics) |
 | LayerNorm, RMSNorm over the last axis | `NormKernels.rowNormForward` (one work-group per row) | `rowNormBackward`, parameter gradients by `rowNormParamPartials` + `sumPartials` (deterministic) |
 | Batched matmul: equal batch dimensions, or one shared matrix | `GemmKernels.gemm64Batched` (generated, batch folded into the grid's y) | batched products; a shared matrix's gradient summed over the batch |
-| Scaled dot-product attention: causal (PyTorch's top-left alignment) and additive masks, grouped-query attention (fewer key/value heads, as `enable_gqa`); multi-head self-attention | batched GEMMs + `SoftmaxKernels.attentionSoftmaxRows` (scale and causal limit fused) | `attentionSoftmaxBackwardRows` and the GEMM gradients |
+| Scaled dot-product attention: causal (PyTorch's top-left alignment) and additive masks, grouped-query attention (fewer key/value heads, as `enable_gqa`); multi-head self-attention | head dimension up to 128 (`jitnn.fusedAttention`, on by default): fused FlashAttention kernels, `FlashKernels32`/`64`/`128`, `FlashTiled64`, and on CUDA `FlashMma` on the tensor cores for FP16; otherwise batched GEMMs + `SoftmaxKernels.attentionSoftmaxRows` (scale and causal limit fused) | the fused kernels' backward; otherwise `attentionSoftmaxBackwardRows` and the GEMM gradients |
 | Rotary position embedding, rotate-half and interleaved, with a position offset | `ElementwiseKernels.rope` (cos/sin tables computed in double, cached on the device) | the same kernel rotating backwards |
 | Gradient clipping by global norm | `GradStats`, applied inside the optimiser update | |
 | Warm-up with linear or cosine decay | host | |
 | Top-k (values and indices), multinomial sampling | `SampleKernels.topkRows`, `multinomialRows` (Philox) | top-k: `topkBackward` |
 | FP16 and BF16 tensors; casts (round to nearest even) | `LowPrecision.f32ToF16`, `f16ToF32`, `f32ToBF16`, `bf16ToF32` (BF16 as raw bits) | cast back to the input's type |
-| Half-precision GEMMs (FP16 or BF16 operands, FP32 accumulation and result), plain, batched and fused linear | `GemmKernels.gemm64F16`, `gemm64BF16`, `gemm64BatchedF16`, `gemm64BatchedBF16` (generated) | the products in the half type |
+| Half-precision GEMMs (FP16 or BF16 operands, FP32 accumulation and result), plain, batched and fused linear | `GemmKernels.gemm64F16`, `gemm64BF16`, `gemm64BatchedF16`, `gemm64BatchedBF16` (generated); on CUDA the tensor-core GEMMs `MmaGemmKernels` (`jitnn.tensorCores`, compute capability 8.0+), on HIP the WMMA GEMMs `FragmentGemmKernels` for FP16 | the products in the half type |
 | Autocast | casts at `F.linear`, `matmul` and attention | |
 | Gradient statistics for clipping and loss scaling: global norm, unscale-and-clip factor, overflow flag | `MultiTensorKernels.sumSquaresFinite` (up to 8 gradients per launch, bit-pattern test) and `LowPrecision.gradStats`; the optimiser kernels apply the factor and skip on overflow | |
 
@@ -83,13 +84,13 @@ every step (VAE sampling, GAN latents) replays the compiled step. Modules: `Conv
 | Family | Operators | Kernels | Gradient |
 |---|---|---|---|
 | Activations | ELU, SELU, CELU, Mish, Softsign, HardSigmoid, HardSwish, HardTanh, ThresholdedReLU, Cube, PReLU (shared or per-channel slope), RReLU | `ElementwiseKernels` codes (expm1 by Kahan's trick: TornadoMath has none); RReLU's slopes from Philox | fused gradient codes; PReLU's slope gradient by reduction |
-| Math and logic | sin, cos, tan, asin, acos, atan, sinh, cosh, asinh, acosh, atanh, erf, erfc, round (half to even), trunc, floor, ceil, sign, log1p, expm1, atan2; ne, le, logical and/or/xor/not; where; one-hot | element-wise codes; `where` and one-hot kernels | composed from the element-wise ops; comparisons and logic have none |
-| Losses | L1, Huber, smooth L1, NLL, hinge, squared hinge, cosine similarity and cosine proximity, Poisson NLL, MSLE, MAPE | composed | autograd |
+| Math and logic | sin, cos, tan, asin, acos, atan, sinh, cosh, asinh, acosh, atanh, erf, erfc, round (half to even), trunc, floor, ceil, sign, log1p, expm1, atan2, fmod, remainder; ne, le, logical and/or/xor/not; bitwiseAnd/Or/Xor/Not, shiftLeft/Right (I32); where; one-hot | element-wise codes; `where` and one-hot kernels | composed from the element-wise ops; comparisons and logic have none |
+| Losses | L1, Huber, smooth L1, NLL, hinge, squared hinge, cosine similarity and cosine proximity, pairwise distance (`F.pairwiseDistance`), Poisson NLL, MSLE, MAPE | composed | autograd |
 | Optimisers | AdaGrad, RMSProp (momentum, centred), AdaDelta, AdaMax, NAdam, AMSGrad; Nesterov already in SGD | `MultiTensorKernels` (generated, 4 parameters per launch) | |
-| Norms | GroupNorm, InstanceNorm, local response normalisation, weight normalisation | the row-norm kernel; `NormKernels.lrnForward` | `lrnBackward` (gathering); composed |
-| Spatial | Conv1D and Conv3D (grouped: one batched GEMM over the groups), general pooling (`F.pool`: max, average, LP over 1 to 3 axes, sizes per axis, asymmetric padding, dilation, ceil mode, padding excluded or counted), general convolution (`F.conv`: sizes per axis, asymmetric padding), adaptive avg/max pooling (1 to 3 axes), constant/reflect/replicate padding | `SpatialKernels`: N-D unfold (im2col) + the batched GEMM, adaptive pooling, padding | `fold`, adaptive and padding gradients, all gathering per input (deterministic) |
+| Norms | GroupNorm, InstanceNorm, local response normalisation, weight normalisation, Lp normalisation (`F.lpNormalize`) | the row-norm kernel; `NormKernels.lrnForward` | `lrnBackward` (gathering); composed |
+| Spatial | Conv1D and Conv3D (grouped: one batched GEMM over the groups), general pooling (`F.pool`: max, average, LP over 1 to 3 axes, sizes per axis, asymmetric padding, dilation, ceil mode, padding excluded or counted), general convolution (`F.conv`: sizes per axis, asymmetric padding), adaptive avg/max pooling (1 to 3 axes), constant/reflect/replicate padding, `F.fold`, `F.depthToSpace`/`spaceToDepth` | `SpatialKernels`: N-D unfold (im2col) + the batched GEMM, adaptive pooling, padding | `fold`, adaptive and padding gradients, all gathering per input (deterministic) |
 | Scans and sorting | cumsum, cumprod, sort, argsort (stable) | `ScanKernels`: a scan per line; sort by rank | reverse cumsum; cumprod's exact with zeros; through the ranks |
-| Indexing | index_select, gather, scatter, scatter_add, segment sum/mean/max, EmbeddingBag | `IndexKernels` | gathering (no atomics); scatter (replace) has none |
+| Indexing | index_select, gather, scatter, scatter_add, `F.gatherND`/`scatterND`, segment sum/mean/max, EmbeddingBag | `IndexKernels` | gathering (no atomics); scatter (replace) has none |
 | INT8 | Q8_0 tensors (GGUF's 32-value blocks), quantise, dequantise, Q8_0 linear | jitllm's: `Q8Kernels` (adapted), `NativeProjectionKernels.dequantizeQ8_0ToFP32`; warp product on CUDA and Metal, shared-memory tree elsewhere | to the input, through the dequantised weight |
 | GGUF weights | Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q5_0, Q5_1, Q2_K and Q3_K weights from their raw blocks (`Tensor.quantized`), dequantise, linear (`Gguf.linear`) | jitllm's matrix-vector kernels on the blocks for Q4_0, Q4_1, Q4_K, Q5_K and Q6_K: one row per work-group (warp-shuffle form on CUDA and Metal); up to 32 input rows, the row-tiled kernel for Q4_0, Q4_1 and Q5_K; more rows, and Q5_0, Q5_1, Q2_K and Q3_K at any size, dequantise (`GgufKernels`) and the GEMM | to the input, through the dequantised weight |
 | Sequences | masked (lengths) and bidirectional LSTM and GRU layers, per-sequence reversal | `RnnKernels` with lengths | masked steps pass none |
@@ -276,7 +277,7 @@ its own protobuf reader and no third-party dependencies; external weight data ar
 |---|---|
 | Element-wise and activations | arithmetic, `Mod`, `Abs`, `Neg`, `Sign`, `Reciprocal`, `Sqrt`, `Pow`, `Exp`, `Log`, `Erf`, `Sin`, `Cos`, `Tan`, `Floor`, `Ceil`, `Round` (no inverse or hyperbolic trigonometric functions except `Tanh`, though `OnnxExport` writes them), comparisons, logic, `BitShift`, `BitwiseAnd`, `BitwiseOr`, `BitwiseXor`, `BitwiseNot`, `Where`, `IsNaN`, `IsInf`, the common activations |
 | Products | `MatMul`, `Gemm`, `Einsum` (one or two operands, no ellipsis or diagonals) |
-| Convolution | `Conv` 1-D, 2-D and 3-D, grouped, sizes per axis, `ConvTranspose`; asymmetric and `SAME` padding |
+| Convolution | `Conv` 1-D, 2-D and 3-D, grouped, sizes per axis, `ConvTranspose` (2-D, symmetric padding); asymmetric and `SAME` padding |
 | Pooling | `MaxPool`, `AveragePool`, `LpPool` (sizes per axis, asymmetric pads, dilation, ceil mode, padding excluded or counted), `GlobalAveragePool`, `GlobalMaxPool` |
 | Normalisation | `BatchNormalization`, `LayerNormalization`, `InstanceNormalization`, `GroupNormalization`, `LRN`, `LpNormalization` |
 | Softmax and reductions | `Softmax`, `LogSoftmax`, `ReduceSum`/`Mean`/`Max`/`Min`/`Prod`/`SumSquare`/`L2`, `ArgMax`, `ArgMin`, `CumSum`, `TopK` |
@@ -297,8 +298,10 @@ At load, exported patterns are rewritten into jitNN's fused forms:
 
 Attention uses the fused kernel when batch x heads is at most `jitnn.onnx.fusedAttentionRows` (32),
 else batched GEMMs and a fused scale-softmax. `-Djitnn.onnx.rewrite=false` turns the rewrites off.
-`OnnxSession.load(path, true)` runs linear layers and attention with FP16 operands (FP32
-accumulation) and FP16 linear weights; convolutions stay FP32.
+`OnnxSession.load(path, true)` keeps activations in FP16 between operators
+(`jitnn.onnx.halfActivations`; `false` keeps FP32 activations with FP16 products), with FP32
+accumulation and FP16 linear weights; outputs are FP32. Convolutions run in FP16 where
+`-Djitnn.native` gives cuDNN or MLX for the shape, else in FP32.
 
 ### Quantised models
 
@@ -354,19 +357,27 @@ normalisation are not supported; such a model is rejected at load with the list 
 
 ## DJL (`jitnn-djl`)
 
-With `jitnn-djl` on the class path, jitNN is DJL's default engine (`jitNN`, rank 0;
-`-Dai.djl.default_engine=...` picks another). NDArrays are jitNN tensors, recorded lazily and
-compiled per step. DJL's blocks (`Linear`, `Conv1d`/`2d`/`3d`, `Conv2dTranspose`,
+With `jitnn-djl` the only DJL engine on the class path, jitNN is DJL's default engine (`jitNN`,
+rank 0; with others, `-Dai.djl.default_engine=jitNN` picks it). NDArrays are jitNN tensors, recorded lazily and
+compiled per step. DJL's blocks (`Linear`, `Conv1d`/`2d`/`3d`, `Conv1dTranspose`, `Conv2dTranspose`,
 `BatchNorm`, `LayerNorm`, `Dropout`, the pooling blocks, `Embedding`, `PReLU`, `LSTM`, `GRU`,
-`RNN`), losses, optimisers (`Sgd` with momentum, `Nag`, `Adam`/AdamW, `Adagrad`, `RmsProp`,
-`Adadelta`, all as jitNN's fused in-place updates) and `Trainer` work; `Model.load` reads ONNX
-files through jitnn-onnx.
+`RNN`), losses, optimisers (`Sgd` with momentum, `Nag`, `Adam`/AdamW, `Adagrad`, `RmsProp`, `Adadelta`,
+all as jitNN's fused in-place updates) and `Trainer` work;
+`Model.load` reads ONNX files through jitnn-onnx, TensorFlow SavedModels and frozen GraphDefs
+through jitnn-tf, and DJL parameter files; ONNX models, frozen GraphDefs and DJL parameters also
+load from an `InputStream`. TorchScript, MXNet, TensorFlow Lite and GGUF files fail with an error that names the
+ONNX export. [DJL.md](DJL.md) has the setup and the open limitations
+([#42](https://github.com/beestream-ai/jitNN/issues/42)). Its [Behaviour](DJL.md#behaviour) section
+covers advanced indexing, COMPLEX64, sparse arrays (held dense) and the operators that run on the
+host (`unique`, `median`, the multibox operators, the samplers).
 
-Every numeric DJL type is held in FP32 (integers exact up to 2^24) and tagged with its DJL type,
-which results and host copies follow: integer division truncates, and an integer array with a
-floating scalar gives FLOAT32, as in PyTorch. Pooling and convolution take sizes per axis, ceil
-mode and LP pooling. Not supported: DJL's random image augmentation (`DataLoader` has its own),
-multibox operators, sparse arrays and strings. Operators jitNN lacks run on the engine named by
+Every numeric DJL type is held in FP32 and tagged with its DJL type, which results and host
+copies follow: integer division truncates, and an integer array with a floating scalar gives
+FLOAT32, as in PyTorch. FLOAT64 and integer arrays created from host data also keep their exact
+values, which arithmetic, comparisons, sums and shape operations compute from; string arrays are
+held on the host ([DJL.md, Behaviour](DJL.md#behaviour)). Pooling and convolution take sizes per
+axis, ceil mode and LP pooling. Sparse arrays hold their values dense; string arrays support
+reading, equality and shape operations only. Operators jitNN lacks run on the engine named by
 `-Djitnn.djl.fallback` (for example `PyTorch`) when it is on the class path, else throw.
 
 ## Not yet supported
