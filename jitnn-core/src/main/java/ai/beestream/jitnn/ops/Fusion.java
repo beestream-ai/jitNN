@@ -41,7 +41,8 @@ import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
  * <ul>
  * <li>convolution, then BatchNorm with running statistics (and its ReLU): one convolution on
  * folded weights, with bias and ReLU in its epilogue;</li>
- * <li>linear, then exact GELU: GELU in the GEMM epilogue;</li>
+ * <li>linear, then exact GELU (or FP32 ReLU), also on a reshaped view of its output: the
+ * activation in the GEMM epilogue;</li>
  * <li>add, then ReLU: one element-wise kernel.</li>
  * </ul>
  * Only intermediates nobody else can read are fused away: internal storages (created inside
@@ -195,9 +196,25 @@ public final class Fusion {
         return n.out(0).dtype() == DType.F32 && n.out(0).rank() <= 6;
     }
 
+    /**
+     * A permutation a chain reads through (its input at permuted strides): FP32, not a batched
+     * matrix transpose, which keeps its tiled transpose kernel.
+     */
+    private static boolean permutes(Node n) {
+        return n.op == Permute.OP && n.in(0).dtype() == DType.F32 && n.out(0).dtype() == DType.F32 && n.out(0).rank() <= 6 && !Permute.isLastTwoSwap(n.iattr);
+    }
+
+    /** An FP32 linear layer with a bias and no activation: a chain reading only its output may add the bias instead. */
+    private static boolean biasLinear(Node n) {
+        return n.op == Linear.OP && n.inputs.length == 3 && n.iattr[3] != 0 && n.iattr[4] == Linear.NONE && (n.iattr.length < 6 || n.iattr[5] == 0) && n.in(0).dtype() == DType.F32
+                && n.in(1).dtype() == DType.F32 && n.in(2).dtype() == DType.F32 && n.out(0).dtype() == DType.F32;
+    }
+
     /** A chain being built: its external inputs, its instructions, and the order of the nodes it absorbed. */
     private static final class Chain {
         final List<Tensor> inputs = new ArrayList<>();
+        /** Per input: its element strides over the chain's output dimensions. */
+        final List<int[]> strides = new ArrayList<>();
         /** Per instruction: kind, op code, operand a, operand b, as values (input index, or -1 - instruction index). */
         final List<int[]> instructions = new ArrayList<>();
         final List<float[]> params = new ArrayList<>();
@@ -207,6 +224,8 @@ public final class Fusion {
         final List<Integer> storeInstr = new ArrayList<>();
         final List<Tensor> stores = new ArrayList<>();
         Tensor output;
+        /** For the bias of a linear layer (see {@link #biasChain}): that layer, which then runs without it. */
+        Node linear;
     }
 
     /**
@@ -215,7 +234,12 @@ public final class Fusion {
      * consumer reads it (internal, not requested), and the chain keeps at most
      * {@link FusedKernels#MAX_INPUTS} inputs and {@link FusedKernels#MAX_INSTRUCTIONS}
      * instructions. A chain runs where its last operator stood, so producers that read persistent
-     * storage some operator of the trace writes are not delayed. Returns null when nothing changed.
+     * storage some operator of the trace writes are not delayed. Two more producers join a chain
+     * that is their only reader: a permutation (the chain reads its input at permuted strides, see
+     * {@link #permutes}), and the bias of an FP32 linear layer without activation, which the chain
+     * adds while the layer runs without it (a library GEMM's separate epilogue kernel is then gone;
+     * a GEMM kernel's own epilogue just has less to do). The FP32 operations and their order do not
+     * change. Returns null when nothing changed.
      */
     private static List<Node> fuseElementwise(List<Node> nodes, Set<Storage> wanted) {
         IdentityHashMap<Storage, Integer> uses = new IdentityHashMap<>();
@@ -231,27 +255,49 @@ public final class Fusion {
             }
         }
         IdentityHashMap<Storage, List<Integer>> readers = new IdentityHashMap<>();
+        IdentityHashMap<Storage, Integer> writers = new IdentityHashMap<>();
         for (int i = 0; i < nodes.size(); i++) {
             for (Tensor t : nodes.get(i).inputs) {
                 readers.computeIfAbsent(t.storage(), k -> new ArrayList<>()).add(i);
             }
+            for (Tensor t : nodes.get(i).outputs) {
+                writers.merge(t.storage(), 1, Integer::sum);
+            }
         }
         IdentityHashMap<Storage, Chain> chainOf = new IdentityHashMap<>();
         IdentityHashMap<Chain, Integer> slot = new IdentityHashMap<>();
+        // linear layers whose bias a chain may add, by output, and their place in the order
+        IdentityHashMap<Storage, Node> linears = new IdentityHashMap<>();
+        IdentityHashMap<Storage, Integer> linearSlot = new IdentityHashMap<>();
         List<Object> order = new ArrayList<>();
         boolean any = false;
         for (int pos = 0; pos < nodes.size(); pos++) {
             Node n = nodes.get(pos);
-            if (!elementwise(n)) {
+            if (!chainable(n)) {
+                // a layer's output another node also writes (in place) is not given a bias move: the chain would add it to that value
+                if (biasLinear(n) && writers.get(n.out(0).storage()) == 1) {
+                    linears.put(n.out(0).storage(), n);
+                    linearSlot.put(n.out(0).storage(), order.size());
+                }
                 order.add(n);
                 continue;
             }
-            Chain c = build(n, pos, chainOf, uses, readers, wanted, writtenPersistent, true);
+            Chain c = build(n, pos, chainOf, linears, uses, readers, wanted, writtenPersistent, true);
             if (c.inputs.size() > FusedKernels.MAX_INPUTS) {
                 // absorbing producers left too many inputs: this operator starts its own chain
-                c = build(n, pos, chainOf, uses, readers, wanted, writtenPersistent, false);
+                c = build(n, pos, chainOf, linears, uses, readers, wanted, writtenPersistent, false);
             }
             for (Chain prev : c.absorbed) {
+                if (prev.linear != null) {
+                    // the layer's output is still computed, without the bias the chain now adds
+                    Storage y = prev.linear.out(0).storage();
+                    int[] la = prev.linear.iattr.clone();
+                    la[3] = 0;
+                    order.set(linearSlot.get(y), new Node(Linear.OP, new Tensor[] { prev.linear.in(0), prev.linear.in(1) }, prev.linear.outputs, la, prev.linear.fattr, true));
+                    linears.remove(y);
+                    any = true;
+                    continue;
+                }
                 order.set(slot.get(prev), null);
                 chainOf.remove(prev.output.storage());
                 if (!c.stores.contains(prev.output)) {
@@ -270,7 +316,7 @@ public final class Fusion {
         List<Node> out = new ArrayList<>();
         IdentityHashMap<Chain, Node> single = new IdentityHashMap<>();
         for (Node n : nodes) {
-            if (elementwise(n)) {
+            if (chainable(n)) {
                 single.put(chainOf.get(n.out(0).storage()), n);
             }
         }
@@ -284,7 +330,10 @@ public final class Fusion {
         return out;
     }
 
-    /** The chain of element-wise node n, absorbing its producers' chains when {@code absorb} and they qualify. */
+    private static boolean chainable(Node n) {
+        return elementwise(n) || permutes(n);
+    }
+
     /** Whether every reader of s other than the node at {@code pos} comes after it. */
     private static boolean readLater(Storage s, int pos, IdentityHashMap<Storage, List<Integer>> readers) {
         for (int r : readers.getOrDefault(s, List.of())) {
@@ -295,31 +344,99 @@ public final class Fusion {
         return true;
     }
 
-    private static Chain build(Node n, int pos, IdentityHashMap<Storage, Chain> chainOf, IdentityHashMap<Storage, Integer> uses,
+    /** The index space of a chain whose output is t (a scalar is one element). */
+    private static Shape space(Tensor t) {
+        return t.rank() == 0 ? Shape.of(1) : t.shape();
+    }
+
+    /** t's strides over the dimensions of {@code out}, broadcasting. */
+    private static int[] strides(Tensor t, Shape out) {
+        return t.rank() == 0 ? new int[out.rank()] : t.shape().broadcastStrides(out);
+    }
+
+    /** Strides over a permutation's input dimensions as strides over its output's: output axis i is input axis order[i]. */
+    private static int[] permuted(int[] strides, int[] order) {
+        int[] s = new int[order.length];
+        for (int i = 0; i < order.length; i++) {
+            s[i] = strides[order[i]];
+        }
+        return s;
+    }
+
+    /**
+     * The chain adding the bias of the linear layer that produced {@code in} (read under the shape
+     * of {@code in}: its last dimensions hold the layer's n outputs), when only this read sees that
+     * output; else null.
+     */
+    private static Chain biasChain(Tensor in, IdentityHashMap<Storage, Node> linears, IdentityHashMap<Storage, Integer> uses, Set<Storage> wanted) {
+        Node l = linears.get(in.storage());
+        if (l == null || in.rank() == 0 || in.numel() != l.out(0).numel() || !fusable(in, uses, wanted)) {
+            return null;
+        }
+        int n = l.iattr[1];
+        int[] dims = in.shape().dims();
+        int d = dims.length;
+        long product = 1;
+        while (d > 0 && product < n) {
+            product *= dims[--d];
+        }
+        if (product != n) {
+            return null;
+        }
+        Tensor bias = Tensor.alias(l.in(2), Shape.of(java.util.Arrays.copyOfRange(dims, d, dims.length)));
+        Chain c = new Chain();
+        Shape space = space(in);
+        c.inputs.add(in);
+        c.strides.add(strides(in, space));
+        c.inputs.add(bias);
+        c.strides.add(strides(bias, space));
+        c.instructions.add(new int[] { FusedKernels.BINARY, Binary.Kind.ADD.code, 0, 1 });
+        c.params.add(new float[] { 0f, 0f });
+        c.output = in;
+        c.linear = l;
+        return c;
+    }
+
+    /** The chain of node n, absorbing its producers' chains when {@code absorb} and they qualify. */
+    private static Chain build(Node n, int pos, IdentityHashMap<Storage, Chain> chainOf, IdentityHashMap<Storage, Node> linears, IdentityHashMap<Storage, Integer> uses,
             IdentityHashMap<Storage, List<Integer>> readers, Set<Storage> wanted, Set<Storage> writtenPersistent, boolean absorb) {
         Chain c = new Chain();
+        boolean permute = n.op == Permute.OP;
+        Shape space = space(n.out(0));
         int[] operands = new int[n.inputs.length];
         for (int k = 0; k < n.inputs.length; k++) {
             Tensor in = n.inputs[k];
             Chain prev = absorb ? chainOf.get(in.storage()) : null;
-            // dropped: nobody else reads it; stored: others read it, all after this operator, where the chain runs
+            if (prev == null && absorb) {
+                prev = biasChain(in, linears, uses, wanted);
+            }
+            // dropped: nobody else reads it; stored: others read it, all after this operator, where the chain runs.
+            // A permutation's chain computes in its output's order, so it stores nothing of its producer's.
             boolean drop = prev != null && fusable(in, uses, wanted);
-            boolean keep = prev != null && !drop && !in.storage().isPersistent() && readLater(in.storage(), pos, readers);
+            boolean keep = prev != null && !drop && prev.linear == null && !permute && !in.storage().isPersistent() && readLater(in.storage(), pos, readers);
             if (prev != null) {
                 for (Tensor st : prev.stores) {
                     keep &= readLater(st.storage(), pos, readers);
-                    drop &= readLater(st.storage(), pos, readers);
+                    drop &= readLater(st.storage(), pos, readers) && !permute;
                 }
             }
             int outputs = c.stores.size() + (prev == null ? 0 : prev.stores.size()) + (keep ? 1 : 0) + 1;
-            // the producer's own output shape must be the consumer's (not a reshaped alias of it)
-            if (prev != null && (drop || keep) && outputs <= FusedKernels.MAX_OUTPUTS && prev.output.shape().equals(n.out(0).shape()) && in.shape().equals(n.out(0).shape())
-                    && !readsWritten(prev, writtenPersistent) && merged(c, prev) <= FusedKernels.MAX_INPUTS
+            // the producer's own output shape must be the one read: the consumer's (not a reshaped alias of
+            // it), or for a permutation its input's, whose strides the permutation reorders
+            boolean shapes = prev != null && (permute ? prev.output.shape().equals(in.shape()) : prev.output.shape().equals(n.out(0).shape()) && in.shape().equals(n.out(0).shape()));
+            List<int[]> prevStrides = shapes ? prev.strides : null;
+            if (shapes && permute) {
+                prevStrides = new ArrayList<>();
+                for (int[] s : prev.strides) {
+                    prevStrides.add(permuted(s, n.iattr));
+                }
+            }
+            if ((drop || keep) && shapes && outputs <= FusedKernels.MAX_OUTPUTS && !readsWritten(prev, writtenPersistent) && merged(c, prev, prevStrides) <= FusedKernels.MAX_INPUTS
                     && c.instructions.size() + prev.instructions.size() + 1 <= FusedKernels.MAX_INSTRUCTIONS) {
                     // absorb the producer's chain: its inputs and instructions, re-indexed
                     int[] remapIn = new int[prev.inputs.size()];
                     for (int q = 0; q < prev.inputs.size(); q++) {
-                        remapIn[q] = inputIndex(c, prev.inputs.get(q));
+                        remapIn[q] = inputIndex(c, prev.inputs.get(q), prevStrides.get(q));
                     }
                     int shift = c.instructions.size();
                     for (int q = 0; q < prev.instructions.size(); q++) {
@@ -340,12 +457,18 @@ public final class Fusion {
                 operands[k] = -1 - (c.instructions.size() - 1);
                 c.absorbed.add(prev);
             } else {
-                operands[k] = inputIndex(c, in);
+                operands[k] = inputIndex(c, in, permute ? permuted(in.shape().strides(), n.iattr) : strides(in, space));
             }
         }
-        boolean unary = n.op == Unary.OP;
-        c.instructions.add(new int[] { unary ? FusedKernels.UNARY : FusedKernels.BINARY, n.iattr[0], operands[0], unary ? operands[0] : operands[1] });
-        c.params.add(new float[] { n.fattr[0], n.fattr[1] });
+        if (permute) {
+            // the permutation itself: a copy (FIRST) of its input, read at permuted strides
+            c.instructions.add(new int[] { FusedKernels.BINARY, Binary.Kind.FIRST.code, operands[0], operands[0] });
+            c.params.add(new float[] { 0f, 0f });
+        } else {
+            boolean unary = n.op == Unary.OP;
+            c.instructions.add(new int[] { unary ? FusedKernels.UNARY : FusedKernels.BINARY, n.iattr[0], operands[0], unary ? operands[0] : operands[1] });
+            c.params.add(new float[] { n.fattr[0], n.fattr[1] });
+        }
         c.output = n.out(0);
         return c;
     }
@@ -359,27 +482,28 @@ public final class Fusion {
         return false;
     }
 
-    /** Inputs of c after absorbing prev (shared tensors counted once). */
-    private static int merged(Chain c, Chain prev) {
+    /** Inputs of c after absorbing prev, whose inputs have {@code prevStrides} over c's dimensions (shared reads counted once). */
+    private static int merged(Chain c, Chain prev, List<int[]> prevStrides) {
         int count = c.inputs.size();
-        for (Tensor t : prev.inputs) {
+        for (int q = 0; q < prev.inputs.size(); q++) {
             boolean seen = false;
-            for (Tensor u : c.inputs) {
-                seen |= u.storage() == t.storage() && u.shape().equals(t.shape());
+            for (int i = 0; i < c.inputs.size(); i++) {
+                seen |= c.inputs.get(i).storage() == prev.inputs.get(q).storage() && java.util.Arrays.equals(c.strides.get(i), prevStrides.get(q));
             }
             count += seen ? 0 : 1;
         }
         return count;
     }
 
-    private static int inputIndex(Chain c, Tensor t) {
+    /** The index of input t read at {@code strides}, added when the chain does not read it that way yet. */
+    private static int inputIndex(Chain c, Tensor t, int[] strides) {
         for (int i = 0; i < c.inputs.size(); i++) {
-            Tensor u = c.inputs.get(i);
-            if (u.storage() == t.storage() && u.shape().equals(t.shape())) {
+            if (c.inputs.get(i).storage() == t.storage() && java.util.Arrays.equals(c.strides.get(i), strides)) {
                 return i;
             }
         }
         c.inputs.add(t);
+        c.strides.add(strides);
         return c.inputs.size() - 1;
     }
 
@@ -389,7 +513,7 @@ public final class Fusion {
 
     private static Node chainNode(Chain c) {
         int inputs = c.inputs.size();
-        Shape out = c.output.rank() == 0 ? Shape.of(1) : c.output.shape();
+        Shape out = space(c.output);
         int rank = out.rank();
         int[] meta = new int[3 + rank + FusedKernels.MAX_INPUTS * rank + 5 * c.instructions.size()];
         meta[0] = inputs;
@@ -398,9 +522,7 @@ public final class Fusion {
         int[] dims = out.dims();
         System.arraycopy(dims, 0, meta, 3, rank);
         for (int k = 0; k < inputs; k++) {
-            Tensor t = c.inputs.get(k);
-            int[] st = t.rank() == 0 ? new int[rank] : t.shape().broadcastStrides(out);
-            System.arraycopy(st, 0, meta, 3 + (1 + k) * rank, rank);
+            System.arraycopy(c.strides.get(k), 0, meta, 3 + (1 + k) * rank, rank);
         }
         float[] params = new float[2 * c.instructions.size()];
         int p = 3 + rank + FusedKernels.MAX_INPUTS * rank;
@@ -438,17 +560,31 @@ public final class Fusion {
         if (p.op == Conv2d.OP && c.op == BatchNorm2d.OP) {
             return convBatchNorm(p, c, producer, folds);
         }
-        if (p.op == Linear.OP && c.op == Unary.OP && c.iattr[0] == Unary.Kind.GELU.code && p.iattr[4] == Linear.NONE && p.out(0).dtype() == c.out(0).dtype()) {
-            int[] a = p.iattr.clone();
-            a[4] = Linear.GELU;
-            return new Node(Linear.OP, p.inputs, c.outputs, a, p.fattr, true);
+        // A linear layer's activation in its epilogue. The layer writes its [m, n] output by flat index
+        // whatever the output's shape, so the activation may read it under any shape of as many
+        // elements (a [1, s, 3072] view of the [s, 3072] product, as ONNX transformers do).
+        if (p.op == Linear.OP && c.op == Unary.OP && p.iattr[4] == Linear.NONE && sameElements(c, p)) {
+            int act = -1;
+            if (c.iattr[0] == Unary.Kind.GELU.code && p.out(0).dtype() == c.out(0).dtype()) {
+                act = Linear.GELU;
+            } else if (c.iattr[0] == Unary.Kind.GELU_TANH.code && p.out(0).dtype() == DType.F16 && c.out(0).dtype() == DType.F16) {
+                // tanh GELU in the epilogue of an FP16 linear layer (the FP16 epilogues take it)
+                act = Linear.GELU_TANH;
+            } else if (c.iattr[0] == Unary.Kind.RELU.code && p.out(0).dtype() == DType.F32 && c.out(0).dtype() == DType.F32) {
+                act = Linear.RELU;
+            }
+            if (act >= 0) {
+                int[] a = p.iattr.clone();
+                a[4] = act;
+                return new Node(Linear.OP, p.inputs, c.outputs, a, p.fattr, true);
+            }
+            return null;
         }
-        if (p.op == Linear.OP && c.op == Unary.OP && c.iattr[0] == Unary.Kind.GELU_TANH.code && p.iattr[4] == Linear.NONE && p.out(0).dtype() == DType.F16
-                && c.out(0).dtype() == DType.F16) {
-            // tanh GELU in the epilogue of an FP16 linear layer (the FP16 epilogues take it)
-            int[] a = p.iattr.clone();
-            a[4] = Linear.GELU_TANH;
-            return new Node(Linear.OP, p.inputs, c.outputs, a, p.fattr, true);
+        // The fusions below give the producer the consumer's outputs. They hold only when the consumer
+        // reads the producer's output in its own shape, not a reshaped alias of the same storage (a
+        // convolution's bias add on [N, C, H*W] read as [N, C, H, W] by a ReLU).
+        if (!sameShape(c, p)) {
+            return null;
         }
         if (p.op == Binary.OP && p.iattr[0] == Binary.Kind.ADD.code && c.op == RowNorm.OP && p.out(0).dtype() == DType.F16 && c.out(0).dtype() == DType.F16
                 && c.iattr.length == 4 && c.in(0).storage() == p.out(0).storage() && p.in(0).dtype() == DType.F16 && p.in(1).dtype() == DType.F16) {
@@ -466,6 +602,30 @@ public final class Fusion {
             return new Node(Binary.OP, p.inputs, c.outputs, a, p.fattr, true);
         }
         return null;
+    }
+
+    /** Whether every input of c that is p's output has as many elements as p's output (the same shape or a reshaped view of it). */
+    private static boolean sameElements(Node c, Node p) {
+        for (Tensor in : c.inputs) {
+            for (Tensor o : p.outputs) {
+                if (in.storage() == o.storage() && in.numel() != o.numel()) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Whether every input of c that is p's output has p's output shape. */
+    private static boolean sameShape(Node c, Node p) {
+        for (Tensor in : c.inputs) {
+            for (Tensor o : p.outputs) {
+                if (in.storage() == o.storage() && !java.util.Arrays.equals(in.shape().dims(), o.shape().dims())) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static Node convBatchNorm(Node conv, Node bn, IdentityHashMap<Storage, Integer> producer, List<Node> folds) {

@@ -433,7 +433,7 @@ public final class JitnnConfig {
     public static final Option<Integer> GGUF_TILED_ROWS = integer("jitnn.gguf.tiledRows", 32, KERNELS, "`32`", "GGUF weights: up to this many input rows use the quantised matrix-vector kernels; more rows dequantise and use the GEMM");
 
     /** {@code jitnn.fuse}. */
-    public static final Option<Boolean> FUSE = bool("jitnn.fuse", true, KERNELS, "`true`", "fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU in the GEMM epilogue, add + ReLU");
+    public static final Option<Boolean> FUSE = bool("jitnn.fuse", true, KERNELS, "`true`", "fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU (or FP32 ReLU) in the GEMM epilogue, add + ReLU");
 
     /** {@code jitnn.channelsLast}. */
     public static final Option<Boolean> CHANNELS_LAST = bool("jitnn.channelsLast", true, KERNELS, "`true`", "in inference, keep image tensors around convolutions, element-wise operators and casts in [N, H, W, C] after BatchNorm folding, converting only for operators that need [N, C, H, W]");
@@ -442,7 +442,7 @@ public final class JitnnConfig {
     public static final Option<Boolean> CHANNELS_LAST_VERBOSE = bool("jitnn.channelsLast.verbose", false, KERNELS, "`false`", "log each remaining layout conversion and the operator that needs it");
 
     /** {@code jitnn.fuse.elementwise}. */
-    public static final Option<Boolean> FUSE_ELEMENTWISE = bool("jitnn.fuse.elementwise", true, KERNELS, "`true`", "chains of FP32 unary and binary operators with internal intermediates run as one generated kernel");
+    public static final Option<Boolean> FUSE_ELEMENTWISE = bool("jitnn.fuse.elementwise", true, KERNELS, "`true`", "chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads");
 
     /** {@code jitnn.onnx.rewrite}. */
     public static final Option<Boolean> ONNX_REWRITE = bool("jitnn.onnx.rewrite", true, MODELS, "`true`", "`jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul by a constant (+ bias) into linear layers, the erf GELU chain into GELU, and attention chains into one attention operator");
