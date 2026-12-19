@@ -218,6 +218,7 @@ public final class JitnnNDArray extends NDArrayAdapter {
         Upload left;
         synchronized (this) {
             tensor = t;
+            maskKept = null;
             left = upload;
             if (left == joined) {
                 return;
@@ -347,8 +348,22 @@ public final class JitnnNDArray extends NDArrayAdapter {
         return t.dtype() == DType.I32 ? t : t.to(DType.I32);
     }
 
+    /** Kept positions when this array was last used as a 1-D boolean mask (see booleanMask); cleared by in-place updates. */
+    int[] maskKept;
+
     private DataType promote(NDArray other) {
         DataType o = other.getDataType();
+        if (dataType.isFloating() && o.isFloating()) {
+            // PyTorch's promotion: the wider floating type (float32 op float64 gives float64);
+            // float16 with bfloat16 gives float32. Values stay FP32 on the device either way.
+            if (dataType == o) {
+                return dataType;
+            }
+            if (dataType.getNumOfBytes() != o.getNumOfBytes()) {
+                return dataType.getNumOfBytes() > o.getNumOfBytes() ? dataType : o;
+            }
+            return DataType.FLOAT32;
+        }
         if (dataType.isFloating()) {
             return dataType;
         }
@@ -1861,6 +1876,36 @@ public final class JitnnNDArray extends NDArrayAdapter {
         }
         if (ax == 0 && index.getShape().equals(shape)) {
             return wrap(tensor.maskedSelect(of(index)), dataType);
+        }
+        if (index.getShape().dimension() == 1 && ax < shape.dimension() && index.getShape().get(0) == shape.get(ax)) {
+            // a 1-D mask over one axis (DJL's SSD translator filters [k, anchors] on axis 1 twice with the
+            // same mask): the result size depends on the data, so the mask is read to the host once and
+            // the kept positions go back as an INT32 index for one indexSelect. They are not remembered for
+            // a persistent mask, whose values can be written in place
+            JitnnNDArray mask = index instanceof JitnnNDArray j && !j.tensor.isPersistent() ? j : null;
+            int[] kept = mask != null ? mask.maskKept : null;
+            if (kept == null) {
+                float[] m = hostValues(of(index));
+                int[] k = new int[m.length];
+                int c = 0;
+                for (int i = 0; i < m.length; i++) {
+                    if (m[i] != 0f) {
+                        k[c++] = i;
+                    }
+                }
+                kept = Arrays.copyOf(k, c);
+                if (mask != null) {
+                    // the same mask is often applied to several arrays: read it from the device once
+                    mask.maskKept = kept;
+                }
+            }
+            int count = kept.length;
+            if (count == 0) {
+                long[] empty = shape.getShape().clone();
+                empty[ax] = 0;
+                return getManager().zeros(new Shape(empty), dataType);
+            }
+            return wrap(tensor.indexSelect(ax, Tensor.of(kept, count)), dataType);
         }
         AdvancedIndex ix = AdvancedIndex.mask(jm(), shape, index, ax);
         return wrap(AdvancedIndex.gather(tensor, ix), dataType);

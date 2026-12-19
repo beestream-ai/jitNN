@@ -14,7 +14,7 @@
 jitNN depends only on TornadoVM's `tornado-api` and library modules, which Maven fetches from
 Maven Central; at run time TornadoVM comes from Maven Central too, with no SDK installed
 ([TornadoVM](#tornadovm)), or from a TornadoVM SDK. `jitnn-onnx` and `jitnn-tf` use their own protobuf reader, `jitnn-gguf` its own GGUF
-reader. `jitnn-djl` depends on DJL's `ai.djl:api` (0.38.0). The optional `jitnn-llm`
+reader. `jitnn-djl` depends on DJL's `ai.djl:api` (0.40.0). The optional `jitnn-llm`
 (`./mvnw -Pllm ...`) takes jitllm from Maven Central; it must be built against jitNN's TornadoVM
 (jitNN uses jitllm 3.2.0, built against TornadoVM 8.3.0).
 

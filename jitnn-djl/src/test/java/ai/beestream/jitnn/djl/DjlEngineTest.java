@@ -177,6 +177,33 @@ class DjlEngineTest {
     }
 
     @Test
+    void masksWithTheContentsAnInternGave() {
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDArray a = m.create(new float[] { 1, 2, 3, 4, 5, 6 }, new Shape(2, 3));
+            NDArray mask = m.create(new boolean[] { true, false, true });
+            assertArrayEquals(new float[] { 1, 3, 4, 6 }, a.booleanMask(mask, 1).toFloatArray());
+            mask.intern(m.create(new boolean[] { false, true, false }));
+            assertArrayEquals(new float[] { 2, 5 }, a.booleanMask(mask, 1).toFloatArray());
+            mask.set(java.nio.ByteBuffer.wrap(new byte[] { 0, 0, 1 }));
+            assertArrayEquals(new float[] { 3, 6 }, a.booleanMask(mask, 1).toFloatArray());
+            // a mask large enough for persistent storage is written in place
+            float[] v = new float[UPLOAD];
+            v[3] = 3;
+            v[5] = 5;
+            NDArray wide = m.create(v, new Shape(1, UPLOAD));
+            byte[] keep = new byte[UPLOAD];
+            keep[3] = 1;
+            NDArray large = m.create(java.nio.ByteBuffer.wrap(keep.clone()), new Shape(UPLOAD), DataType.BOOLEAN);
+            assertTrue(storage(large).isPersistent());
+            assertArrayEquals(new float[] { 3 }, wide.booleanMask(large, 1).toFloatArray());
+            keep[3] = 0;
+            keep[5] = 1;
+            large.set(java.nio.ByteBuffer.wrap(keep));
+            assertArrayEquals(new float[] { 5 }, wide.booleanMask(large, 1).toFloatArray());
+        }
+    }
+
+    @Test
     void trainsAnLstm() {
         List<Float> losses = DjlWorkloads.trainLstm(40);
         assertTrue(losses.get(losses.size() - 1) < 0.5f * losses.get(0), "loss " + losses.get(0) + " -> " + losses.get(losses.size() - 1));
@@ -519,5 +546,73 @@ class DjlEngineTest {
                 throw new AssertionError(e);
             }
         });
+    }
+
+    @Test
+    void resizesLikePyTorch() {
+        // PyTorch's antialiased bilinear interpolation, computed directly (not separably) in double
+        List<Float> got = DjlWorkloads.resizeImages();
+        int[][] cases = { { 37, 53, 11, 17 }, { 5, 7, 13, 9 } };
+        int k = 0;
+        for (int[] c : cases) {
+            float[] x = DjlWorkloads.resizeInput(c[0] * c[1] * 3, 1f);
+            for (double e : resizeReference(x, 1, c[0], c[1], c[2], c[3])) {
+                assertEquals(e, got.get(k++), 1e-5, "float resize " + java.util.Arrays.toString(c));
+            }
+        }
+        float[] v = DjlWorkloads.resizeInput(2 * 41 * 29 * 3, 255f);
+        float[] px = new float[v.length];
+        for (int i = 0; i < v.length; i++) {
+            px[i] = (int) v[i];
+        }
+        int off = 0;
+        for (double e : resizeReference(px, 2, 41, 29, 12, 8)) {
+            float g = got.get(k++);
+            assertEquals(Math.floor(g), g, "uint8 output is an integer");
+            assertTrue(Math.abs(e - g) < 1 + 1e-4, "uint8 resize " + e + " vs " + g);
+            off += (int) Math.floor(e + 1e-9) != (int) g ? 1 : 0;
+        }
+        assertTrue(off <= 2 * 12 * 8 * 3 / 100, off + " uint8 values off by one");
+        assertEquals(got.size(), k);
+    }
+
+    private static double[] resizeReference(float[] x, int n, int h, int w, int oh, int ow) {
+        double[] out = new double[n * oh * ow * 3];
+        for (int b = 0; b < n; b++) {
+            for (int i = 0; i < oh; i++) {
+                double[] wy = taps(h, oh, i);
+                for (int j = 0; j < ow; j++) {
+                    double[] wx = taps(w, ow, j);
+                    for (int ch = 0; ch < 3; ch++) {
+                        double acc = 0;
+                        for (int r = 0; r < h; r++) {
+                            for (int q = 0; q < w; q++) {
+                                acc += wy[r] * wx[q] * x[((b * h + r) * w + q) * 3 + ch];
+                            }
+                        }
+                        out[((b * oh + i) * ow + j) * 3 + ch] = acc;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /** The weight of every input index for output index i (PyTorch's _compute_indices_weights_aa, triangle filter). */
+    private static double[] taps(int in, int out, int i) {
+        double scale = (double) in / out, support = Math.max(scale, 1), inv = scale >= 1 ? 1 / scale : 1;
+        double center = scale * (i + 0.5);
+        int lo = Math.max((int) (center - support + 0.5), 0), hi = Math.min((int) (center + support + 0.5), in);
+        double[] wt = new double[in];
+        double total = 0;
+        for (int j = lo; j < hi; j++) {
+            double d = Math.abs((j - center + 0.5) * inv);
+            wt[j] = d < 1 ? 1 - d : 0;
+            total += wt[j];
+        }
+        for (int j = 0; j < in; j++) {
+            wt[j] = total != 0 ? wt[j] / total : 0;
+        }
+        return wt;
     }
 }

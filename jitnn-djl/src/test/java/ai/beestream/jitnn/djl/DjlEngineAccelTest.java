@@ -76,6 +76,72 @@ class DjlEngineAccelTest {
         same("LSTM", () -> DjlWorkloads.trainLstm(20), 2e-3);
     }
 
+    /** Resizes {@code images} images of one size, as a Predictor does for a batch, and stacks them afterwards. */
+    private static List<Float> resizedBatch(int images, boolean bytes, boolean toTensor) {
+        List<Float> out = new java.util.ArrayList<>();
+        try (NDManager m = NDManager.newBaseManager()) {
+            NDList all = new NDList();
+            for (int k = 0; k < images; k++) {
+                float[] v = DjlWorkloads.resizeInput(24 * 20 * 3, 60f * (k + 1));
+                byte[] px = new byte[v.length];
+                for (int i = 0; i < px.length; i++) {
+                    px[i] = (byte) (int) v[i];
+                }
+                Shape shape = new Shape(24, 20, 3);
+                NDArray img = bytes ? m.create(java.nio.ByteBuffer.wrap(px), shape, DataType.UINT8) : m.create(v, shape);
+                NDArray r = ai.djl.modality.cv.util.NDImageUtils.resize(img, 10, 12, ai.djl.modality.cv.Image.Interpolation.BILINEAR);
+                all.add(toTensor ? ai.djl.modality.cv.util.NDImageUtils.toTensor(r) : r);
+            }
+            for (float x : NDArrays.stack(all).toType(DataType.FLOAT32, false).toFloatArray()) {
+                out.add(x);
+            }
+        }
+        return out;
+    }
+
+    @Test
+    void resizesABatchOfEqualSizesBeforeStacking() {
+        for (boolean bytes : new boolean[] { false, true }) {
+            for (boolean toTensor : new boolean[] { false, true }) {
+                String what = (bytes ? "UINT8" : "FP32") + (toTensor ? " with ToTensor" : "");
+                List<Float> expected = JitnnRuntime.with(Backend.REFERENCE, () -> resizedBatch(4, bytes, toTensor));
+                List<Float> actual = JitnnRuntime.with(Backend.TORNADO, () -> resizedBatch(4, bytes, toTensor));
+                assertEquals(expected.size(), actual.size());
+                // uint8 outputs truncate, so FP32 rounding near an integer may move a value by one
+                double tol = !bytes ? 1e-3 : toTensor ? 1.01 / 255 : 1.0;
+                for (int i = 0; i < expected.size(); i++) {
+                    assertEquals(expected.get(i), actual.get(i), tol, what + " value " + i);
+                }
+            }
+        }
+    }
+
+    @Test
+    void aSizeThatComesBackAfterEvictionReusesItsPlan() {
+        int max = JitnnNDArrayEx.TAPS_MAX;
+        JitnnNDArrayEx.TAPS_MAX = 4;
+        try {
+            JitnnRuntime.with(Backend.TORNADO, () -> {
+                try (NDManager m = NDManager.newBaseManager()) {
+                    java.util.function.IntFunction<float[]> resize = h -> ai.djl.modality.cv.util.NDImageUtils
+                            .resize(m.create(DjlWorkloads.resizeInput(h * 31 * 3, 1f), new Shape(h, 31, 3)), 9, 9, ai.djl.modality.cv.Image.Interpolation.BILINEAR).toFloatArray();
+                    float[] first = resize.apply(33);
+                    for (int h = 34; h < 44; h++) {
+                        resize.apply(h);
+                    }
+                    long[] before = JitnnRuntime.planStats();
+                    assertArrayEquals(first, resize.apply(33), 0f);
+                    long[] after = JitnnRuntime.planStats();
+                    assertEquals(before[0], after[0], "plans compiled");
+                    assertEquals(before[2] + 1, after[2], "plans bound to new matrices");
+                }
+                return null;
+            });
+        } finally {
+            JitnnNDArrayEx.TAPS_MAX = max;
+        }
+    }
+
     @Test
     void joinsHostDataOnTheHost() {
         JitnnRuntime.with(Backend.TORNADO, () -> {
@@ -112,5 +178,22 @@ class DjlEngineAccelTest {
             }
             return null;
         });
+    }
+
+    @Test
+    void resizeLikePyTorch() {
+        List<Float> expected = JitnnRuntime.with(Backend.REFERENCE, DjlWorkloads::resizeImages);
+        List<Float> actual = JitnnRuntime.with(Backend.TORNADO, DjlWorkloads::resizeImages);
+        assertEquals(expected.size(), actual.size());
+        int flips = 0;
+        for (int i = 0; i < expected.size(); i++) {
+            double d = Math.abs(expected.get(i) - actual.get(i));
+            // uint8 outputs truncate, so FP32 rounding near an integer may move a value by one
+            if (d > 1e-4 * Math.max(1, Math.abs(expected.get(i)))) {
+                assertEquals(1.0, d, 1e-6, "resize value " + i);
+                flips++;
+            }
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(flips <= expected.size() / 100, flips + " values off by one");
     }
 }
