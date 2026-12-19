@@ -57,7 +57,7 @@ if [ "$new_rel" = "$old_rel" ] && [ "$new_dev" = "$old_dev" ]; then
     exit 0
 fi
 
-files=(README.md jitnn-examples/README.md)
+files=(README.md jitnn-examples/README.md jitnn-spring-ai/README.md)
 for f in docs/*.md; do
     [ "$f" = docs/RELEASING.md ] || files+=("$f")
 done

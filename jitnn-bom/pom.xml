@@ -102,6 +102,21 @@
                 <artifactId>jitnn-djl</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <dependency>
+                <groupId>ai.beestream</groupId>
+                <artifactId>jitnn-spring-ai</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>ai.beestream</groupId>
+                <artifactId>jitnn-spring-ai-autoconfigure</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>ai.beestream</groupId>
+                <artifactId>jitnn-spring-ai-spring-boot-starter</artifactId>
+                <version>${project.version}</version>
+            </dependency>
 
             <!-- TornadoVM from Maven Central, for an application that runs jitNN without a TornadoVM SDK
                  (docs/INSTALL.md#tornadovm-from-maven-central): the API, the runtime, one driver per

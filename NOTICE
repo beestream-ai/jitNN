@@ -46,3 +46,8 @@ third-party material listed below, under its own license.
 
    mvnw, mvnw.cmd and .mvn/wrapper/ are from the Apache Maven project
    (The Apache Software Foundation) and keep their own license headers.
+
+4. jitllm's Spring AI integration, under the Apache License, Version 2.0
+
+   jitnn-spring-ai/jitnn-spring-ai/src/main/java/ai/beestream/jitnn/springai/ModelDownloader.java and its
+   test are from jitllm (https://github.com/beehive-lab/jitllm) and keep their own license headers.

@@ -72,6 +72,7 @@
         <module>jitnn-gguf</module>
         <module>jitnn-djl</module>
         <module>jitnn-tf</module>
+        <module>jitnn-spring-ai</module>
         <module>jitnn-examples</module>
         <module>jitnn-bom</module>
         <module>jitnn-all</module>
@@ -331,6 +332,7 @@
                         <sourceFileInclude>ai/beestream/jitnn/tf/**/*.java</sourceFileInclude>
                         <sourceFileInclude>ai/beestream/jitnn/djl/**/*.java</sourceFileInclude>
                         <sourceFileInclude>ai/beestream/jitnn/llm/**/*.java</sourceFileInclude>
+                        <sourceFileInclude>ai/beestream/jitnn/springai/**/*.java</sourceFileInclude>
                     </sourceFileIncludes>
                     <groups>
                         <group>
@@ -343,7 +345,7 @@
                         </group>
                         <group>
                             <title>Importers and integrations</title>
-                            <packages>ai.beestream.jitnn.onnx*:ai.beestream.jitnn.gguf*:ai.beestream.jitnn.tf*:ai.beestream.jitnn.djl*:ai.beestream.jitnn.llm*</packages>
+                            <packages>ai.beestream.jitnn.onnx*:ai.beestream.jitnn.gguf*:ai.beestream.jitnn.tf*:ai.beestream.jitnn.djl*:ai.beestream.jitnn.llm*:ai.beestream.jitnn.springai*</packages>
                         </group>
                     </groups>
                 </configuration>
