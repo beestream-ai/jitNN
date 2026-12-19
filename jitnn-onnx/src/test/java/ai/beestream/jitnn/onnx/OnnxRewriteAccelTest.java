@@ -34,6 +34,12 @@ class OnnxRewriteAccelTest {
         RewriteCases.check(Backend.TORNADO, 1e-5);
     }
 
+    /** A half session on the non-fused attention path: a fully masked row returns mean(v), partially masked rows softmax over the kept keys. */
+    @Test
+    void halfFallbackAttentionAveragesVInFullyMaskedRowsOnTheDevice() {
+        RewriteCases.checkHalfFallbackMasked(Backend.TORNADO, 1e-2);
+    }
+
     /** The rewrite's MASK_VALUE through the FP16 tensor-core attention kernel (FP32 with {@code jitnn.tf32Attention=on}): a fully masked row still averages v. */
     @Test
     void fullyMaskedRowsAverageVWithTf32Attention() {

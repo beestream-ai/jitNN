@@ -38,6 +38,12 @@ class OnnxRewriteTest {
         RewriteCases.check(Backend.CPU, 1e-5);
     }
 
+    /** A half session on the non-fused attention path: a fully masked row returns mean(v), partially masked rows softmax over the kept keys. */
+    @Test
+    void halfFallbackAttentionAveragesVInFullyMaskedRowsOnTheReference() {
+        RewriteCases.checkHalfFallbackMasked(Backend.REFERENCE, 1e-2);
+    }
+
     @Test
     void anUnshapedValueInfoHasNoDimsAndAScalarHasEmptyDims() {
         // type {tensor_type {elem_type 1}} has no shape; with an empty shape message it is a scalar

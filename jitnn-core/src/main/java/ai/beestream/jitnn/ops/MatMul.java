@@ -396,6 +396,10 @@ public final class MatMul implements Op {
         if (ai.beestream.jitnn.natives.Libs.gemmA32(e, a, b, c, bias, m, n, k, epilogue)) {
             return;
         }
+        if (!a32TensorCores(e, m, n, k)) {
+            emitGemm(e, a, widened(e, b, n * k), c, bias, m, n, k, 0, 1, epilogue);
+            return;
+        }
         int slices = mmaSlices(m, n, k);
         int ks = k / slices;
         WorkerGrid grid = Emitter.blocks3D(m / MmaGemmKernels.TILE, n / MmaGemmKernels.TILE, slices, MmaGemmKernels.THREADS);
@@ -419,6 +423,10 @@ public final class MatMul implements Op {
         FloatArray a = e.f32(node.in(0));
         var b = e.f16(node.in(1));
         FloatArray c = e.f32(node.out(0));
+        if (!a32TensorCores(e, m, n, k)) {
+            emitGemm(e, a, widened(e, b, n * k), c, null, m, n, k, ta, tb, 0);
+            return;
+        }
         int sAr = ta == 0 ? k : 1;
         int sAk = ta == 0 ? 1 : m;
         int sBc = tb == 1 ? k : 1;
@@ -433,6 +441,21 @@ public final class MatMul implements Op {
             FloatArray bias = e.dummyF32();
             e.task(Emitter.grid1D(mn), (g, id) -> g.task(id, GemmKernels::sumSplitK, e.context(), out, c, bias, slices, mn, n, 0));
         }
+    }
+
+    /**
+     * Whether {@link MmaGemmKernels#gemmMMAStrideKA32} can run an FP32 A x FP16 B product here: CUDA tensor
+     * cores and whole tiles. Its MMA intrinsics have no Metal or OpenCL form (TornadoVM TC-E4002 on Metal).
+     */
+    public static boolean a32TensorCores(Emitter e, int m, int n, int k) {
+        return useTensorCores(e) && wholeTiles(m, n, k);
+    }
+
+    /** {@code b}'s first {@code count} FP16 values widened to FP32 in a scratch buffer (exact). */
+    private static FloatArray widened(Emitter e, uk.ac.manchester.tornado.api.types.arrays.HalfFloatArray b, int count) {
+        FloatArray w = e.scratch(count);
+        e.task(Emitter.grid1D(count), (g, id) -> g.task(id, ai.beestream.jitnn.kernels.LowPrecision::f16ToF32, e.context(), b, w, count));
+        return w;
     }
 
     /** True when the 128 x 128 tensor-core kernels cover the product (whole tiles, K in steps of 16). */

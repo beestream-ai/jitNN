@@ -40,6 +40,14 @@ final class Devices {
     private static final ThreadLocal<String> CURRENT = ThreadLocal.withInitial(() -> SPEC);
     private static final java.util.Map<String, TornadoVMBackendType> BACKENDS = new java.util.concurrent.ConcurrentHashMap<>();
 
+    static {
+        // Native sets TornadoVM properties (tornado.mlx.async, tornado.cuda.payloadAlignment) that TornadoVM's
+        // drivers read once, when their classes load: set them before this class first touches a device. On Metal,
+        // a driver loaded first kept tornado.mlx.async off while MLX read it on: MLX did not wait, the driver did not
+        // wait for MLX, host reads saw zeros, and the MLX probe failed (an FP16 matmul as the first operation).
+        Native.requested();
+    }
+
     private Devices() {
     }
 
