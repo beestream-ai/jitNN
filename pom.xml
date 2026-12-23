@@ -84,7 +84,7 @@
              TornadoExecutionPlan.transferToDevice(Object...) moves parameters between plans, the
              library tasks (TaskGraph.libraryTask) call cuBLAS, cuDNN, cuFFT, cuSPARSE and MLX, and
              withDynamicShapes() shares kernels across array sizes. To build against a TornadoVM
-             develop install, pass its version: -Dtornadovm.version=8.3.1-jdk22plus-dev. -->
+             develop install, pass its version: -Dtornadovm.version=8.3.2-jdk22plus-dev. -->
         <tornadovm.version>8.3.0-jdk22plus</tornadovm.version>
         <junit.version>5.10.1</junit.version>
         <djl.version>0.40.0</djl.version>

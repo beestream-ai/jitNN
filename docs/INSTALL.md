@@ -116,7 +116,7 @@ source setvars.sh                        # JAVA_HOME, TORNADOVM_HOME, PATH
 ```
 
 Run `source setvars.sh` in every shell that builds or runs jitNN, and pass the build's version on
-every Maven command, such as `-Dtornadovm.version=8.3.1-jdk22plus-dev` ([jitNN](#jitnn)).
+every Maven command, such as `-Dtornadovm.version=8.3.2-jdk22plus-dev` ([jitNN](#jitnn)).
 
 ## jitNN
 
@@ -135,7 +135,7 @@ driver loaded, else OpenCL (`-Djitnn.test.tornadovm.backend=hip` or `=opencl` pi
 
 The Maven wrapper downloads Maven 3.9.6 on first use; `./mvnw -o` builds offline once the
 dependencies are in `~/.m2`. To build against a TornadoVM `develop` install instead of the
-release, pass its version on every Maven command: `-Dtornadovm.version=8.3.1-jdk22plus-dev`.
+release, pass its version on every Maven command: `-Dtornadovm.version=8.3.2-jdk22plus-dev`.
 
 ### Releases
 
