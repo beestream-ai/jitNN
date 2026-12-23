@@ -33,10 +33,14 @@ import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
  */
 public final class NativeArrays {
 
-    /** Bytes in front of element 0 of a TornadoVM array: the header on 8.3.0, 0 on releases without one. */
-    public static final long HEADER_BYTES = headerBytes();
+    /** {@code TornadoNativeArray.ARRAY_HEADER}, or {@code null} on releases without the header. */
+    private static final Long HEADER_FIELD = headerField();
 
-    private static final String WRAP = HEADER_BYTES > 0 ? "fromSegmentShallow" : "wrap";
+    /** Bytes in front of element 0 of a TornadoVM array: the header on 8.3.0, 0 on releases without one. */
+    public static final long HEADER_BYTES = HEADER_FIELD == null ? 0 : HEADER_FIELD;
+
+    /** The wrapping method of this release, chosen by the field's presence, not its value (8.3.0 may run with a 0-byte header). */
+    private static final String WRAP = HEADER_FIELD != null ? "fromSegmentShallow" : "wrap";
 
     private static final ClassValue<MethodHandle> WRAPPERS = new ClassValue<>() {
         @Override
@@ -53,11 +57,11 @@ public final class NativeArrays {
     private NativeArrays() {
     }
 
-    private static long headerBytes() {
+    private static Long headerField() {
         try {
             return TornadoNativeArray.class.getField("ARRAY_HEADER").getLong(null);
         } catch (NoSuchFieldException e) {
-            return 0;
+            return null;
         } catch (IllegalAccessException e) {
             throw new IllegalStateException("TornadoNativeArray.ARRAY_HEADER is not readable", e);
         }
