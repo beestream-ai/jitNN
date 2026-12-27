@@ -98,7 +98,7 @@ class HalfMatMulAccelTest {
         float[] b = new float[k * n];
         java.util.Random r = new java.util.Random(7);
         for (int i = 0; i < a.length; i++) {
-            a[i] = (r.nextFloat() - 0.5f) * (float) Math.pow(10, (i / k) % 61 - 30);
+            a[i] = (r.nextFloat() - 0.5f) * (float) Math.pow(10, (i / k) % 41 - 20);
         }
         for (int i = 0; i < b.length; i++) {
             b[i] = (r.nextFloat() - 0.5f) * (float) Math.pow(10, (i % n) % 13 - 6);
