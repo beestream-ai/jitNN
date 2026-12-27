@@ -28,6 +28,7 @@ import ai.beestream.jitnn.JitnnConfig;
 import ai.beestream.jitnn.Shape;
 import ai.beestream.jitnn.Tensor;
 import ai.beestream.jitnn.engine.Emitter;
+import ai.beestream.jitnn.engine.Native;
 import ai.beestream.jitnn.engine.Node;
 import ai.beestream.jitnn.engine.Op;
 import ai.beestream.jitnn.engine.Storage;
@@ -237,9 +238,10 @@ public final class Fusion {
      * storage some operator of the trace writes are not delayed. Two more producers join a chain
      * that is their only reader: a permutation (the chain reads its input at permuted strides, see
      * {@link #permutes}), and the bias of an FP32 linear layer without activation, which the chain
-     * adds while the layer runs without it (a library GEMM's separate epilogue kernel is then gone;
-     * a GEMM kernel's own epilogue just has less to do). The FP32 operations and their order do not
-     * change. Returns null when nothing changed.
+     * adds while the layer runs without it (a library GEMM's separate epilogue kernel is then gone).
+     * A layer whose GEMM kernel adds the bias itself keeps it: there it costs less than another input
+     * of the chain ({@link Native#kernelAddsBias}). The FP32 operations and their order do not change.
+     * Returns null when nothing changed.
      */
     private static List<Node> fuseElementwise(List<Node> nodes, Set<Storage> wanted) {
         IdentityHashMap<Storage, Integer> uses = new IdentityHashMap<>();
@@ -269,13 +271,14 @@ public final class Fusion {
         // linear layers whose bias a chain may add, by output, and their place in the order
         IdentityHashMap<Storage, Node> linears = new IdentityHashMap<>();
         IdentityHashMap<Storage, Integer> linearSlot = new IdentityHashMap<>();
+        boolean moveBias = !Native.kernelAddsBias();
         List<Object> order = new ArrayList<>();
         boolean any = false;
         for (int pos = 0; pos < nodes.size(); pos++) {
             Node n = nodes.get(pos);
             if (!chainable(n)) {
                 // a layer's output another node also writes (in place) is not given a bias move: the chain would add it to that value
-                if (biasLinear(n) && writers.get(n.out(0).storage()) == 1) {
+                if (moveBias && biasLinear(n) && writers.get(n.out(0).storage()) == 1) {
                     linears.put(n.out(0).storage(), n);
                     linearSlot.put(n.out(0).storage(), order.size());
                 }

@@ -155,6 +155,14 @@ public final class Native {
     /** Per device and library function: whether its own probe ran (functions without one count as available). */
     private static final Map<String, Boolean> FUNCTIONS = new java.util.HashMap<>();
 
+    /**
+     * Whether an FP32 product on the current plan's device adds its bias in the kernel that computes
+     * it: jitNN's GEMM kernels outside Metal, whose matrix-unit kernel and libraries add it in another pass.
+     */
+    public static boolean kernelAddsBias() {
+        return Engine.backend() == Backend.TORNADO && Devices.backend() != TornadoVMBackendType.METAL && !use("gemm", Lib.CUBLAS);
+    }
+
     private static synchronized boolean use(Lib lib) {
         Map<Lib, Boolean> perDevice = AVAILABLE.computeIfAbsent(Devices.key(), k -> new EnumMap<>(Lib.class));
         Boolean ok = perDevice.get(lib);
