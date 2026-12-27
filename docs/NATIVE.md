@@ -92,12 +92,29 @@ differences:
 | FP32 linear layers with a bias | hipBLAS, then jitNN's bias and activation kernel (TornadoVM's hipBLASLt binding has no FP32 epilogue) |
 | FP16 convolution forward in `Autocast.enableHalf` inference | MIOpen |
 | FP32 convolutions and their gradients | jitNN's kernels, which are faster (ResNet-50 at batch 32 on a Radeon AI PRO R9700: 26 vs 38 ms); naming `cudnn` in `jitnn.native` sends them to MIOpen |
-| Fused attention, fused convolutions | only with a TornadoVM built with its Composable Kernel library (`libtornado-ck`); without it jitNN reports them as not available and runs its own kernels |
+| FP16 attention in `Autocast.enableHalf` inference | Composable Kernel's fused attention, with `libtornado-ck` (below); without it jitNN reports `cudnn.sdpa` as not available and runs its own kernels |
+| Fused convolutions (`jitnn.native.cudnnFusedConvHalf`) | MIOpen, then an epilogue kernel of `libtornado-ck`; no faster for ResNet-50 at batch 32 and 128 |
 | FFT, sparse products, CUTLASS | jitNN's kernels |
 
 `jitnn.native.tf32` does not apply: AMD GPUs have no TF32.
 
-On a Radeon AI PRO R9700 the libraries make BERT, GPT-2 and Llama 1.1-2.7x faster and FP16 ResNet-50
+**`libtornado-ck`** holds the attention kernels TornadoVM builds from AMD's Composable Kernel. The
+TornadoVM 8.3.0 SDK for HIP has it in `lib/`; the packages on Maven Central do not. Without an SDK in use,
+name the directory that has the library:
+
+```bash
+java -Djitnn.native=auto -Djava.library.path=<TornadoVM HIP SDK>/lib -cp <your class path> ...
+```
+
+BERT in half precision on a Radeon AI PRO R9700, `jitnn.native=auto`, ms:
+
+| Batch, tokens | Without `libtornado-ck` | With it |
+|---|---|---|
+| 1, 128 | 2.42 | 1.96 |
+| 32, 128 | 12.8 | 9.5 |
+| 8, 512 | 21.4 | 10.1 |
+
+On a Radeon AI PRO R9700 hipBLAS and MIOpen make BERT, GPT-2 and Llama 1.1-2.7x faster and FP16 ResNet-50
 1.3-1.8x. Two cases run 2-6% slower with them: FP32 ResNet-50, and BERT at batch 8 and 32 with FP16
 products and FP32 activations (`Autocast.enable`); leave `jitnn.native` off for those.
 
