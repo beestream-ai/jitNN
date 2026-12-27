@@ -283,7 +283,7 @@ all are JVM system properties (`-D...`) unless marked as an API call.
 
 | Option | What it does | Use it when |
 |---|---|---|
-| `-Djitnn.native=auto` | calls cuBLAS, cuDNN, cuFFT, cuSPARSE and CUTLASS on NVIDIA, MLX on Apple, for the operators they cover; anything missing falls back to jitNN's kernels ([NATIVE.md](docs/NATIVE.md)) | the libraries are installed: usually the largest single gain for convolutions, products and attention |
+| `-Djitnn.native=auto` | calls cuBLAS, cuDNN, cuFFT, cuSPARSE and CUTLASS on NVIDIA, hipBLAS, hipBLASLt and MIOpen on AMD, MLX on Apple, for the operators they cover; anything missing falls back to jitNN's kernels ([NATIVE.md](docs/NATIVE.md)) | the libraries are installed: usually the largest single gain for convolutions, products and attention |
 | `-Djitnn.native.tf32=true` | FP32 products in cuBLAS run on TF32 tensor cores; with `native=auto`, FP32 convolutions go to cuDNN only when this is on | training or inference that tolerates TF32's 10-bit mantissa, as PyTorch's convolutions do by default |
 | `Autocast.enable(DType.F16)` or `DType.BF16` (API) | products in half precision, everything else in FP32 | training on GPUs with tensor cores; pair FP16 with loss scaling (`GradScaler`) |
 | `Autocast.enableHalf()` (API) | FP16 end to end for inference | inference on tensor cores or Apple GPUs |

@@ -2,7 +2,8 @@
 
 jitNN runs every operator on its own TornadoVM kernels. With `-Djitnn.native=auto` (or
 `-Djitnn.withNative=true`), some operators
-call a vendor library instead: cuBLAS, cuDNN, cuFFT, cuSPARSE and CUTLASS on CUDA, MLX on Metal.
+call a vendor library instead: cuBLAS, cuDNN, cuFFT, cuSPARSE and CUTLASS on CUDA, hipBLAS, hipBLASLt and
+MIOpen on HIP (AMD GPUs), MLX on Metal.
 
 The calls are TornadoVM library tasks in the same task graph as the JIT kernels. They use the same
 device buffers and stream, so nothing is copied to the host between a library call and the kernels
@@ -13,6 +14,9 @@ java -Djitnn.native=auto -cp <your class path> ...                    # every li
 java -Djitnn.native=cublas,cudnn -cp <your class path> ...             # only these
 java @$TORNADOVM_HOME/tornado-argfile -Djitnn.native=auto ...         # with a TornadoVM SDK
 ```
+
+On AMD GPUs the names stay those of the TornadoVM modules: `cublas` is hipBLAS and hipBLASLt, `cudnn` is
+MIOpen.
 
 Without an SDK ([TornadoVM from Maven Central](INSTALL.md#tornadovm-from-maven-central)), each
 library needs its module (`tornado-cudnn`, `tornado-mlx`, ...) among your application's dependencies.
@@ -40,13 +44,15 @@ tasks compiled into plans.
 
 ## Requirements
 
-- **TornadoVM** 8.3.0 (or 8.1.0, without the fused epilogues) with the CUDA or Metal backend, and
+- **TornadoVM** 8.3.0 (or 8.1.0, without the fused epilogues) with the CUDA, HIP or Metal backend, and
   the backend's library modules: in the one jar (`jitnn-<version>.jar`), as Maven dependencies
   ([TornadoVM from Maven Central](INSTALL.md#tornadovm-from-maven-central)), or in a TornadoVM SDK.
   It loads the newest CUDA libraries first, which Blackwell GPUs (RTX 50 series) need: cuBLAS 12.0,
   found first on many systems, has no kernels for them.
 - **cuDNN** 9 (`libcudnn.so.9`) on the library path. cuBLAS, cuFFT and cuSPARSE come with the CUDA
   toolkit.
+- **hipBLAS, hipBLASLt and MIOpen** come with ROCm (`libhipblas`, `libhipblaslt`, `libMIOpen`). Validated
+  with ROCm 10.2 on a Radeon AI PRO R9700.
 - **MLX** needs TornadoVM's Metal backend, `brew install mlx` (for `mlx.metallib`;
   `-Dtornado.mlx.metallib` names another copy) and an Apple M4-class GPU or newer. Validated with
   MLX 0.32.3. jitNN sets `-Dtornado.mlx.async=true` whenever MLX is in use, so MLX calls are
@@ -73,6 +79,27 @@ tasks compiled into plans.
 | Attention in inference | cuDNN fused SDPA (FP16) with `-Djitnn.native.attentionFp16=true`; falls back where cuDNN builds no plan for the device | `scaledDotProductAttention` | no mask tensor, [B, H, T, D] layout, log-sum-exp not needed. MLX: head dimension 64/72/80/96/128 (decode: 64/96/128/256). cuDNN: head dimension a multiple of 8, at most 256. Causal only with T = S |
 | FFT: complex to complex, real to complex | cuFFT | – | full length, contiguous rows |
 | Sparse × dense (`SparseMatrix.mm`) | cuSPARSE `SpMM` | – | |
+
+### AMD GPUs
+
+On HIP, TornadoVM runs the cuBLAS and cuDNN calls of the CUDA column on AMD's libraries, with these
+differences:
+
+| Operator | On HIP |
+|---|---|
+| FP32, FP16 and BF16 products, batched products | hipBLAS |
+| FP16 linear layers in `Autocast.enableHalf` inference | hipBLASLt with the bias and activation in its epilogue |
+| FP32 linear layers with a bias | hipBLAS, then jitNN's bias and activation kernel (TornadoVM's hipBLASLt binding has no FP32 epilogue) |
+| FP16 convolution forward in `Autocast.enableHalf` inference | MIOpen |
+| FP32 convolutions and their gradients | jitNN's kernels, which are faster (ResNet-50 at batch 32 on a Radeon AI PRO R9700: 26 vs 38 ms); naming `cudnn` in `jitnn.native` sends them to MIOpen |
+| Fused attention, fused convolutions | only with a TornadoVM built with its Composable Kernel library (`libtornado-ck`); without it jitNN reports them as not available and runs its own kernels |
+| FFT, sparse products, CUTLASS | jitNN's kernels |
+
+`jitnn.native.tf32` does not apply: AMD GPUs have no TF32.
+
+On a Radeon AI PRO R9700 the libraries make BERT, GPT-2 and Llama 1.1-2.7x faster and FP16 ResNet-50
+1.3-1.8x. Two cases run 2-6% slower with them: FP32 ResNet-50, and BERT at batch 8 and 32 with FP16
+products and FP32 activations (`Autocast.enable`); leave `jitnn.native` off for those.
 
 Everything else runs on jitNN's kernels, mostly because TornadoVM has no binding for it:
 

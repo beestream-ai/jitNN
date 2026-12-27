@@ -475,7 +475,7 @@ public final class JitnnConfig {
     public static final Option<Long> DJL_PERSISTENT_BYTES = longValue("jitnn.djl.persistentBytes", 4L << 20, MODELS, "`4194304` (4 MiB)", "`jitnn-djl`: arrays created from host data at least this large are uploaded once into persistent device storage");
 
     /** {@code jitnn.native}. */
-    public static final Option<String> NATIVE = string("jitnn.native", null, NATIVE_LIBS, "`off`", "vendor libraries in place of jitNN kernels: `auto` (every library available on the device) or a list of `cublas`, `cudnn`, `cufft`, `cusparse`, `cutlass`, `mlx`; anything missing falls back to jitNN kernels. Under `auto`, FP32 convolutions use cuDNN only with `jitnn.native.tf32=true`; naming `cudnn` uses it for them regardless");
+    public static final Option<String> NATIVE = string("jitnn.native", null, NATIVE_LIBS, "`off`", "vendor libraries in place of jitNN kernels: `auto` (every library available on the device) or a list of `cublas`, `cudnn`, `cufft`, `cusparse`, `cutlass`, `mlx`; on AMD GPUs `cublas` is hipBLAS and hipBLASLt, `cudnn` is MIOpen; anything missing falls back to jitNN kernels. Under `auto`, FP32 convolutions use cuDNN only with `jitnn.native.tf32=true`; naming `cudnn` uses it for them regardless");
 
     /** {@code jitnn.withNative}. */
     public static final Option<Boolean> WITH_NATIVE = bool("jitnn.withNative", false, NATIVE_LIBS, "`false`", "`true` is the same as `jitnn.native=auto`");

@@ -133,6 +133,11 @@ public final class Engine {
         return backend() == Backend.TORNADO && Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA;
     }
 
+    /** True when this thread's plans run through TornadoVM on HIP (AMD GPUs). */
+    public static boolean onHip() {
+        return backend() == Backend.TORNADO && Devices.backend().name().equals("HIP");
+    }
+
     /** True when this thread's plans run through TornadoVM on a Metal device. */
     public static boolean onMetal() {
         return backend() == Backend.TORNADO && Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.METAL;
