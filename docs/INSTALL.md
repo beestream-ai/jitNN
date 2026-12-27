@@ -5,7 +5,7 @@
 | What | Version | Notes |
 |---|---|---|
 | JDK | 22 or newer | compiled with `--release 22`; tested on JDK 25 |
-| TornadoVM | 8.3.0 (8.1.0 also runs, without the fused cuBLASLt and cuDNN epilogues) | needs `TornadoExecutionPlan.transferToDevice(Object...)`, `withDynamicShapes()` and the library tasks (`TaskGraph.libraryTask`) with their modules (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`, `tornado-mlx`, `tornado-nccl`), all on Maven Central |
+| TornadoVM | 8.3.1 (8.3.0 also runs, and 8.1.0 without the fused cuBLASLt and cuDNN epilogues) | needs `TornadoExecutionPlan.transferToDevice(Object...)`, `withDynamicShapes()` and the library tasks (`TaskGraph.libraryTask`) with their modules (`tornado-cublas`, `tornado-cudnn`, `tornado-cufft`, `tornado-cusparse`, `tornado-cutlass`, `tornado-mlx`, `tornado-nccl`), all on Maven Central |
 | A device | CUDA, OpenCL, Metal or HIP | optional: the reference backend runs on any CPU |
 | CUDA toolkit | 12 or 13; 13 for Blackwell GPUs (RTX 50 series) | for the CUDA backend, which compiles its kernels with the toolkit's NVRTC: the driver alone is not enough |
 | cuDNN, MLX | cuDNN 9; MLX from `brew install mlx` | optional, for `-Djitnn.native` (see [NATIVE.md](NATIVE.md)); cuBLAS, cuFFT and cuSPARSE come with the CUDA toolkit |
@@ -16,11 +16,11 @@ Maven Central; at run time TornadoVM comes from Maven Central too, with no SDK i
 ([TornadoVM](#tornadovm)), or from a TornadoVM SDK. `jitnn-onnx` and `jitnn-tf` use their own protobuf reader, `jitnn-gguf` its own GGUF
 reader. `jitnn-djl` depends on DJL's `ai.djl:api` (0.40.0). The optional `jitnn-llm`
 (`./mvnw -Pllm ...`) takes jitllm from Maven Central; it must be built against jitNN's TornadoVM
-(jitNN uses jitllm 3.2.0, built against TornadoVM 8.3.0).
+(jitNN uses jitllm 3.3.0, built against TornadoVM 8.3.1).
 
 ## TornadoVM
 
-jitNN runs on TornadoVM 8.3.0. There is nothing to install but a JDK 22 or newer and the GPU's
+jitNN runs on TornadoVM 8.3.1. There is nothing to install but a JDK 22 or newer and the GPU's
 driver, plus the CUDA toolkit on NVIDIA (TornadoVM compiles CUDA kernels with its NVRTC): TornadoVM's
 jars come from Maven Central, like any library. Without a build tool, take the one jar,
 `jitnn-<version>.jar`, which has TornadoVM inside with every backend and runs on any machine
@@ -96,14 +96,14 @@ An SDK brings the `tornado` launcher and a `tornado-argfile`. Install one, and a
 
 ```bash
 sdk install java 25.0.4-tem                     # any JDK 22+; the SDK does not include one
-sdk install tornadovm 8.3.0-jdk22plus-metal     # -metal or -opencl on Apple silicon; -cuda, -opencl or -full (every backend) on Linux x86-64
+sdk install tornadovm 8.3.1-jdk22plus-metal     # -metal or -opencl on Apple silicon; -cuda, -opencl or -hip on Linux x86-64
 tornado --devices                               # device ids, as <driver>:<device>
 java @$TORNADOVM_HOME/tornado-argfile -cp jitnn-<version>.jar:. Hello      # the plain jar, no TornadoVM jars
 ```
 
 Use the `jdk22plus` SDKs; the `jdk21` ones do not run jitNN. SDKs for Linux AArch64 (such as NVIDIA
 Grace) and Windows are not on SDKMAN!: unpack one from the
-[TornadoVM 8.3.0 release](https://github.com/beehive-lab/TornadoVM/releases/tag/v8.3.0) and point
+[TornadoVM 8.3.1 release](https://github.com/beehive-lab/TornadoVM/releases/tag/v8.3.1) and point
 `TORNADOVM_HOME` and `PATH` at it.
 
 To run on TornadoVM's `develop` branch, build it from source with `JAVA_HOME` at the JDK you will
@@ -116,7 +116,7 @@ source setvars.sh                        # JAVA_HOME, TORNADOVM_HOME, PATH
 ```
 
 Run `source setvars.sh` in every shell that builds or runs jitNN, and pass the build's version on
-every Maven command, such as `-Dtornadovm.version=8.3.1-jdk22plus-dev` ([jitNN](#jitnn)).
+every Maven command, such as `-Dtornadovm.version=8.3.2-jdk22plus-dev` ([jitNN](#jitnn)).
 
 ## jitNN
 
@@ -135,7 +135,7 @@ driver loaded, else OpenCL (`-Djitnn.test.tornadovm.backend=hip` or `=opencl` pi
 
 The Maven wrapper downloads Maven 3.9.6 on first use; `./mvnw -o` builds offline once the
 dependencies are in `~/.m2`. To build against a TornadoVM `develop` install instead of the
-release, pass its version on every Maven command: `-Dtornadovm.version=8.3.1-jdk22plus-dev`.
+release, pass its version on every Maven command: `-Dtornadovm.version=8.3.2-jdk22plus-dev`.
 
 ### Releases
 

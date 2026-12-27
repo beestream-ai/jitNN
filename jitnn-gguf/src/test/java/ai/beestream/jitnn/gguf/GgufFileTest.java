@@ -171,7 +171,7 @@ class GgufFileTest {
         GgufFile f = GgufFile.open(rw);
         for (String name : f.tensorInfos().keySet()) {
             if (!name.equals("w.Q8_K")) {
-                f.tensor(name).toFloatArray(); // writes each array header into its private mapping
+                f.tensor(name).toFloatArray(); // on TornadoVM 8.3.0 writes each array header into its private mapping
             }
         }
         assertArrayEquals(before, Files.readAllBytes(rw));

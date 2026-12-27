@@ -73,9 +73,11 @@ public final class Native {
             System.setProperty("tornado.mlx.async", "true");
         }
         // Device arrays start 128-byte aligned unless -Dtornado.cuda.payloadAlignment says otherwise:
-        // TornadoVM's default of 32 makes cuBLAS take slower tensor-core kernels (BERT FP16 11-17%
-        // slower on an RTX 5070 Ti); jitNN's own kernels run the same at either
-        if (WANTED.stream().anyMatch(l -> l.backend == TornadoVMBackendType.CUDA) && System.getProperty("tornado.cuda.payloadAlignment") == null) {
+        // TornadoVM 8.3.0's default of 32 makes cuBLAS take slower tensor-core kernels (BERT FP16 11-17%
+        // slower on an RTX 5070 Ti); jitNN's own kernels run the same at either. Releases without the
+        // array header start device arrays at the allocation (256-byte aligned) and warn about the option
+        if (NativeArrays.HEADER_BYTES > 0 && WANTED.stream().anyMatch(l -> l.backend == TornadoVMBackendType.CUDA)
+                && System.getProperty("tornado.cuda.payloadAlignment") == null) {
             System.setProperty("tornado.cuda.payloadAlignment", "128");
         }
     }
