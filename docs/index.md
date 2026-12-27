@@ -106,7 +106,7 @@ java -Djitnn.backend=reference -cp ... your.Main                               #
 
 ## Quick start
 
-You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.0, which jitNN runs on, comes from
+You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.1, which jitNN runs on, comes from
 Maven Central like any library: there is no TornadoVM SDK to install. [INSTALL.md](INSTALL.md)
 has the details.
 
