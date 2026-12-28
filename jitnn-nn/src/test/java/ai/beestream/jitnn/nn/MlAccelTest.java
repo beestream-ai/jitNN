@@ -26,6 +26,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Random;
 
 import ai.beestream.jitnn.JitnnRuntime;
 import ai.beestream.jitnn.Tensor;
@@ -311,5 +312,31 @@ class MlAccelTest {
         float t = trustworthiness(floats("tsne", "x"), 10, emb, 2, 5);
         atLeast("t-SNE trustworthiness", t, scalar("tsne", "trust"), 0.02f);
         assertTrue(t >= 0.9f, "t-SNE trustworthiness " + t);
+    }
+
+    /**
+     * Early exaggeration must spread the groups of a larger sample out from the PCA start, not
+     * shrink the map to a point: a floor under the n^2 probabilities pulls every pair together.
+     */
+    @Test
+    void tsneSpreadsFromItsStart() {
+        int n = 1500;
+        int d = 10;
+        Random rnd = new Random(1);
+        float[] centres = new float[4 * d];
+        for (int k = 0; k < centres.length; k++) {
+            centres[k] = (float) (10 * rnd.nextGaussian());
+        }
+        float[] x = new float[n * d];
+        for (int k = 0; k < x.length; k++) {
+            x[k] = centres[k / d % 4 * d + k % d] + (float) rnd.nextGaussian();
+        }
+        float[] emb = new Tsne(2, 30.0f, 100).fitTransform(Tensor.of(x, n, d)).toFloatArray();
+        double sum = 0;
+        for (float v : emb) {
+            sum += v * v;
+        }
+        double spread = Math.sqrt(sum / n);
+        assertTrue(spread > 1e-2, "spread of the map after 100 iterations, from 1e-4 at the start: " + spread);
     }
 }
