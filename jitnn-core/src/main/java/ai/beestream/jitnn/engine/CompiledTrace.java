@@ -71,6 +71,8 @@ final class CompiledTrace {
      * when it was compiled), so it is host-valid once the plan has run; null when there is none.
      */
     boolean[] toHost;
+    /** Per input slot, how {@link CudaUpload} uploads it after the first execution (null: the plan does); null when there is none. */
+    CudaUpload.Target[] uploads;
 
     /** "graph.task" keys of the profiler log and the operator each task belongs to (profiling only). */
     java.util.Map<String, String> taskLabels;

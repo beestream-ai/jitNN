@@ -291,6 +291,10 @@
                         <excludes>
                             <exclude>**/*AccelTest.java</exclude>
                         </excludes>
+                        <!-- compiled against only: plain tests must not see TornadoVM's runtime -->
+                        <classpathDependencyExcludes>
+                            <classpathDependencyExclude>io.github.beehive-lab:tornado-runtime</classpathDependencyExclude>
+                        </classpathDependencyExcludes>
                         <trimStackTrace>false</trimStackTrace>
                         <argLine>--add-modules jdk.incubator.vector ${jitnn.test.extra}</argLine>
                     </configuration>

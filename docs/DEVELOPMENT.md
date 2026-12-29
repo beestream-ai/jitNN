@@ -15,7 +15,8 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
   optimiser state) records which compiled plans hold a valid device copy; another plan that needs
   it fetches it from one (`TornadoExecutionResult.transferToHost`) and uploads it
   (`TornadoExecutionPlan.transferToDevice`). *Inputs* are host data, copied into the plan's arrays
-  on each execution. *Intermediates* live on the device and are fetched only when read.
+  on each execution; on CUDA, large ones (`jitnn.overlapUploadBytes`) go to the device in chunks after
+  the first execution, without that copy (`CudaUpload`). *Intermediates* live on the device and are fetched only when read.
 - **Plan reuse.** The plan key names each persistent storage it binds. Plans are also indexed by
   structure alone: on a key miss, a plan of the same structure whose differing persistent storages
   were all released (`Storage.release`, called when a model closes) is rebound to the trace's

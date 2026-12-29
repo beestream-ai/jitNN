@@ -260,6 +260,17 @@ final class PlanCompiler {
             tasksPerNode[spec.node()]++;
         }
 
+        // Large inputs are uploaded by CudaUpload; the plan itself uploads them on its first execution only.
+        IdentityHashMap<Object, CudaUpload.Target> uploads = new IdentityHashMap<>();
+        CudaUpload.Target[] slotUploads = new CudaUpload.Target[slots.size()];
+        for (int i = 0; i < slots.size(); i++) {
+            if (kinds[i] == CompiledTrace.INPUT && !carried.contains(arrays[i]) && OVERLAP_UPLOAD_BYTES > 0
+                    && ((TornadoNativeArray) arrays[i]).getNumBytesOfSegment() >= OVERLAP_UPLOAD_BYTES && Devices.uploads()) {
+                slotUploads[i] = new CudaUpload.Target();
+                uploads.put(arrays[i], slotUploads[i]);
+            }
+        }
+
         IdentityHashMap<Object, String> owner = new IdentityHashMap<>();
         List<TaskGraph> graphs = new ArrayList<>();
         boolean[] toHost = null;
@@ -273,6 +284,7 @@ final class PlanCompiler {
             TaskGraph graph = new TaskGraph(gname);
             List<Object> inputs = new ArrayList<>();
             List<Object> once = new ArrayList<>();
+            List<Object> uploaded = new ArrayList<>();
             List<Object> keep = new ArrayList<>();
             java.util.Map<String, List<Object>> consumed = new LinkedHashMap<>();
             for (int ni = ranges.get(gi)[0]; ni < ranges.get(gi)[1]; ni++) {
@@ -283,6 +295,9 @@ final class PlanCompiler {
                         Integer k = arrayKind.get(a);
                         if (k != null && k == CompiledTrace.INPUT && carried.contains(a)) {
                             once.add(a);
+                        } else if (k != null && k == CompiledTrace.INPUT && uploads.containsKey(a)) {
+                            once.add(a);
+                            uploaded.add(a);
                         } else if (k != null && k == CompiledTrace.INPUT) {
                             inputs.add(a);
                         } else if (k != null && k == CompiledTrace.PERSISTENT) {
@@ -335,6 +350,11 @@ final class PlanCompiler {
                 // only a single node with more tasks than a graph holds gets here
                 throw new IllegalStateException("task graph " + gname + " holds " + fill.tasks() + " tasks; TornadoVM takes at most " + GRAPH_TASK_LIMIT);
             }
+            // One that does not fit is uploaded by TornadoVM (PlanRunner), as its address stays unknown.
+            for (int k = 0; k < Math.min(uploaded.size(), GRAPH_TASK_LIMIT - fill.tasks()); k++) {
+                CudaUpload.Target target = uploads.get(uploaded.get(k));
+                graph.libraryTask("upload" + k, a -> CudaUpload.address(a, target), uploaded.get(k));
+            }
             // Requested outputs come back with the execution: the graph copies them to the host after its
             // last task, so reading one costs no second transfer and wait. Only an intermediate of this
             // graph that no later graph touches (its value is final when the graph ends).
@@ -364,6 +384,7 @@ final class PlanCompiler {
         ct.recyclable = recyclable;
         ct.carry = carry;
         ct.toHost = toHost;
+        ct.uploads = uploads.isEmpty() ? null : slotUploads;
         ct.libraries = e.libraries;
         ct.graphs = graphs.size();
         for (Emitter.Spec spec : e.tasks) {
