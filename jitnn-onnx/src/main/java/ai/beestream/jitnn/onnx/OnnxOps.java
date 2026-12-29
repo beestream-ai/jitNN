@@ -1147,8 +1147,9 @@ final class OnnxOps {
                 xt = xt.reshape(d);
             }
             Shape to = Shape.of(toInts(dims));
-            // the broadcast kernels are FP32: integers (BERT's attention mask) go through it, as in Slice
-            return one(Value.of(xt.dtype() == DType.I32 ? xt.to(DType.F32).expand(to).to(DType.I32) : xt.expand(to), x.type));
+            // the broadcast kernels are FP32: integers (BERT's attention mask) go through it, as in Slice;
+            // where nothing is broadcast they stay as they are, as FP32 is exact only up to 2^24
+            return one(Value.of(xt.dtype() == DType.I32 && !xt.shape().equals(to) ? xt.to(DType.F32).expand(to).to(DType.I32) : xt.expand(to), x.type));
         });
         HANDLERS.put("Tile", (n, in) -> one(t(in, 0).tile(toInts(in.get(1).longs()))));
         HANDLERS.put("Cast", (n, in) -> {
