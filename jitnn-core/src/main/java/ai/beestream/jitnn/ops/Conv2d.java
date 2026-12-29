@@ -23,6 +23,7 @@ import ai.beestream.jitnn.engine.Emitter;
 import ai.beestream.jitnn.engine.Node;
 import ai.beestream.jitnn.engine.Op;
 import ai.beestream.jitnn.kernels.ConvKernels;
+import ai.beestream.jitnn.kernels.FragmentConvKernels;
 import ai.beestream.jitnn.kernels.GemmKernels;
 import ai.beestream.jitnn.kernels.LowPrecision;
 import ai.beestream.jitnn.kernels.ReduceKernels;
@@ -105,7 +106,7 @@ public final class Conv2d implements Op {
                 throw new IllegalArgumentException("conv2d: bias " + bias.shape() + " for " + cout + " channels");
             }
         }
-        // half-precision inference: FP16 out where cuDNN or MLX runs the convolution in FP16; otherwise FP32
+        // half-precision inference: FP16 out where cuDNN, MLX or the matrix fragments run the convolution in FP16; otherwise FP32
         if (!half) {
             x = x.dtype() == DType.F16 ? x.to(DType.F32) : x;
             w = w.dtype() == DType.F16 ? w.to(DType.F32) : w;
@@ -119,17 +120,29 @@ public final class Conv2d implements Op {
 
     /**
      * Whether a convolution of x [N, Cin, H, W] by w [Cout, Cin/groups, K, K] recorded now returns FP16:
-     * in half-precision inference, when cuDNN's or MLX's FP16 convolution covers it. The caller then
+     * in half-precision inference, when cuDNN's or MLX's FP16 convolution or jitNN's on HIP's matrix
+     * fragments covers it. The caller then
      * passes the weight as FP16 ({@link ai.beestream.jitnn.F}).
      */
     public static boolean halfPath(Tensor x, Tensor w, int stride, int pad, int dil, int groups) {
         if (!ai.beestream.jitnn.Autocast.halfActivations() || x.rank() != 4 || w.rank() != 4) {
             return false;
         }
+        if (fragments(groups)) {
+            return true;
+        }
         int k = w.dim(2);
         int oh = (x.dim(2) + 2 * pad - dil * (k - 1) - 1) / stride + 1;
         int ow = (x.dim(3) + 2 * pad - dil * (k - 1) - 1) / stride + 1;
         return ai.beestream.jitnn.natives.Libs.conv2dHalfAvailable(x.dim(0), x.dim(1), x.dim(2), x.dim(3), w.dim(0), k, stride, oh, ow, groups, dil);
+    }
+
+    /**
+     * Whether FP16 convolutions run on HIP's matrix fragments (WMMA, AMD RDNA3 and RDNA4;
+     * {@code -Djitnn.tensorCores=false} disables it): one group, any other attributes.
+     */
+    static boolean fragments(int groups) {
+        return groups == 1 && MatMul.tensorCores() && Emitter.matrixFragments();
     }
 
     @Override
@@ -357,7 +370,8 @@ public final class Conv2d implements Op {
 
     /**
      * FP16 out: cuDNN's or MLX's FP16 convolution on FP16 operands (an FP32 input, as the first layer's image,
-     * is rounded first), or, when that is off on this device, the FP32 kernels on converted copies.
+     * is rounded first), jitNN's on HIP's matrix fragments, or, when those are off on this device, the FP32 kernels
+     * on converted copies.
      */
     private static void emitHalf(Emitter e, Node node, FloatArray bias, int epilogue) {
         int[] a = node.iattr;
@@ -371,9 +385,36 @@ public final class Conv2d implements Op {
                 return;
             }
         }
+        if (fragments(a[GROUPS])) {
+            emitFragments(e, a, half(e, node.in(0)), half(e, node.in(1)), out, bias, epilogue);
+            return;
+        }
         FloatArray of = e.scratch(outSize);
         emitF32(e, a, single(e, node.in(0)), single(e, node.in(1)), of, bias, epilogue);
         e.task(Emitter.grid1D(outSize), (g, id) -> g.task(id, LowPrecision::f32ToF16, e.context(), of, out, outSize));
+    }
+
+    /**
+     * An FP16 convolution on HIP's matrix fragments: 128 channel x 128 position tiles, or 64 x 256 when an
+     * odd number of 64s of channels would leave half of the last tile empty; split along K when the tiles
+     * alone would not fill the GPU.
+     */
+    private static void emitFragments(Emitter e, int[] a, HalfFloatArray x, HalfFloatArray w, HalfFloatArray out, FloatArray bias, int epilogue) {
+        int n = a[N], cin = a[CIN], h = a[H], wd = a[W], cout = a[COUT], oh = a[OH], ow = a[OW], k = a[K], st = a[STRIDE], pd = a[PAD], dl = a[DIL];
+        int channels = Emitter.ceilDiv(cout, FragmentConvKernels.GROUP_ROWS);
+        int rowGroups = channels % 2 == 0 || channels > 4 ? 2 : 1;
+        int tilesC = Emitter.ceilDiv(channels, rowGroups);
+        int tilesP = Emitter.ceilDiv(n * oh * ow, 256 / rowGroups);
+        int kg = cin * k * k;
+        int slices = MatMul.forwardSlicesAtLeast(tilesC * tilesP, kg, 64);
+        int total = n * cout * oh * ow;
+        FloatArray part = slices > 1 ? e.scratch(slices * total) : e.dummyF32();
+        e.task(Emitter.blocks3D(tilesC, tilesP, slices, FragmentConvKernels.GROUPS * 32),
+                (g, id) -> g.task(id, FragmentConvKernels::conv2d, e.context(), x, w, out, part, bias, n, cin, h, wd, cout, oh, ow, k, st, pd, dl, rowGroups, slices, epilogue));
+        if (slices > 1) {
+            int plane = oh * ow;
+            e.task(Emitter.grid1D(total), (g, id) -> g.task(id, FragmentConvKernels::sumSlices, e.context(), part, out, bias, slices, total, cout, plane, epilogue));
+        }
     }
 
     /** t as FP16: its own storage, or an FP16 copy of an FP32 tensor. */

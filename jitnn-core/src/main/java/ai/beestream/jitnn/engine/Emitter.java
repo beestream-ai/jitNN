@@ -258,6 +258,11 @@ public final class Emitter {
         return isHip() && Devices.matrixFragments();
     }
 
+    /** {@link #hipMatrixFragments} for the device operators recorded now will run on; false on other backends. */
+    public static boolean matrixFragments() {
+        return Engine.backend() == ai.beestream.jitnn.Backend.TORNADO && Devices.backend().name().equals("HIP") && Devices.matrixFragments();
+    }
+
     /** A new {@code KernelContext}, the first argument of every kernel. */
     public KernelContext context() {
         return new KernelContext();

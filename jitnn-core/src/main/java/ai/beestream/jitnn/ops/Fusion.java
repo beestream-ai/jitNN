@@ -620,7 +620,8 @@ public final class Fusion {
     private static Node convEpilogue(Node p, Node c, IdentityHashMap<Storage, Integer> producer) {
         int[] a = p.iattr;
         // the convolution as recorded (no channels-last or other attributes appended), FP32 out
-        if (a.length != 14 || p.out(0).dtype() != DType.F32 || c.out(0).dtype() != DType.F32 || a[13] != 0) {
+        boolean half = p.out(0).dtype() == DType.F16 && Conv2d.fragments(a[11]);
+        if (a.length != 14 || p.out(0).dtype() != DType.F32 && !half || c.out(0).dtype() != p.out(0).dtype() || a[13] != 0) {
             return null;
         }
         Storage y = p.out(0).storage();
