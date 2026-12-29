@@ -111,7 +111,7 @@ backend problem.
 | `jitnn.fuse` | `true` | fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU (or FP32 ReLU) in the GEMM epilogue, add + ReLU |
 | `jitnn.channelsLast` | `true` | in inference, keep image tensors around convolutions, element-wise operators and casts in [N, H, W, C] after BatchNorm folding, converting only for operators that need [N, C, H, W] |
 | `jitnn.channelsLast.verbose` | `false` | log each remaining layout conversion and the operator that needs it |
-| `jitnn.fuse.elementwise` | `true` | chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads |
+| `jitnn.fuse.elementwise` | `true` | chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads, unless the layer's GEMM kernel adds it (jitNN's kernels outside Metal) |
 <!-- end generated -->
 
 ## Imported models and DJL
