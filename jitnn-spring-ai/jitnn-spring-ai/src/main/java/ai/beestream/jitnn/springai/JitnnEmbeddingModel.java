@@ -339,7 +339,7 @@ public final class JitnnEmbeddingModel implements EmbeddingModel, AutoCloseable 
                 String[] path = uri.getPath() == null ? new String[0] : uri.getPath().split("/");
                 Assert.isTrue(ModelDownloader.HUGGING_FACE_SCHEME.equals(uri.getScheme()) && path.length > 2,
                         "set tokenizerPath or tokenizerUrl: only an hf://<owner>/<repository>/<file> model has a default tokenizer");
-                return downloader.resolve("hf://" + uri.getHost() + "/" + path[1] + "/tokenizer.json");
+                return downloader.resolve("hf://" + ModelDownloader.huggingFaceRepository(uri) + "/tokenizer.json");
             }
             Path directory = Objects.requireNonNull(modelPath).toAbsolutePath().getParent();
             for (int up = 0; up < 2 && directory != null; up++, directory = directory.getParent()) {

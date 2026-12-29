@@ -55,6 +55,31 @@ class JitnnEmbeddingAutoConfigurationTests {
     }
 
     @Test
+    void aModelPathMayHoldAnyCharacter(@TempDir Path dir) {
+        for (String name : new String[] { "o'brien", "it''s", "#{1 + 1}", "with space", "false" }) {
+            String path = dir.resolve(name).resolve("a/model.onnx").toString();
+            runner.withPropertyValues("spring.ai.jitnn.embedding.model-path=" + path)
+                    .run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("no tokenizer.json next to " + path));
+        }
+        runner.withPropertyValues("spring.ai.jitnn.embedding.model-url=https://example.com/o'brien/model.onnx")
+                .run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("tokenizerUrl"));
+    }
+
+    @Test
+    void windowsPathsReachTheModel() {
+        for (String path : new String[] { "C:\\Users\\o'brien\\model.onnx", "C:/Users/o'brien/model.onnx", "\\\\server\\share\\model.onnx" }) {
+            runner.withPropertyValues("spring.ai.jitnn.embedding.model-path=" + path)
+                    .run(context -> assertThat(context).getFailure().rootCause().hasMessageContaining("no tokenizer.json next to " + Path.of(path)));
+        }
+    }
+
+    @Test
+    void anEmptyModelPathIsNoModel() {
+        runner.withPropertyValues("spring.ai.jitnn.embedding.model-path=", "spring.ai.jitnn.embedding.model-url=")
+                .run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(EmbeddingModel.class));
+    }
+
+    @Test
     void propertiesBind() {
         Map<String, String> source = Map.of(
                 "spring.ai.jitnn.embedding.model-url", "hf://BAAI/bge-small-en-v1.5/onnx/model.onnx",

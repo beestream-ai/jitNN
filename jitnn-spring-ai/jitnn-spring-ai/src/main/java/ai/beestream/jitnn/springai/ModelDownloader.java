@@ -25,6 +25,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -39,6 +40,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,6 +76,11 @@ final class ModelDownloader {
     private static final Set<Integer> REDIRECTS = Set.of(301, 302, 303, 307, 308);
 
     private static final int MAX_REDIRECTS = 10;
+
+    private static final Pattern HUGGING_FACE_OWNER = Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9._-]*");
+
+    /** What Windows does not allow in a file name, and the percent sign that escapes it. */
+    private static final Pattern NOT_IN_FILE_NAMES = Pattern.compile("[<>:\"|?*\\\\%\\x00-\\x1f]");
 
     private final Path cacheDirectory;
 
@@ -146,7 +153,8 @@ final class ModelDownloader {
     /**
      * Where a model reference is cached: {@code <cache>/<owner>/<repository>/<file>} for Hugging
      * Face, {@code <cache>/<host>[_<port>]/<path>} otherwise, with a directory named after a hash
-     * of the query string, when there is one, before the file.
+     * of the query string, when there is one, before the file. Characters that Windows does not
+     * allow in file names are percent-encoded, on every system.
      */
     Path cachePath(String model) {
         URI uri = URI.create(model);
@@ -154,8 +162,8 @@ final class ModelDownloader {
         if (HUGGING_FACE_SCHEME.equals(uri.getScheme())) {
             path =
                     this.cacheDirectory
-                            .resolve(huggingFaceRepository(uri))
-                            .resolve(huggingFaceFile(uri));
+                            .resolve(fileName(huggingFaceRepository(uri)))
+                            .resolve(fileName(huggingFaceFile(uri)));
         } else {
             Assert.hasText(uri.getHost(), () -> "model URL has no host: " + model);
             Assert.isTrue(
@@ -163,7 +171,10 @@ final class ModelDownloader {
                     () -> "model URL has no file: " + model);
             String host =
                     (uri.getPort() != -1) ? uri.getHost() + "_" + uri.getPort() : uri.getHost();
-            path = this.cacheDirectory.resolve(host).resolve(uri.getPath().substring(1));
+            path =
+                    this.cacheDirectory
+                            .resolve(fileName(host))
+                            .resolve(fileName(uri.getPath().substring(1)));
             if (uri.getRawQuery() != null) {
                 path =
                         path.resolveSibling("q-" + shortHash(uri.getRawQuery()))
@@ -177,6 +188,13 @@ final class ModelDownloader {
         return normalized;
     }
 
+    /** A relative path, {@code /} between its names, that is valid on every system. */
+    private static String fileName(String path) {
+        return NOT_IN_FILE_NAMES
+                .matcher(path)
+                .replaceAll(match -> String.format("%%%02X", (int) match.group().charAt(0)));
+    }
+
     private static String shortHash(String text) {
         try {
             byte[] digest =
@@ -188,12 +206,13 @@ final class ModelDownloader {
         }
     }
 
-    private static String huggingFaceRepository(URI uri) {
+    /** The {@code <owner>/<repository>} of an {@code hf://} reference. */
+    static String huggingFaceRepository(URI uri) {
         String file = huggingFacePath(uri);
         int slash = file.indexOf('/');
         Assert.isTrue(
                 slash > 0, () -> "expected hf://<owner>/<repository>/<file>.onnx, but was " + uri);
-        return uri.getHost() + "/" + file.substring(0, slash);
+        return uri.getAuthority() + "/" + file.substring(0, slash);
     }
 
     private static String huggingFaceFile(URI uri) {
@@ -204,7 +223,9 @@ final class ModelDownloader {
     private static String huggingFacePath(URI uri) {
         String path = uri.getPath();
         Assert.isTrue(
-                StringUtils.hasText(uri.getHost())
+                // not getHost(): it is null for an owner that is no host name, such as my_org
+                uri.getAuthority() != null
+                        && HUGGING_FACE_OWNER.matcher(uri.getAuthority()).matches()
                         && path != null
                         && path.length() > 1
                         && path.indexOf('/', 1) > 1
@@ -234,11 +255,21 @@ final class ModelDownloader {
                 long total = response.headers().firstValueAsLong("Content-Length").orElse(-1);
                 copy(body, partial, total, this.stallTimeout);
             }
-            Files.move(
-                    partial,
-                    target,
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE);
+            try {
+                Files.move(
+                        partial,
+                        target,
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE);
+            } catch (FileSystemException ex) {
+                // Windows does not replace a file that is in use: another process has downloaded
+                // the model in the meantime and loaded it. Its copy is complete.
+                if (!Files.isRegularFile(target)) {
+                    throw ex;
+                }
+                logger.info("Using model {}, downloaded by another process", target);
+                return;
+            }
             logger.info("Downloaded model {} ({} MiB)", target, Files.size(target) / (1024 * 1024));
         } catch (IOException ex) {
             throw new UncheckedIOException("Downloading " + source + " failed", ex);

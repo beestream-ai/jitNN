@@ -110,12 +110,12 @@ class JitnnEmbeddingModelTests {
 
     @Test
     void aHuggingFaceModelAndItsTokenizerComeFromTheCache(@TempDir Path cache) throws Exception {
-        Path repository = cache.resolve("owner/repo");
+        Path repository = cache.resolve("my_org/repo");
         Files.createDirectories(repository.resolve("onnx"));
         TestModels.writeTokenizer(repository);
         TestModels.writeBert(repository.resolve("onnx/model.onnx"), 2, 16);
 
-        try (JitnnEmbeddingModel m = JitnnEmbeddingModel.builder().modelUrl("hf://owner/repo/onnx/model.onnx").cacheDirectory(cache).build()) {
+        try (JitnnEmbeddingModel m = JitnnEmbeddingModel.builder().modelUrl("hf://my_org/repo/onnx/model.onnx").cacheDirectory(cache).build()) {
             assertThat(m.dimensions()).isEqualTo(TestModels.BERT_WIDTH);
             assertThat(m.embed("dog")).hasSize(TestModels.BERT_WIDTH);
         }

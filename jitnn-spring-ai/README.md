@@ -76,6 +76,9 @@ The embedding model is created when `spring.ai.jitnn.embedding.model-path` or
 spring.ai.jitnn.embedding.model-url=hf://sentence-transformers/all-MiniLM-L6-v2/onnx/model.onnx
 ```
 
+On Windows, write a `model-path` in a `.properties` file with forward slashes (`C:/models/model.onnx`)
+or doubled backslashes: a single backslash is an escape character there.
+
 ```java
 @Bean
 VectorStore vectorStore(EmbeddingModel embeddingModel) {

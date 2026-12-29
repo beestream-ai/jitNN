@@ -22,11 +22,17 @@ import org.springframework.ai.model.SpringAIModelProperties;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionMessage;
+import org.springframework.boot.autoconfigure.condition.ConditionOutcome;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.SpringBootCondition;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.core.type.AnnotatedTypeMetadata;
+import org.springframework.util.StringUtils;
 
 /**
  * Auto-configuration of the jitNN embedding model, active when
@@ -35,7 +41,7 @@ import org.springframework.context.annotation.Bean;
 @AutoConfiguration
 @ConditionalOnClass(JitnnEmbeddingModel.class)
 @ConditionalOnProperty(name = SpringAIModelProperties.EMBEDDING_MODEL, havingValue = JitnnEmbeddingProperties.MODEL_ID, matchIfMissing = true)
-@ConditionalOnExpression("'${spring.ai.jitnn.embedding.model-path:}' != '' or '${spring.ai.jitnn.embedding.model-url:}' != ''")
+@Conditional(JitnnEmbeddingAutoConfiguration.OnModel.class)
 @EnableConfigurationProperties(JitnnEmbeddingProperties.class)
 public class JitnnEmbeddingAutoConfiguration {
 
@@ -63,5 +69,21 @@ public class JitnnEmbeddingAutoConfiguration {
         JitnnEmbeddingModel model = builder.build();
         observationConvention.ifAvailable(model::setObservationConvention);
         return model;
+    }
+
+    /** Matches when a model is named. The values are only read, never evaluated: a path may hold any character. */
+    static class OnModel extends SpringBootCondition {
+
+        @Override
+        public ConditionOutcome getMatchOutcome(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            ConditionMessage.Builder message = ConditionMessage.forCondition("jitNN embedding model");
+            for (String name : new String[] { "model-path", "model-url" }) {
+                String property = JitnnEmbeddingProperties.CONFIG_PREFIX + "." + name;
+                if (StringUtils.hasText(context.getEnvironment().getProperty(property))) {
+                    return ConditionOutcome.match(message.foundExactly(property));
+                }
+            }
+            return ConditionOutcome.noMatch(message.because("neither model-path nor model-url is set"));
+        }
     }
 }

@@ -20,6 +20,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -28,8 +29,10 @@ import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -131,6 +134,41 @@ class ModelDownloaderTests {
     }
 
     @Test
+    void anOwnerNeedNotBeAHostName() {
+        ModelDownloader downloader = new ModelDownloader(this.cache, null);
+
+        for (String owner : List.of("my_org", "01-ai", "a.b", "BAAI", "_x_")) {
+            String reference = "hf://" + owner + "/repo/onnx/model.onnx";
+            assertThat(downloader.sourceUri(reference))
+                    .isEqualTo(
+                            URI.create(
+                                    "https://huggingface.co/"
+                                            + owner
+                                            + "/repo/resolve/main/onnx/model.onnx"));
+            assertThat(downloader.cachePath(reference))
+                    .isEqualTo(this.cache.resolve(owner).resolve("repo/onnx/model.onnx"));
+        }
+        for (String owner : List.of("..", "user@owner", "owner:80", "")) {
+            assertThatIllegalArgumentException()
+                    .isThrownBy(() -> downloader.cachePath("hf://" + owner + "/repo/model.onnx"));
+        }
+    }
+
+    @Test
+    void cacheNamesAreValidOnWindows() {
+        ModelDownloader downloader = new ModelDownloader(this.cache, null);
+
+        Path colon = downloader.cachePath("https://example.com/v1:2/a%3Fb%5Cc/model.onnx");
+        assertThat(colon)
+                .isEqualTo(this.cache.resolve("example.com/v1%3A2/a%3Fb%5Cc/model.onnx"));
+        assertThat(downloader.cachePath("hf://owner/repo/a:b/model.onnx"))
+                .isEqualTo(this.cache.resolve("owner/repo/a%3Ab/model.onnx"));
+        // an escaped name is not the name it looks like
+        assertThat(downloader.cachePath("https://example.com/v1%253A2/a%3Fb%5Cc/model.onnx"))
+                .isNotEqualTo(colon);
+    }
+
+    @Test
     void anHttpsUrlIsCachedByHostAndPath() {
         ModelDownloader downloader = new ModelDownloader(this.cache, null);
 
@@ -192,6 +230,39 @@ class ModelDownloaderTests {
         assertThat(this.cdnAuthorizations).containsExactly("null");
         try (var files = Files.list(first.getParent())) {
             assertThat(files).containsExactly(first);
+        }
+    }
+
+    /**
+     * Windows does not replace a file in use. A directory that has become read-only stands in for
+     * that where permissions are POSIX: the move fails there too, with the other copy in place.
+     */
+    @Test
+    void theCopyOfAnotherProcessIsUsedWhenItCannotBeReplaced() throws IOException {
+        assumeTrue(FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        Path target = this.cache.resolve("owner/busy/model.onnx");
+        byte[] other = "their copy".getBytes(StandardCharsets.UTF_8);
+        this.server.createContext(
+                "/owner/busy/resolve/main/model.onnx",
+                exchange -> {
+                    Files.write(target, other);
+                    Files.setPosixFilePermissions(
+                            target.getParent(), PosixFilePermissions.fromString("r-xr-xr-x"));
+                    exchange.sendResponseHeaders(200, MODEL.length);
+                    try (OutputStream body = exchange.getResponseBody()) {
+                        body.write(MODEL);
+                    }
+                });
+        ModelDownloader downloader =
+                new ModelDownloader(
+                        this.cache, null, this.baseUrl, ModelDownloader.DEFAULT_STALL_TIMEOUT);
+        try {
+            assertThat(downloader.resolve("hf://owner/busy/model.onnx")).isEqualTo(target);
+            // root may write anywhere, and has replaced the file
+            assertThat(Files.readAllBytes(target)).isIn(other, MODEL);
+        } finally {
+            Files.setPosixFilePermissions(
+                    target.getParent(), PosixFilePermissions.fromString("rwxr-xr-x"));
         }
     }
 
