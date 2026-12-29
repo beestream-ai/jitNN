@@ -448,7 +448,7 @@ public final class JitnnConfig {
     public static final Option<Boolean> CHANNELS_LAST_VERBOSE = bool("jitnn.channelsLast.verbose", false, KERNELS, "`false`", "log each remaining layout conversion and the operator that needs it");
 
     /** {@code jitnn.fuse.elementwise}. */
-    public static final Option<Boolean> FUSE_ELEMENTWISE = bool("jitnn.fuse.elementwise", true, KERNELS, "`true`", "chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads");
+    public static final Option<Boolean> FUSE_ELEMENTWISE = bool("jitnn.fuse.elementwise", true, KERNELS, "`true`", "chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads, unless the layer's GEMM kernel adds it (jitNN's kernels outside Metal)");
 
     /** {@code jitnn.onnx.rewrite}. */
     public static final Option<Boolean> ONNX_REWRITE = bool("jitnn.onnx.rewrite", true, MODELS, "`true`", "`jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul by a constant (+ bias) into linear layers, the erf GELU chain into GELU, a written-out LayerNorm into one layer norm, and attention chains (an additive or a large-constant Where mask) into one attention operator");

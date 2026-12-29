@@ -219,7 +219,7 @@ final class LinearChainCases {
                 throw new IllegalStateException(c.name() + " on " + backend, e);
             }
             close(reference(c), got[0], c.name() + " on " + backend);
-            structure(c, nodes);
+            structure(c, nodes, JitnnRuntime.with(backend, Native::kernelAddsBias));
         }
     }
 
@@ -232,7 +232,8 @@ final class LinearChainCases {
         assertEquals(0, count(nodes, "fused"), names(nodes).toString());
     }
 
-    private static void structure(Case c, List<Node> nodes) {
+    /** @param kernelBias whether the layer's GEMM kernel adds the bias, so that no chain does */
+    private static void structure(Case c, List<Node> nodes, boolean kernelBias) {
         String what = c.name() + ": " + names(nodes);
         if (c == GELU_VIEW || c == RELU) {
             assertEquals(1, nodes.size(), what);
@@ -240,11 +241,14 @@ final class LinearChainCases {
             assertEquals(c == RELU ? 1 : 2, l.iattr[4], what);
             assertEquals(1, l.iattr[3], what);
         } else if (c == RESIDUAL || c == QUERY || c == KEY) {
-            assertEquals(0, only(nodes, "linear").iattr[3], "bias left to the chain: " + what);
-            Node f = only(nodes, "fused");
-            assertTrue(f.inputs.length <= 3, what);
-            assertEquals(0, count(nodes, "permute"), what);
-            assertEquals(0, count(nodes, "binary"), what);
+            assertEquals(kernelBias ? 1 : 0, only(nodes, "linear").iattr[3], "bias: " + what);
+            if (kernelBias && c == RESIDUAL) {
+                only(nodes, "binary");
+            } else if (!kernelBias || c == QUERY) {
+                assertTrue(only(nodes, "fused").inputs.length <= 3, what);
+                assertEquals(0, count(nodes, "permute"), what);
+                assertEquals(0, count(nodes, "binary"), what);
+            }
             assertEquals(c == KEY ? 3 : 2, nodes.size(), what);
         } else if (c == PERMUTED_CHAIN) {
             assertEquals(1, nodes.size(), what);
@@ -257,7 +261,7 @@ final class LinearChainCases {
         } else if (c == TOO_MANY_INPUTS || c == NO_SPLIT) {
             assertEquals(1, only(nodes, "linear").iattr[3], "bias kept: " + what);
         } else if (c == ONE_OUTPUT) {
-            assertEquals(0, only(nodes, "linear").iattr[3], "bias left to the chain: " + what);
+            assertEquals(kernelBias ? 1 : 0, only(nodes, "linear").iattr[3], "bias: " + what);
         } else if (c == RELU_F16_WEIGHT || c == RELU_F16_BOTH) {
             assertEquals(1, nodes.size(), what);
             assertEquals(1, only(nodes, "linear").iattr[4], what);

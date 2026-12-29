@@ -9,7 +9,7 @@
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue.svg"></a>
   <a href="https://central.sonatype.com/artifact/ai.beestream/jitnn-bom"><img alt="Maven Central" src="https://img.shields.io/maven-central/v/ai.beestream/jitnn-bom?logo=apache-maven"></a>
   <img alt="Java 22+" src="https://img.shields.io/badge/java-22%2B-orange.svg">
-  <img alt="TornadoVM" src="https://img.shields.io/badge/TornadoVM-8.3.0-0B1F33.svg">
+  <img alt="TornadoVM" src="https://img.shields.io/badge/TornadoVM-8.3.1-0B1F33.svg">
   <a href="https://jitnn.beestream.ai/"><img alt="Javadoc" src="https://img.shields.io/badge/javadoc-public%20API-4c1.svg"></a>
   <a href="https://jitnn.readthedocs.io/en/latest/"><img alt="Docs" src="https://img.shields.io/badge/docs-readthedocs-blue"></a>
 </p>
@@ -113,7 +113,7 @@ java -Djitnn.backend=reference -cp ... your.Main                               #
 
 ## Quick start
 
-You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.0, which jitNN runs on, comes from
+You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.1, which jitNN runs on, comes from
 Maven Central like any library: there is no TornadoVM SDK to install. [INSTALL.md](docs/INSTALL.md)
 has the details.
 
