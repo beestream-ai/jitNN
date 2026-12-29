@@ -34,6 +34,7 @@ import java.util.Set;
 
 import ai.beestream.jitnn.DType;
 import ai.beestream.jitnn.Tensor;
+import ai.beestream.jitnn.engine.NativeArrays;
 
 import uk.ac.manchester.tornado.api.types.arrays.ByteArray;
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
@@ -48,9 +49,9 @@ import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
  * in their GGUF blocks and run through {@code Gguf}; F32, F16, BF16 and I32
  * tensors load as those types.
  *
- * <p>Tensors are memory-mapped rather than read: each one is mapped copy-on-write together with the
- * few bytes before it, which become the TornadoVM array header, so loading a model costs no copy and
- * no Java heap, and the file itself is never changed. Where that is not possible (a file that cannot
+ * <p>Tensors are memory-mapped rather than read: each one is mapped copy-on-write (on TornadoVM 8.3.0
+ * together with the few bytes before it, which become the array header), so loading a model costs no
+ * copy and no Java heap, and the file itself is never changed. Where that is not possible (a file that cannot
  * be opened for writing, or data not 8-byte aligned) the tensor is copied instead.
  *
  * <pre>{@code
@@ -376,28 +377,28 @@ public final class GgufFile {
     }
 
     /**
-     * The tensor mapped copy-on-write with the {@code ARRAY_HEADER} bytes before it as the array
-     * header, or {@code null} when that cannot be done here.
+     * The tensor mapped copy-on-write (with the {@link NativeArrays#HEADER_BYTES} bytes before it as the
+     * array header, on TornadoVM releases that have one), or {@code null} when that cannot be done here.
      */
     private TornadoNativeArray mapped(GgufTensorInfo t, DType dtype) {
-        long header = TornadoNativeArray.ARRAY_HEADER;
+        long header = NativeArrays.HEADER_BYTES;
         if (t.offset() < header || t.offset() % 8 != 0) {
             return null;
         }
         MemorySegment seg;
         try (FileChannel ch = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
-            // PRIVATE: writes (the header) go to private copies of the pages, never to the file
+            // PRIVATE: writes (an array header, a copy back from a device) go to private copies of the pages,
+            // never to the file; TornadoVM refuses to wrap a read-only mapping
             seg = ch.map(MapMode.PRIVATE, t.offset() - header, t.bytes() + header, Arena.ofAuto());
         } catch (IOException | UnsupportedOperationException | SecurityException e) {
             return null; // read-only file or file system: copy instead
         }
-        seg.asSlice(0, header).fill((byte) 0);
         return switch (dtype) {
-            case F32 -> FloatArray.fromSegmentShallow(seg);
-            case F16 -> HalfFloatArray.fromSegmentShallow(seg);
-            case BF16 -> ShortArray.fromSegmentShallow(seg);
-            case I32 -> IntArray.fromSegmentShallow(seg);
-            default -> ByteArray.fromSegmentShallow(seg);
+            case F32 -> NativeArrays.wrap(FloatArray.class, seg);
+            case F16 -> NativeArrays.wrap(HalfFloatArray.class, seg);
+            case BF16 -> NativeArrays.wrap(ShortArray.class, seg);
+            case I32 -> NativeArrays.wrap(IntArray.class, seg);
+            default -> NativeArrays.wrap(ByteArray.class, seg);
         };
     }
 

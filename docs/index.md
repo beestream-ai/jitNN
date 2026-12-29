@@ -81,7 +81,7 @@ Which module to depend on for what, and how to use a release from Maven or witho
 |---|---|---|
 | NVIDIA GPUs | CUDA (TornadoVM) | validated on Ampere and Blackwell (A10, A100, RTX 5070 Ti); vendor libraries: cuBLAS, cuDNN, cuFFT, cuSPARSE, CUTLASS, NCCL |
 | NVIDIA GPUs | OpenCL (TornadoVM) | validated (A100) |
-| AMD GPUs | HIP (TornadoVM) | validated (Radeon AI PRO R9700, RDNA4) for the core operators and the `jitnn-nn` device tests that need no staged data; FP16 products and convolutions on WMMA matrix cores (validated on RDNA4, expected to work on RDNA3) |
+| AMD GPUs | HIP (TornadoVM) | validated (Radeon AI PRO R9700, RDNA4) for the core operators and the `jitnn-nn` device tests that need no staged data; FP16 and BF16 products and FP16 convolutions on WMMA matrix cores (validated on RDNA4, expected to work on RDNA3) |
 | Apple silicon | Metal (TornadoVM) | validated (M4 Pro) for the core, CNN and transformer operators; vendor library: MLX |
 | Apple silicon | OpenCL (TornadoVM) | validated (M4 Pro) for the core, CNN and transformer operators |
 | Other OpenCL GPUs | OpenCL (TornadoVM) | expected to work, not tested |
@@ -106,7 +106,7 @@ java -Djitnn.backend=reference -cp ... your.Main                               #
 
 ## Quick start
 
-You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.0, which jitNN runs on, comes from
+You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.1, which jitNN runs on, comes from
 Maven Central like any library: there is no TornadoVM SDK to install. [INSTALL.md](INSTALL.md)
 has the details.
 

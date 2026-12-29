@@ -90,7 +90,7 @@ backend problem.
 | `jitnn.autotune.verbose` | `false` | print each measurement and decision |
 | `jitnn.splitK` | `true` | split the reduction of GEMMs and convolutions whose output fills too few work-groups (A^T B weight gradients, forward products), summing partials in order |
 | `jitnn.splitK.groups` | `256` | work-groups a forward product should reach before it stops splitting K |
-| `jitnn.tensorCores` | `true` | on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+); on HIP, FP16 products on whole 128 x 128 tiles and the FP16 convolutions of half-precision inference run on the WMMA matrix cores of AMD RDNA4 GPUs (validated) and RDNA3 GPUs (expected to work) |
+| `jitnn.tensorCores` | `true` | on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+); on HIP, FP16 and BF16 products on whole 128 x 128 tiles and the FP16 convolutions of half-precision inference run on the WMMA matrix cores of AMD RDNA4 GPUs (validated) and RDNA3 GPUs (expected to work) |
 | `jitnn.transpose` | `32` | transpose kernel: `32` (32x32 tiles), `16` or `naive` (can change at run time) |
 | `jitnn.binaryRepeat` | `true` | a binary operator whose broadcast operand repeats one contiguous block uses an index kernel (`(i / div) % mod`) instead of the general broadcast kernel |
 | `jitnn.fusedAttention` | `true` | FP32 attention with head dimension up to 128 uses the fused FlashAttention-style kernels; `false` composes batched GEMMs and a softmax |
@@ -111,7 +111,7 @@ backend problem.
 | `jitnn.fuse` | `true` | fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU (or FP32 ReLU) in the GEMM epilogue, add + ReLU |
 | `jitnn.channelsLast` | `true` | in inference, keep image tensors around convolutions, element-wise operators and casts in [N, H, W, C] after BatchNorm folding, converting only for operators that need [N, C, H, W] |
 | `jitnn.channelsLast.verbose` | `false` | log each remaining layout conversion and the operator that needs it |
-| `jitnn.fuse.elementwise` | `true` | chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads |
+| `jitnn.fuse.elementwise` | `true` | chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads, unless the layer's GEMM kernel adds it (jitNN's kernels outside Metal) |
 <!-- end generated -->
 
 ## Imported models and DJL
@@ -163,7 +163,7 @@ except where the table says otherwise.
 | Property | Set to | Why |
 |---|---|---|
 | `tornado.enabled.backends` | with `jitnn.tornado.backends=auto`, when a driver on the class path has no runtime installed or does not run on this OS: the backends that do; left alone when it, a `tornado.<backend>.priority` or `jitnn.tornado.backends=all` is given | TornadoVM starts and numbers only backends that can run, so device numbers count only those |
-| `tornado.cuda.payloadAlignment` | `128` when `jitnn.native` allows a CUDA library, else TornadoVM's `32` | TornadoVM's alignment of array data on CUDA devices, in bytes. cuBLAS picks different tensor-core kernels for 32-byte-aligned operands |
+| `tornado.cuda.payloadAlignment` | `128` when `jitnn.native` allows a CUDA library, else TornadoVM's `32` | TornadoVM 8.3.0's alignment of array data on CUDA devices, in bytes. cuBLAS picks different tensor-core kernels for 32-byte-aligned operands. Later TornadoVM releases removed the option (arrays have no header and start at the allocation, which CUDA aligns to 256 bytes), and jitNN does not set it there |
 | `tornado.mlx.async` | `true` when `jitnn.native` allows MLX | MLX calls commit without waiting for the GPU; TornadoVM still waits before host reads |
 | `tornado.cudnn.deterministic` | `true` at start when `jitnn.deterministic` is `true` (otherwise left as given); `JitnnRuntime.setDeterministic` always overwrites it | cuDNN picks only deterministic algorithms |
 | `tornado.cudnn.fp32Math` | not set: jitNN calls TornadoVM's strict FP32 switch for cuDNN itself, following `jitnn.native.tf32`; when you give this property (or `NVIDIA_TF32_OVERRIDE=0`), jitNN leaves cuDNN's FP32 math to it | cuDNN's FP32 convolutions run in FP32 or on TF32 tensor cores |

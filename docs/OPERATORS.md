@@ -57,7 +57,7 @@ Modules: `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool2d`, `
 | Warm-up with linear or cosine decay | host | |
 | Top-k (values and indices), multinomial sampling | `SampleKernels.topkRows`, `multinomialRows` (Philox) | top-k: `topkBackward` |
 | FP16 and BF16 tensors; casts (round to nearest even) | `LowPrecision.f32ToF16`, `f16ToF32`, `f32ToBF16`, `bf16ToF32` (BF16 as raw bits) | cast back to the input's type |
-| Half-precision GEMMs (FP16 or BF16 operands, FP32 accumulation and result), plain, batched and fused linear | `GemmKernels.gemm64F16`, `gemm64BF16`, `gemm64BatchedF16`, `gemm64BatchedBF16` (generated); on CUDA the tensor-core GEMMs `MmaGemmKernels` (`jitnn.tensorCores`, compute capability 8.0+), on HIP the WMMA GEMMs `FragmentGemmKernels` for FP16 | the products in the half type |
+| Half-precision GEMMs (FP16 or BF16 operands, FP32 accumulation and result), plain, batched and fused linear | `GemmKernels.gemm64F16`, `gemm64BF16`, `gemm64BatchedF16`, `gemm64BatchedBF16` (generated); on CUDA the tensor-core GEMMs `MmaGemmKernels` (`jitnn.tensorCores`, compute capability 8.0+), on HIP the WMMA GEMMs `FragmentGemmKernels` | the products in the half type |
 | Autocast | casts at `F.linear`, `matmul` and attention | |
 | Gradient statistics for clipping and loss scaling: global norm, unscale-and-clip factor, overflow flag | `MultiTensorKernels.sumSquaresFinite` (up to 8 gradients per launch, bit-pattern test) and `LowPrecision.gradStats`; the optimiser kernels apply the factor and skip on overflow | |
 
