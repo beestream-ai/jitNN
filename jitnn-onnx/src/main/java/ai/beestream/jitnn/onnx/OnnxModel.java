@@ -16,12 +16,12 @@
 package ai.beestream.jitnn.onnx;
 
 import java.io.IOException;
-import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -167,7 +167,7 @@ public final class OnnxModel {
 
     /**
      * A graph input or output: name, element type and dims (-1 for a symbolic dimension), with the
-     * symbolic dimensions' names ({@code dim_param}, null where a dimension has none or dims is null).
+     * symbolic dimensions' names ({@code dim_param}, null where a dimension has none or dims is null). Dims is null where the type has no shape (unknown rank); an empty array is a scalar.
      */
     public record ValueInfo(String name, int elemType, long[] dims, String[] dimNames) {
 
@@ -265,8 +265,13 @@ public final class OnnxModel {
         };
     }
 
+    /**
+     * Maps a file, little-endian. Opened with {@link FileChannel#open}, not {@code RandomAccessFile}: on
+     * Windows a mapping keeps the sharing mode the file was opened with, and only NIO's lets the file be
+     * deleted while it is mapped.
+     */
     private static ByteBuffer map(Path file) throws IOException {
-        try (RandomAccessFile f = new RandomAccessFile(file.toFile(), "r"); FileChannel ch = f.getChannel()) {
+        try (FileChannel ch = FileChannel.open(file, StandardOpenOption.READ)) {
             return ch.map(FileChannel.MapMode.READ_ONLY, 0, ch.size()).order(ByteOrder.LITTLE_ENDIAN);
         }
     }
@@ -356,6 +361,7 @@ public final class OnnxModel {
         int elem = 0;
         List<Long> dims = new ArrayList<>();
         List<String> names = new ArrayList<>();
+        boolean[] shaped = new boolean[1];
         while (p.next()) {
             switch (p.field()) {
                 case 1 -> name = p.string();
@@ -368,6 +374,7 @@ public final class OnnxModel {
                                 switch (tt.field()) {
                                     case 1 -> elem = (int) tt.varint();
                                     case 2 -> {
+                                        shaped[0] = true;
                                         Proto shape = tt.message();
                                         while (shape.next()) {
                                             if (shape.field() == 1) {
@@ -400,6 +407,9 @@ public final class OnnxModel {
                 }
                 default -> p.skip();
             }
+        }
+        if (!shaped[0]) {
+            return new ValueInfo(name, elem, null, null);
         }
         return new ValueInfo(name, elem, dims.stream().mapToLong(Long::longValue).toArray(), names.toArray(new String[0]));
     }

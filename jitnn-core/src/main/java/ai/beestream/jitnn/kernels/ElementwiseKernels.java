@@ -384,6 +384,9 @@ public final class ElementwiseKernels {
             float half = f * 0.5f;
             r = half == TornadoMath.floor(half) ? f : f + 1.0f;
         }
+        if (r == 0.0f && x < 0.0f) {
+            r = -r; // keep the sign: round(-0.3) is -0
+        }
         return r;
     }
 
@@ -640,7 +643,11 @@ public final class ElementwiseKernels {
         } else if (op == ACOSH) {
             r = TornadoMath.acosh(x);
         } else if (op == ATANH) {
-            r = 0.5f * log1p(2.0f * x / (1.0f - x));
+            // from |x|: near -1, 2x / (1 - x) is near -1 and log1p would cancel; at |x| = 1,
+            // log1p(+inf) is NaN (inf * (inf / inf)), so +-1 maps to +-inf directly
+            float a = TornadoMath.abs(x);
+            float t = a == 1.0f ? Float.POSITIVE_INFINITY : 0.5f * log1p(2.0f * a / (1.0f - a));
+            r = x > 0.0f ? t : (x < 0.0f ? -t : x);
         } else if (op == ERF) {
             r = erf(x);
         } else if (op == ERFC) {

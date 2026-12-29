@@ -39,7 +39,11 @@ import ai.beestream.jitnn.nn.optim.SGD;
  * --devices}); {@code --nccl} keeps the averaging on NVIDIA GPUs through NCCL, otherwise it goes
  * through host memory and works with any mix of devices.
  *
- * <pre>run.sh DataParallelCifar10 [--nccl] [device ...]   (default: 0:0 0:1)</pre>
+ * <pre>run.sh DataParallelCifar10 [--nccl] [device ...]</pre>
+ *
+ * <p>By default it runs on the first two devices of the default device's driver
+ * ({@link JitnnRuntime#device}): {@code 1:0 1:1}, two CUDA GPUs, on an NVIDIA machine with
+ * jitnn-VERSION.jar, where {@code 0:0 0:1} would be OpenCL's, which NCCL cannot use.
  */
 public final class DataParallelCifar10 {
 
@@ -50,7 +54,8 @@ public final class DataParallelCifar10 {
         boolean nccl = Arrays.asList(args).contains("--nccl");
         String[] devices = Arrays.stream(args).filter(a -> !a.startsWith("--")).toArray(String[]::new);
         if (devices.length == 0) {
-            devices = new String[] { "0:0", "0:1" };
+            String driver = JitnnRuntime.device().split(":")[0];   // 1 for CUDA in the one jar, 0 with a one-backend SDK
+            devices = new String[] { driver + ":0", driver + ":1" };
         }
         Cifar10 train = Cifar10.load(Examples.cifar10(), true);
         Cifar10 test = Cifar10.load(Examples.cifar10(), false);

@@ -35,9 +35,10 @@ import ai.beestream.jitnn.Tensor;
  * @param structure the cache key without the persistent storages' identities (plans of the same
  *                  structure can be reused for other weights)
  * @param ids       the persistent storages' identities, appended to the structure for the full key
+ * @param wanted    the storages requested on the host at this sync (fetched once the plan has run)
  */
 record TraceLayout(List<Node> nodes, List<Storage> slots, IdentityHashMap<Storage, Integer> slotOf, int[] kinds, boolean[] written, boolean[] recyclable, int[] lastUse,
-        Set<Storage> unread, String structure, String ids) {
+        Set<Storage> unread, String structure, String ids, Set<Storage> wanted) {
 
     /** Lays out {@code nodes} (the rewritten trace); {@code prefix} starts the key (device, slot, libraries, tuning). */
     static TraceLayout of(List<Node> nodes, Tensor[] wanted, String prefix) {
@@ -60,11 +61,12 @@ record TraceLayout(List<Node> nodes, List<Storage> slots, IdentityHashMap<Storag
         StringBuilder ids = new StringBuilder();
         for (int i = 0; i < slots.size(); i++) {
             Storage s = slots.get(i);
-            if (!s.persistent && !produced.contains(s) && s.lease == null && ++s.inputUses >= 2 && (long) s.numel * 4 >= PROMOTE_BYTES) {
+            if (!s.persistent && !s.borrowed && !produced.contains(s) && s.lease == null && ++s.inputUses >= 2 && (long) s.numel * 4 >= PROMOTE_BYTES) {
                 // a large host input read again (a dataset, a constant table): keep it on the device
                 // instead of copying it in on every execution. Not an array of the host pool (an
                 // intermediate of the CPU backend, an output detached from its plan): the pool takes
-                // it back while a plan would still hold it
+                // it back while a plan would still hold it. Nor an array of the caller's (Tensor.of): a
+                // plan would read a stale copy after the caller writes it, and could write into it
                 Engine.ensureHost(s);
                 s.persistent = true;
                 s.internal = false;
@@ -136,6 +138,6 @@ record TraceLayout(List<Node> nodes, List<Storage> slots, IdentityHashMap<Storag
                 unread.add(s);
             }
         }
-        return new TraceLayout(nodes, slots, slotOf, kinds, written, recyclable, lastUse, unread, key.toString(), ids.toString());
+        return new TraceLayout(nodes, slots, slotOf, kinds, written, recyclable, lastUse, unread, key.toString(), ids.toString(), wantedSet);
     }
 }

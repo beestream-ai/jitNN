@@ -90,7 +90,17 @@ public final class OnnxSession implements AutoCloseable {
             throw new UnsupportedOperationException("ONNX operators not supported by jitNN: " + missing);
         }
         java.util.Set<String> outs = new java.util.HashSet<>(outputNames());
-        nodes = JitnnConfig.current().get(JitnnConfig.ONNX_REWRITE) ? Rewrites.apply(lowered, constants, outs, half) : lowered;
+        nodes = JitnnConfig.current().get(JitnnConfig.ONNX_REWRITE) ? Rewrites.apply(lowered, constants, outs, inputRanks(), half) : lowered;
+    }
+
+    private java.util.Map<String, Integer> inputRanks() {
+        java.util.Map<String, Integer> ranks = new java.util.HashMap<>();
+        for (OnnxModel.ValueInfo vi : model.graph().inputs()) {
+            if (vi.dims() != null) {
+                ranks.put(vi.name(), vi.dims().length);
+            }
+        }
+        return ranks;
     }
 
     /**
@@ -132,6 +142,11 @@ public final class OnnxSession implements AutoCloseable {
         return model;
     }
 
+    /** The nodes this session runs, after the load-time rewrites (tests). */
+    List<Node> rewrittenNodes() {
+        return nodes;
+    }
+
     /** The names of the graph's inputs, in graph order. */
     public List<String> inputNames() {
         List<String> names = new ArrayList<>();
@@ -151,7 +166,7 @@ public final class OnnxSession implements AutoCloseable {
         switch (t.dataType()) {
             case OnnxModel.FLOAT, OnnxModel.FLOAT16, OnnxModel.BFLOAT16, OnnxModel.DOUBLE -> {
                 float[] f = t.floats();
-                Tensor host = Tensor.of(f.length == 0 ? new float[1] : f, dims.length == 0 ? new int[] { 1 } : dims);
+                Tensor host = Tensor.of(f, dims.length == 0 ? new int[] { 1 } : dims);
                 Tensor p = Tensor.persistent(host.reshape(dims));
                 return Value.constant(p, f);
             }
@@ -229,9 +244,11 @@ public final class OnnxSession implements AutoCloseable {
             }
         }
         Map<String, Tensor> out = runExact(in);
-        // the bucket's plan runs as it is (one plan per bucket); the outputs are cut back on the host
-        // as they are read out, so no operator depends on the request's own sizes
-        ai.beestream.jitnn.JitnnRuntime.sync(out.values().toArray(new Tensor[0]));
+        // the bucket's plan runs as it is (one plan per bucket); outputs that carry padding are cut back
+        // on the host as they are read out, so no operator depends on the request's own sizes. Every output
+        // is brought to the host, also without padding to cut: left lazy, what the caller computes from it
+        // would join the model's plan and compile another one for the bucket
+        Map<String, int[]> cuts = new LinkedHashMap<>();
         for (OnnxModel.ValueInfo vo : model.graph().outputs()) {
             Tensor t = out.get(vo.name());
             if (t == null) {
@@ -252,9 +269,11 @@ public final class OnnxSession implements AutoCloseable {
                 }
             }
             if (cut) {
-                out.put(vo.name(), cutOnHost(t, keep));
+                cuts.put(vo.name(), keep);
             }
         }
+        ai.beestream.jitnn.JitnnRuntime.sync(out.values().toArray(new Tensor[0]));
+        cuts.forEach((name, keep) -> out.put(name, cutOnHost(out.get(name), keep)));
         return out;
     }
 

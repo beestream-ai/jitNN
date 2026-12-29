@@ -49,6 +49,8 @@ still signs the individual CLA on their pull request as described above.
 
 ## Pull requests
 
+- Open pull requests against the `develop` branch, not `main`: `main` receives releases from
+  `develop`.
 - Keep each pull request to one change, with tests for new behaviour.
 - New source files carry the Apache 2.0 license header used by the existing files.
 - Do not add third-party code without saying where it comes from and under which license; it has

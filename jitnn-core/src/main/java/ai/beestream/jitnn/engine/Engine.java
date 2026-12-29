@@ -39,11 +39,47 @@ public final class Engine {
         if (p != null) {
             return checked(Backend.valueOf(p.trim().toUpperCase(java.util.Locale.ROOT)));
         }
-        try {
-            Class.forName("uk.ac.manchester.tornado.runtime.TornadoCoreRuntime", false, Engine.class.getClassLoader());
+        return DefaultBackend.VALUE;
+    }
+
+    /**
+     * The backend when {@code -Djitnn.backend} is not set, chosen once: {@code tornado} when TornadoVM
+     * lists a GPU (or {@code -Djitnn.device} picks a device), else the host, {@code cpu} with the Vector
+     * API and {@code reference} without, with one message that says what is missing for a GPU.
+     */
+    private static final class DefaultBackend {
+        static final Backend VALUE = choose();
+
+        private static Backend choose() {
+            Backend host = VECTOR_API ? Backend.CPU : Backend.REFERENCE;
+            if (!Runtimes.tornadoVm()) {
+                return host; // no TornadoVM on the class path: the host, as before
+            }
+            Runtimes.setup();
+            java.util.Map<Runtimes.Gpu, Runtimes.Status> statuses = Runtimes.current();
+            if (Devices.requested()) {
+                return Backend.TORNADO;
+            }
+            String why = null;
+            if (Runtimes.noneUsable(statuses)) {
+                why = Runtimes.missing(statuses);
+                if (why.isEmpty()) {
+                    why = "no TornadoVM backend runs on this OS";
+                }
+            } else if (!Devices.accelerator()) {
+                why = "TornadoVM lists no GPU (" + Devices.listed().size() + " host CPU devices)";
+                String missing = Runtimes.missing(statuses);
+                why += missing.isEmpty() ? "" : "; " + missing;
+            }
+            if (why != null) {
+                System.err.println(Runtimes.hostMessage(why, VECTOR_API));
+                return host;
+            }
+            String partial = Runtimes.partial(statuses);
+            if (!partial.isEmpty()) {
+                System.err.println("[jitnn] " + partial); // a GPU runs, but another one could with what is missing
+            }
             return Backend.TORNADO;
-        } catch (ClassNotFoundException e) {
-            return VECTOR_API ? Backend.CPU : Backend.REFERENCE;
         }
     }
 
@@ -54,7 +90,28 @@ public final class Engine {
         if (b == Backend.CPU && !VECTOR_API) {
             throw new IllegalStateException("the CPU backend needs the Vector API: run the JVM with --add-modules jdk.incubator.vector");
         }
+        if (b == Backend.TORNADO && Runtimes.tornadoVm()) {
+            Runtimes.setup();
+            if (Runtimes.noneUsable(Runtimes.current()) && JitnnConfig.current().get(JitnnConfig.TORNADO_BACKENDS).equals("auto")) {
+                String missing = Runtimes.missing(Runtimes.current());
+                throw new IllegalStateException("the tornado backend needs a GPU runtime" + (missing.isEmpty() ? "" : ": " + missing)
+                        + " (-Djitnn.tornado.backends=all tries every TornadoVM driver)");
+            }
+        }
         return b;
+    }
+
+    /** The TornadoVM device of a spec: a backend's name ({@code cuda}, {@code cuda:1}) or {@code <driver>:<device>}. */
+    public static uk.ac.manchester.tornado.api.common.TornadoDevice tornadoDevice(String spec) {
+        return Devices.tornadoDevice(spec);
+    }
+
+    /**
+     * What jitNN finds on this machine: the GPU runtimes, the devices TornadoVM lists and the backend
+     * and device plans run on (starts TornadoVM).
+     */
+    public static String report() {
+        return Runtimes.report(backend(), Devices.requested() || backend() == Backend.TORNADO ? Devices.plansDevice() : null, Devices.listed(), VECTOR_API);
     }
 
     /** This thread's backend. */
@@ -168,9 +225,73 @@ public final class Engine {
             } catch (RuntimeException e) {
                 throw JitnnException.wrap("running " + nodes.size() + " operators on " + (backend() == Backend.CPU ? "the CPU backend" : Devices.name()), e);
             }
+            // the run finished without error: this thread computed these outputs (Storage.isSyncedHere)
+            Thread self = Thread.currentThread();
+            for (Node n : nodes) {
+                for (Tensor o : n.outputs) {
+                    o.storage().syncedBy = self;
+                }
+            }
         }
         for (Tensor t : wanted) {
             ensureHost(t.storage());
+        }
+    }
+
+    /**
+     * Computes {@code t} and fetches it to the host, as {@link #sync}, but runs only the recorded
+     * operators it depends on: the others stay recorded. Run here, their outputs would stay in this
+     * plan's buffers, which the next execution of the same plan reuses before they are read.
+     * Everything runs when an operator writes a storage the trace already used, as the order matters then.
+     */
+    public static void syncApart(Tensor t) {
+        List<Node> nodes = new java.util.ArrayList<>(Trace.pending());
+        java.util.Set<Storage> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Node n : nodes) {
+            for (Tensor in : n.inputs) {
+                seen.add(in.storage());
+            }
+            for (Tensor o : n.outputs) {
+                if (o.storage().isPersistent() || !seen.add(o.storage())) {
+                    sync(t);
+                    return;
+                }
+            }
+        }
+        java.util.Set<Storage> needed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        needed.add(t.storage());
+        java.util.ArrayDeque<Node> run = new java.util.ArrayDeque<>();
+        java.util.ArrayDeque<Node> rest = new java.util.ArrayDeque<>();
+        java.util.Set<Storage> readLater = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        List<Tensor> wanted = new java.util.ArrayList<>(List.of(t));
+        for (int i = nodes.size() - 1; i >= 0; i--) {
+            Node n = nodes.get(i);
+            boolean runs = false;
+            for (Tensor o : n.outputs) {
+                runs |= needed.contains(o.storage());
+            }
+            (runs ? run : rest).addFirst(n);
+            for (Tensor in : n.inputs) {
+                (runs ? needed : readLater).add(in.storage());
+            }
+            if (runs) {
+                for (Tensor o : n.outputs) {
+                    if (readLater.contains(o.storage())) {
+                        wanted.add(o);
+                    }
+                }
+            }
+        }
+        if (rest.isEmpty() || CAPTURING.get()) {
+            sync(t);
+            return;
+        }
+        Trace.drain();
+        run.forEach(Trace::record);
+        try {
+            sync(wanted.toArray(new Tensor[0]));
+        } finally {
+            rest.forEach(Trace::record);
         }
     }
 
@@ -199,6 +320,11 @@ public final class Engine {
      */
     public static java.util.Map<String, long[]> cpuStats() {
         return CpuExecutor.stats();
+    }
+
+    /** The device plans run on unless a thread picks another ({@link Devices#plansDevice}). */
+    public static String device() {
+        return Devices.plansDevice();
     }
 
     /**
@@ -413,10 +539,10 @@ public final class Engine {
     /**
      * Host-device traffic of this JVM's plans so far: [fetches to the host, elements fetched,
      * re-uploads of persistent storages written by another plan, elements re-uploaded, input
-     * copies, elements copied].
+     * copies, elements copied, outputs copied to the host within a plan's execution, their elements].
      */
     public static long[] transferStats() {
-        return TornadoExecutor.isLoaded() ? Telemetry.transferStats() : new long[6];
+        return TornadoExecutor.isLoaded() ? Telemetry.transferStats() : new long[8];
     }
 
     /** Closes every cached compiled plan, first saving persistent storages to the host. */

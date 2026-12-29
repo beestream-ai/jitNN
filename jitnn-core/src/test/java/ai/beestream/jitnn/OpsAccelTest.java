@@ -18,6 +18,7 @@ package ai.beestream.jitnn;
 import static ai.beestream.jitnn.Checks.close;
 import static ai.beestream.jitnn.Checks.seq;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
@@ -25,6 +26,8 @@ import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
+
+import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
 
 /**
  * Every core operator on the TornadoVM device against the host reference. Run with
@@ -69,6 +72,37 @@ class OpsAccelTest {
 
     static Tensor t(int n, float scale, float offset, int... dims) {
         return Tensor.of(seq(n, scale, offset), dims);
+    }
+
+    /**
+     * Batch-one products (M = 1, B stored [N, K]) run the GEMV kernel: K below, at and above its 64
+     * threads, one to many outputs, each epilogue (none, bias, bias + ReLU, bias + GELU), and a matmul with B^T
+     * (A as a row or, transposed, as a column).
+     */
+    @Test
+    void batchOneGemv() {
+        int[][] shapes = { { 200, 278 }, { 200, 200 }, { 2, 200 }, { 1, 1 }, { 5, 63 }, { 64, 64 }, { 1000, 65 }, { 37, 1031 } };
+        for (int[] s : shapes) {
+            int n = s[0];
+            int k = s[1];
+            int seed = 400 + 3 * n + k;
+            Supplier<Tensor> x = () -> Tensor.uniform(seed, -1, 1, 1, k);
+            Supplier<Tensor> w = () -> Tensor.uniform(seed + 1, -0.1f, 0.1f, n, k);
+            Supplier<Tensor> b = () -> Tensor.uniform(seed + 2, -1, 1, n);
+            same("gemv linear 1x" + k + " -> " + n, () -> F.linear(x.get(), w.get(), b.get()), 1e-5, 2e-5);
+            same("gemv linear + ReLU 1x" + k + " -> " + n, () -> F.linearRelu(x.get(), w.get(), b.get()), 1e-5, 2e-5);
+            same("gemv linear, no bias, 1x" + k + " -> " + n, () -> F.linear(x.get(), w.get(), null), 1e-5, 2e-5);
+            // fused into the epilogue at inference (Fusion: linear + GELU)
+            same("gemv linear + GELU 1x" + k + " -> " + n, () -> Grad.inference(() -> F.linear(x.get(), w.get(), b.get()).gelu()), 1e-5, 2e-5);
+        }
+        same("gemv matmul B^T", () -> Tensor.uniform(450, -1, 1, 1, 300).matmul(Tensor.uniform(451, -1, 1, 70, 300), false, true), 1e-5, 2e-5);
+        same("gemv matmul A^T B^T", () -> Tensor.uniform(452, -1, 1, 300, 1).matmul(Tensor.uniform(453, -1, 1, 70, 300), true, true), 1e-5, 2e-5);
+        // three batch-one layers in one plan, as the airline MLP (278 -> 200 -> 200 -> 2)
+        same("gemv MLP", () -> Grad.inference(() -> {
+            Tensor h = F.linearRelu(Tensor.uniform(460, -1, 1, 1, 278), Tensor.uniform(461, -0.1f, 0.1f, 200, 278), Tensor.uniform(462, -1, 1, 200));
+            h = F.linearRelu(h, Tensor.uniform(463, -0.1f, 0.1f, 200, 200), Tensor.uniform(464, -1, 1, 200));
+            return F.linear(h, Tensor.uniform(465, -0.1f, 0.1f, 2, 200), Tensor.uniform(466, -1, 1, 2));
+        }), 1e-5, 2e-5);
     }
 
     /** A model loaded again after the first was closed (its weights released) reuses its plans. */
@@ -540,6 +574,40 @@ class OpsAccelTest {
         same("embedding over wrapped ids", () -> F.embedding(Tensor.wrap(ids, 8), Tensor.uniform(203, -1, 1, 10, 16)));
         // a wrapped tensor read back on the host has the array's values
         assertArrayEquals(x, Tensor.wrap(x, 64, 96).toFloatArray());
+    }
+
+    /**
+     * A tensor over the caller's TornadoVM array (Tensor.of(FloatArray)) larger than
+     * jitnn.promoteInputBytes and read by several plans: later writes to the array are seen, and the
+     * engine never writes into it, even when a plan is reused for another tensor after a release.
+     */
+    @Test
+    void callerArraysStayTheCallers() {
+        int n = (int) (JitnnConfig.current().get(JitnnConfig.PROMOTE_INPUT_BYTES) / 4) + 1024;
+        FloatArray a = new FloatArray(n);
+        a.init(1);
+        JitnnRuntime.with(TARGET, () -> {
+            Tensor x = Tensor.of(a, n);
+            for (int round = 0; round < 3; round++) {
+                float[] doubled = x.mul(2).toFloatArray();
+                assertEquals(2, doubled[0], 0);
+                assertEquals(2, doubled[n - 1], 0);
+            }
+            a.init(3);
+            float[] doubled = x.mul(2).toFloatArray();
+            assertEquals(6, doubled[0], 0, "a write to the array after the plans read it");
+            assertEquals(6, doubled[n - 1], 0, "a write to the array after the plans read it");
+            x.release();
+            FloatArray b = new FloatArray(n);
+            b.init(5);
+            Tensor y = Tensor.of(b, n);
+            for (int round = 0; round < 3; round++) {
+                assertEquals(10, y.mul(2).toFloatArray()[n - 1], 0);
+            }
+            return null;
+        });
+        assertEquals(3, a.get(0), 0, "the engine wrote into the caller's array");
+        assertEquals(3, a.get(n - 1), 0, "the engine wrote into the caller's array");
     }
 
     /** Element-wise chains fused into one kernel (inference, and the gradient chains of a backward pass) against the unfused reference. */

@@ -33,6 +33,7 @@ import ai.beestream.jitnn.ops.Unary;
 
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
 import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+import uk.ac.manchester.tornado.api.types.arrays.TornadoNativeArray;
 
 /**
  * An n-dimensional array. Operations are lazy on TornadoVM: they are recorded and run at the next
@@ -66,7 +67,7 @@ public final class Tensor implements AutoCloseable {
         if (s.numel() != data.length) {
             throw new IllegalArgumentException(data.length + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(floats(data.length == 0 ? new float[1] : data), DType.F32, false));
+        return new Tensor(s, Storage.ofHost(floats(data.length == 0 ? new float[1] : data), DType.F32, s.numel(), false));
     }
 
     /**
@@ -83,15 +84,65 @@ public final class Tensor implements AutoCloseable {
     }
 
     /**
+     * An FP32 tensor over the TornadoVM array {@code data} itself, without a copy, in the shape
+     * {@code dims} (a vector of all the values when no dims are given): plans read it as they read any
+     * host input, copying it into their own buffers each time they run. The array must not change until
+     * the operators that use it have run (at the next sync); operators recorded after a change see the
+     * new values. The engine never writes into the array, frees it or reuses it, except
+     * {@link #copyFrom}, which writes into it. It stays the caller's.
+     */
+    public static Tensor of(FloatArray data, int... dims) {
+        Shape s = dims.length == 0 && data.getSize() != 1 ? Shape.of(data.getSize()) : Shape.of(dims);
+        if (s.numel() != data.getSize() || data.getSize() == 0) {
+            throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
+        }
+        return new Tensor(s, Storage.ofCallerArray(data, DType.F32));
+    }
+
+    /**
+     * An INT32 tensor (labels, indices) over the TornadoVM array {@code data} itself, without a copy:
+     * {@link #of(FloatArray, int...)} for int data.
+     */
+    public static Tensor of(IntArray data, int... dims) {
+        Shape s = dims.length == 0 && data.getSize() != 1 ? Shape.of(data.getSize()) : Shape.of(dims);
+        if (s.numel() != data.getSize() || data.getSize() == 0) {
+            throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
+        }
+        return new Tensor(s, Storage.ofCallerArray(data, DType.I32));
+    }
+
+    /**
+     * A tensor of {@code dtype} over the TornadoVM array {@code data} itself, without a copy, as
+     * {@link #of(FloatArray, int...)}: for element types whose array class alone does not say the
+     * type, BF16 in a {@code ShortArray} say. The array class must be the one that holds
+     * {@code dtype} ({@code FloatArray} for F32, {@code IntArray} for I32, {@code HalfFloatArray} for
+     * F16, {@code ShortArray} for BF16) and its size must match {@code dims}. GGUF block and FP8
+     * weights go through {@link #quantized} and {@link #persistent(TornadoNativeArray, DType, int...)}.
+     */
+    public static Tensor of(TornadoNativeArray data, DType dtype, int... dims) {
+        if (dtype != DType.F32 && dtype != DType.I32 && dtype != DType.F16 && dtype != DType.BF16) {
+            throw new IllegalArgumentException(dtype + " tensors are weights: use Tensor.quantized or Tensor.persistent");
+        }
+        if (!Storage.holds(data, dtype)) {
+            throw new IllegalArgumentException(dtype + " tensor cannot be held in a " + data.getClass().getSimpleName());
+        }
+        Shape s = dims.length == 0 && data.getSize() != 1 ? Shape.of(data.getSize()) : Shape.of(dims);
+        if (s.numel() != data.getSize() || data.getSize() == 0) {
+            throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
+        }
+        return new Tensor(s, Storage.ofCallerArray(data, dtype));
+    }
+
+    /**
      * An FP16 input over {@code data}, held without a copy (an FP16 image batch for half-precision
      * inference, say): plans read it as they read any host input.
      */
     public static Tensor of(uk.ac.manchester.tornado.api.types.arrays.HalfFloatArray data, int... dims) {
-        Shape s = Shape.of(dims);
+        Shape s = dims.length == 0 && data.getSize() != 1 ? Shape.of(data.getSize()) : Shape.of(dims);
         if (s.numel() != data.getSize() || data.getSize() == 0) {
             throw new IllegalArgumentException(data.getSize() + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(data, DType.F16, false));
+        return new Tensor(s, Storage.ofCallerArray(data, DType.F16));
     }
 
     /** {@link #wrap(float[], int...)} for int data. */
@@ -112,7 +163,7 @@ public final class Tensor implements AutoCloseable {
         if (s.numel() != data.length) {
             throw new IllegalArgumentException(data.length + " values for shape " + s);
         }
-        return new Tensor(s, Storage.ofHost(ints(data.length == 0 ? new int[1] : data), DType.I32, false));
+        return new Tensor(s, Storage.ofHost(ints(data.length == 0 ? new int[1] : data), DType.I32, s.numel(), false));
     }
 
     /**
@@ -142,7 +193,7 @@ public final class Tensor implements AutoCloseable {
         Shape s = Shape.of(dims);
         FloatArray a = new FloatArray(Math.max(s.numel(), 1));
         a.init(value);
-        return new Tensor(s, Storage.ofHost(a, DType.F32, false));
+        return new Tensor(s, Storage.ofHost(a, DType.F32, s.numel(), false));
     }
 
     /** The n x m matrix with ones on diagonal k (0 main, positive above, negative below), zeros elsewhere. */
@@ -237,7 +288,7 @@ public final class Tensor implements AutoCloseable {
         // which would run everything recorded so far
         boolean plainHost = init.storage.isHostValid() && !init.storage.isPersistent() && init.storage.dtype() == DType.F32 && init.storage.host() instanceof FloatArray;
         float[] values = plainHost ? java.util.Arrays.copyOf(((FloatArray) init.storage.host()).toHeapArray(), init.numel()) : init.toFloatArray();
-        Tensor p = new Tensor(init.shape, Storage.ofHost(floats(values.length == 0 ? new float[1] : values), DType.F32, true));
+        Tensor p = new Tensor(init.shape, Storage.ofHost(floats(values.length == 0 ? new float[1] : values), DType.F32, init.numel(), true));
         return p;
     }
 
@@ -290,6 +341,11 @@ public final class Tensor implements AutoCloseable {
 
     /** An output tensor for an operator; its storage is allocated when the operator runs. */
     public static Tensor result(Shape shape, DType dtype) {
+        if (shape.numel() == 0) {
+            // nothing to compute: a zero-size tensor is valid on the host from the start, so reading
+            // it, or passing it to a later plan, never waits for a plan that would produce it
+            return new Tensor(shape, Storage.ofHost(Storage.newArray(dtype, 0), dtype, 0, false));
+        }
         return new Tensor(shape, new Storage(dtype, shape.numel(), false));
     }
 
@@ -328,9 +384,25 @@ public final class Tensor implements AutoCloseable {
                 }
             }
         }
+        if (traced && outputs.length > 0 && allEmpty(outputs)) {
+            // nothing to compute: an operator whose outputs have no elements never runs
+            for (Tensor t : outputs) {
+                t.storage.markEmptyComputed();
+            }
+            return;
+        }
         if (traced) {
             Engine.record(node);
         }
+    }
+
+    private static boolean allEmpty(Tensor[] outputs) {
+        for (Tensor t : outputs) {
+            if (t.numel() != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -510,7 +582,12 @@ public final class Tensor implements AutoCloseable {
             throw new IllegalStateException("item() needs a single element, shape is " + shape);
         }
         Engine.sync(this);
-        return storage.dtype() == DType.F32 ? ((FloatArray) storage.host()).get(0) : toFloatArray()[0];
+        Storage s = storage;
+        try {
+            return s.dtype() == DType.F32 ? ((FloatArray) s.host()).get(0) : toFloatArray()[0];
+        } finally {
+            java.lang.ref.Reference.reachabilityFence(s);
+        }
     }
 
     /**
@@ -581,6 +658,17 @@ public final class Tensor implements AutoCloseable {
     private static final int PARALLEL_CONVERT = 1 << 20;
 
     private void fill(float[] out) {
+        Storage s = storage;
+        try {
+            fillFrom(out);
+        } finally {
+            // An output's host array is leased from HostPool and returns there when its Storage is
+            // collected: the Storage stays reachable until the copy is done, even if this tensor is not.
+            java.lang.ref.Reference.reachabilityFence(s);
+        }
+    }
+
+    private void fillFrom(float[] out) {
         if (storage.dtype() == DType.F32) {
             // bulk copies: an element at a time through FloatArray.get took 2.5 ms for BERT's
             // [32, 128, 768] output; one copy 0.84 ms on an A100's AArch64 host, eight 0.22 ms
@@ -632,9 +720,12 @@ public final class Tensor implements AutoCloseable {
         if (storage.dtype() != DType.I32) {
             throw new IllegalStateException("not an int tensor");
         }
-        IntArray a = (IntArray) storage.host();
+        Storage s = storage;
+        IntArray a = (IntArray) s.host();
         int[] out = new int[numel()];
         java.lang.foreign.MemorySegment.copy(a.getSegment(), java.lang.foreign.ValueLayout.JAVA_INT, 0, out, 0, out.length);
+        // the Storage holds the pool's lease on the array: reachable until the copy is done
+        java.lang.ref.Reference.reachabilityFence(s);
         return out;
     }
 

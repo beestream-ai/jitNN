@@ -92,6 +92,43 @@ class CarryAccelTest {
     }
 
     @Test
+    void manyCarriedValuesFitTheTaskGraphs() {
+        // 256 running sums: the last sum's task and 256 carry copies used to be one node of 257
+        // tasks, more than a TornadoVM task graph holds; each copy is a node of its own now
+        JitnnRuntime.with(Backend.TORNADO, () -> {
+            int sums = 256;
+            int n = 64;
+            Tensor[] acc = new Tensor[sums];
+            for (int k = 0; k < sums; k++) {
+                acc[k] = Tensor.of(new float[n], n);
+            }
+            float[] expected = new float[n];
+            long fetches = 0;
+            for (int c = 0; c < 8; c++) {
+                float[] x = new float[n];
+                for (int i = 0; i < n; i++) {
+                    x[i] = c + i * 0.5f;
+                    expected[i] += x[i];
+                }
+                Tensor xt = Tensor.of(x, n);
+                for (int k = 0; k < sums; k++) {
+                    acc[k] = acc[k].add(xt);
+                }
+                JitnnRuntime.sync();
+                if (c == 4) {
+                    // by now the plan carries the sums: later steps fetch nothing to the host
+                    fetches = JitnnRuntime.transferStats()[0];
+                }
+            }
+            assertEquals(fetches, JitnnRuntime.transferStats()[0], "fetches to the host once the sums are carried");
+            for (int k = 0; k < sums; k++) {
+                assertArrayEquals(expected, acc[k].toFloatArray(), 1e-3f, "sum " + k);
+            }
+            return null;
+        });
+    }
+
+    @Test
     void gradientsAccumulatedOverSteps() {
         JitnnRuntime.with(Backend.TORNADO, () -> {
             Tensor w = Tensor.parameter(Tensor.of(input(1), 64, 64));

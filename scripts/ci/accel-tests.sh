@@ -15,46 +15,61 @@
 # usage: scripts/ci/accel-tests.sh <backend>
 # Runs the accelerator tests (-Paccel-tests, jitnn-llm's included) on one TornadoVM backend (cuda, opencl or metal), as
 # the PR workflow does on each self-hosted runner, after ./mvnw install. Run from the checkout root.
-# It finds the backend's SDK, writes its tornado-argfile if the SDK has never been run, passes the
-# data gates whose data is staged (scripts/ci/stage-test-data.sh), runs every module even when an
-# earlier one has failures, copies the reports to ci-reports/<backend> and fails if any test failed.
+# It takes TornadoVM from Maven Central at the pom's tornadovm.version (the runtime, the backend's
+# driver and its library modules, under target/tornadovm/<version>-<backend>) and writes the
+# tornado-argfile the tests start with (scripts/tornadovm-central.sh), so a TornadoVM bump needs nothing installed on the runners.
+# SDK_OVERRIDE runs on an installed SDK instead. It passes the data gates whose data is staged
+# (scripts/ci/stage-test-data.sh), runs every module even when an earlier one has failures, copies
+# the reports to ci-reports/<backend> and fails if any test failed.
 # Environment (empty means the default):
 #   JAVA_HOME              the JDK (default: SDKMAN!'s current java)
-#   SDK_OVERRIDE           the SDK (default: SDKMAN!'s 8.3.0-jdk22plus-<backend>, else its newest 8.3.x -<backend>)
+#   SDK_OVERRIDE           an installed TornadoVM SDK to use instead of Maven Central's jars
+#   TORNADOVM_VERSION      the TornadoVM version (default: the pom's tornadovm.version)
 #   DEVICE_OVERRIDE        the device as <driver>:<device> (default 0:0)
 #   DATA_OVERRIDE          the staged data (default ~/jitnn-data)
 #   MEMORY_OVERRIDE        TornadoVM's device-memory budget (default 12GB)
 #   SDK_VAR                the repository variable named in error messages
 set -euo pipefail
-backend=${1:?usage: accel-tests.sh <cuda|opencl|metal>}
+backend=${1:?usage: accel-tests.sh <cuda|opencl|metal|hip>}
 candidates=${SDKMAN_DIR:-$HOME/.sdkman}/candidates
 java_home=${JAVA_HOME:-$candidates/java/current}
 [ -x "$java_home/bin/java" ] || { echo "::error::no JDK at $java_home (set JITNN_JAVA_HOME)"; exit 1; }
 
-# an SDK ships tornado-argfile.template; its launcher writes tornado-argfile on first run
-is_sdk() { [ -x "$1/bin/tornado" ] && { [ -f "$1/tornado-argfile" ] || [ -f "$1/tornado-argfile.template" ]; }; }
+case $backend in
+    cuda|opencl|metal|hip) ;;
+    *) echo "::error::unknown backend $backend (cuda, opencl, metal or hip)"; exit 1 ;;
+esac
+# tornadovm_central: Maven Central's jars, laid out like an SDK
+. "$(dirname "$0")/../tornadovm-central.sh"
+
 sdk=${SDK_OVERRIDE:-}
-if [ -z "$sdk" ]; then
-    sdk=$candidates/tornadovm/8.3.0-jdk22plus-$backend
-    if ! is_sdk "$sdk"; then
-        sdk=$(ls -d "$candidates"/tornadovm/8.3.*-"$backend" 2>/dev/null | sort | tail -1 || true)
+if [ -n "$sdk" ]; then
+    # an installed SDK ships tornado-argfile.template; its launcher writes tornado-argfile on first run
+    export TORNADOVM_HOME=$sdk PATH=$java_home/bin:$sdk/bin:$PATH
+    if [ -x "$sdk/bin/tornado" ] && [ ! -f "$sdk/tornado-argfile" ] && [ -f "$sdk/tornado-argfile.template" ]; then
+        echo "writing $sdk/tornado-argfile from its template"
+        tornado --version >/dev/null
     fi
-fi
-export JAVA_HOME=$java_home TORNADOVM_HOME=$sdk PATH=$java_home/bin:$sdk/bin:$PATH
-if [ -n "$sdk" ] && is_sdk "$sdk" && [ ! -f "$sdk/tornado-argfile" ]; then
-    echo "writing $sdk/tornado-argfile from its template"
-    tornado --version >/dev/null
-fi
-if [ -z "$sdk" ] || [ ! -f "$sdk/tornado-argfile" ]; then
-    echo "::error::no TornadoVM 8.1 $backend SDK on $(hostname) as $(whoami) (looked in $candidates/tornadovm; set ${SDK_VAR:-the SDK variable})"
-    echo "TornadoVM SDKs in $candidates/tornadovm:"; ls -1 "$candidates/tornadovm" 2>&1 || true
-    exit 1
+    if [ ! -f "$sdk/tornado-argfile" ]; then
+        echo "::error::$sdk is not a TornadoVM SDK on $(hostname) (no tornado-argfile; set ${SDK_VAR:-the SDK variable} to an SDK, or leave it empty to use Maven Central)"
+        exit 1
+    fi
+    version=$(basename "$sdk")
+else
+    version=${TORNADOVM_VERSION:-$(sed -n 's:.*<tornadovm.version>\(.*\)</tornadovm.version>.*:\1:p' pom.xml | head -1)}
+    [ -n "$version" ] || { echo "::error::no tornadovm.version in pom.xml"; exit 1; }
+    sdk=$PWD/target/tornadovm/$version-$backend
+    if ! tornadovm_central "$sdk" "$version" "$backend" "$java_home" "$PWD"; then
+        echo "::error::TornadoVM $version for $backend is not on Maven Central (tornado-drivers-$backend $TORNADOVM_CENTRAL_LIBRARIES); set ${SDK_VAR:-the SDK variable} to an installed SDK"
+        exit 1
+    fi
+    export TORNADOVM_HOME=$sdk PATH=$java_home/bin:$PATH
 fi
 device=${DEVICE_OVERRIDE:-0:0}
 data=${DATA_OVERRIDE:-$HOME/jitnn-data}
-echo "JDK $java_home, TornadoVM $sdk, device $device"
-tornado --version
-tornado --devices
+echo "JDK $java_home, TornadoVM $version ($sdk), device $device"
+java @"$sdk/tornado-argfile" -m tornado.drivers.common/uk.ac.manchester.tornado.drivers.TornadoDeviceQuery \
+    || echo "::warning::$backend: could not list the TornadoVM devices"
 
 gates=()
 gate() {  # <property> <dir under the data dir> <file that must exist there>

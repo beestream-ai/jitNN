@@ -3,14 +3,22 @@
 ## Tensors
 
 A `Tensor` is an n-dimensional, contiguous, row-major array. Its `DType` is `F32` (the default),
-`I32` (labels and indices), `F16` or `BF16` (mixed precision), `Q8_0`, `Q4_0`, `Q4_1`, `Q4_K`,
-`Q5_K` or `Q6_K` (GGUF quantised blocks, for weights) or `FP8_E4M3`/`FP8_E5M2`.
+`I32` (labels and indices), `F16` or `BF16` (mixed precision), `Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`,
+`Q5_1`, `Q2_K`, `Q3_K`, `Q4_K`, `Q5_K` or `Q6_K` (GGUF quantised blocks, for weights) or
+`FP8_E4M3`/`FP8_E5M2`.
 
 ```java
-Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);   // data, then shape; int[] gives INT32
+Tensor x = Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3);   // data, then shape; int[] gives I32
+Tensor v = Tensor.of(floatArray, 2, 3);                          // over a TornadoVM FloatArray, no copy
+Tensor w = Tensor.wrap(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3); // over a float[], no copy (int[] too)
 Tensor z = Tensor.zeros(4, 4);
 Tensor u = Tensor.uniform(42, -1, 1, 128, 784);                  // seed, range, shape; also Tensor.normal
 ```
+
+`Tensor.of(intArray, ...)` and `Tensor.of(halfFloatArray, ...)` hold an `IntArray` (I32) or a
+`HalfFloatArray` (F16) the same way, and `Tensor.of(array, dtype, ...)` any array whose class alone
+does not give the type (BF16 in a `ShortArray`). None of these copies: the array must not change
+until the operators that read it have run (at the next sync).
 
 Random tensors use a counter-based generator (Philox4x32-10), so a seed gives the same values on
 every device and on the host. Operators are methods (`add`, `mul`, `exp`, `relu`,
@@ -106,8 +114,10 @@ grouped-query attention) and `Bert` (encoder with MLM head). Functional forms in
 `ConvTranspose2d(in, out, kernel, stride, padding, outputPadding, dilation, groups, bias, seed)`
 (PyTorch weight layout [in, out/groups, k, k]), `Upsample(scale, bilinear, alignCorners)`
 (`F.interpolate` resizes to a given size), `LeakyReLU(slope)`, `Sigmoid`, `Tanh`, and
-`LSTM(input, hidden, layers, seed)` and `GRU(...)` (time-first [T, B, I]; `forward(x, h0, c0)`
-returns the sequence and final states). Models in `nn.models`: `Vae`, `Dcgan.Generator`,
+`LSTM(input, hidden, layers, seed)` and `GRU(...)` (time-first [T, B, I]; `forward(x)` returns the
+sequence; `LSTM.forward(x, h0, c0, lengths)` and `GRU.forward(x, h0, lengths)` return an `Output`
+record with the sequence `y` and the final states `h` (and `c`), where null initial states are zeros
+and null `lengths` means every sequence has all T steps). Models in `nn.models`: `Vae`, `Dcgan.Generator`,
 `Dcgan.Discriminator`, `UNet`, `CharRnn`. Losses in `F`: `mseLoss`, `binaryCrossEntropy`,
 `binaryCrossEntropyWithLogits` (each with a `Reduction`), `gaussianKl`. Noise drawn every step
 should take its seed as a tensor, so the step is replayed rather than recompiled:
@@ -203,7 +213,8 @@ positions skip padding. Task heads such as a classifier are read with `HfCheckpo
 `floats`, `unused()`). `Llama.fromHuggingFace` takes `model_type` llama, mistral (without a sliding
 window) and qwen2 (with q, k, v biases), grouped-query attention, tied or separate output weights,
 and linear or Llama 3.1 RoPE scaling (`rope_scaling`, or transformers 5's `rope_parameters`;
-`F.ropeHeads` and `Llama.ropeScaling` take a `Rope.Scaling`); for generation with a KV cache, see
+`F.ropeHeads` and `Llama.ropeScaling` take an `ai.beestream.jitnn.RopeScaling`, made with
+`RopeScaling.linear(factor)` or `RopeScaling.llama3(...)`); for generation with a KV cache, see
 [Text generation](#text-generation). Tokenizers: WordPiece with the BERT normaliser, and byte-level
 BPE (GPT-2, RoBERTa, and with the `Sequence`, `Digits` and regex `Split` pre-tokenizers and NFC/NFKC
 normalisers, SmolLM2 and Qwen2.5); Unigram and SentencePiece-style BPE are rejected. PyTorch `.bin`
@@ -268,7 +279,7 @@ scaler.update();                                   // reads the overflow flag, a
 ```
 
 The scale is uploaded with each step and overflow is detected on the device, so the step stays one
-plan. BF16 on OpenCL and Metal needs a TornadoVM with float-bit reinterpretation (TornadoVM#1141).
+plan.
 
 ### FP16 training
 
@@ -309,7 +320,11 @@ With `-Djitnn.profile=true` (and `-Djitnn.cudaGraph=false` on CUDA), `JitnnRunti
 
 ```java
 JitnnRuntime.startTrace();
-try (AutoCloseable r = JitnnRuntime.traceRange("step " + step)) { ... }
+try (AutoCloseable r = JitnnRuntime.traceRange("step " + step)) {
+    ...
+} catch (Exception e) {                            // AutoCloseable.close() declares Exception
+    throw new RuntimeException(e);
+}
 JitnnRuntime.stopTrace(Path.of("trace.json"));
 ```
 
@@ -467,7 +482,8 @@ Also available: `KNeighbors`, `Pca`, `LinearRegression` (least squares and ridge
 
 ## Quantised weights from GGUF files
 
-`Tensor.quantized` wraps the raw GGUF blocks of a weight [out, in], and `Gguf.linear` multiplies by
+`Tensor.quantized` wraps the raw GGUF blocks of a weight [out, in], and `Gguf.linear` (imported from
+`ai.beestream.jitnn.ops`, one of the classes of that package meant for applications) multiplies by
 it without expanding it (jitllm's kernels for up to 32 input rows, a dequantised copy beyond). The
 gradient reaches `x`, not the weight. Q8_0 uses the same call; `Gguf.dequantize(w)` gives FP32.
 `jitnn-gguf` reads files: `GgufFile.open` reads metadata and the tensor list, and `tensor(name)`
@@ -501,12 +517,15 @@ try (Llm llm = Llm.load(Path.of("Llama-3.2-1B-Instruct-Q8_0.gguf"))) {
 ```
 
 `generate(GenerationRequest)` takes jitllm's requests (sampling, stop sequences, chat messages,
-tools); `model()` returns the jitllm model. jitllm runs on TornadoVM's default device, as jitNN does
-without `-Djitnn.device`; backend priorities choose it (e.g. `-Dtornado.cuda.priority=100`).
+tools); `model()` returns the jitllm model. jitllm runs on TornadoVM's default device, the first
+device of the first backend TornadoVM loads (OpenCL's `0:0` when OpenCL is loaded), not on jitNN's
+default device, so on a Mac jitllm can run on OpenCL while jitNN runs on Metal. Backend priorities
+choose it (e.g. `-Dtornado.cuda.priority=100`); `-Djitnn.device` does not.
 
 ## FP8
 
-FP8 weights with a per-tensor scale, in a linear layer with an FP32 input:
+FP8 weights with a per-tensor scale, in a linear layer with an FP32 input (`Fp8` is imported from
+`ai.beestream.jitnn.ops`, one of the classes of that package meant for applications):
 
 ```java
 Tensor[] w8 = Fp8.quantize(weight, DType.FP8_E4M3);             // [FP8 weight, scale]
@@ -519,13 +538,14 @@ straight-through gradient, to train for FP8.
 
 ## Several devices
 
-`ProcessGroup.run` starts one thread per rank, rank r on `devices[r]` (as `tornado --devices` lists
-them). `DataParallel` keeps the replicas in step: each rank trains on its share of the batch and
+`ProcessGroup.run` starts one thread per rank, rank r on `devices[r]`: a backend's name and number
+(`cuda:0`, `cuda:1`), or `<driver>:<device>` as `java -jar jitnn-<version>.jar`
+[lists them](INSTALL.md#the-one-jar-without-a-build-tool). `DataParallel` keeps the replicas in step: each rank trains on its share of the batch and
 gradients are averaged before each optimiser step. Build the model inside the rank's body, so it
 lives on that rank's device.
 
 ```java
-List<Float> last = ProcessGroup.run(new String[] { "0:0", "0:1" }, (rank, collective) -> {
+List<Float> last = ProcessGroup.run(new String[] { "cuda:0", "cuda:1" }, (rank, collective) -> {
     Sequential model = buildModel();
     DataParallel dp = new DataParallel(model, rank, collective).broadcastParameters();
     ...                                                          // forward, loss.backward()
@@ -554,14 +574,13 @@ DistributedDataParallel: parameters are grouped, last layer first, into buckets 
 `bucketBytes`, each reduced on its own CUDA stream once its last gradient is final, and
 `averageGradients` only waits. Results are bit-identical to no overlap. Under CUDA graphs an
 all-reduce is waited for at the latest at the end of the TornadoVM task graph that started it;
-`-Djitnn.graph.maxTasks` (with a larger `-Dtornado.tvm.maxbytecodesize`) gives longer graphs. Ranks
-in one process need a TornadoVM whose CUDA backend unpins host memory off the plan threads
-(TornadoVM#1289). Other collectives reduce in `averageGradients`, which assumes one backward pass
+`-Djitnn.graph.maxTasks` (with a larger `-Dtornado.tvm.maxbytecodesize`) gives longer graphs. Other
+collectives reduce in `averageGradients`, which assumes one backward pass
 per step. `SyncBatchNorm2d(channels, collective, rank)` replaces `BatchNorm2d` with whole-batch
 statistics across ranks (one differentiable NCCL all-reduce per layer).
 
 Ranks may span processes and machines: one process calls `NcclCollective.uniqueId()` and passes
-the id on; each process creates `new NcclCollective(id, worldSize, firstRank, "0:0")` and calls
+the id on; each process creates `new NcclCollective(id, worldSize, firstRank, "cuda:0")` and calls
 `ProcessGroup.run` for its own ranks. Tensors belong to the device they were computed on, so pass
 them between ranks only through the collective. `JitnnRuntime.onDevice(spec, body)` runs a block on
 another device from any thread.
@@ -603,14 +622,35 @@ trainer.initialize(new Shape(32, 784));
 EasyTrain.fit(trainer, epochs, trainSet, validateSet);
 ```
 
-The engine is named `jitNN` with rank 0, so it is DJL's default; `-Dai.djl.default_engine=PyTorch`
-or naming an engine in `Model.newInstance` picks another. DJL operators are recorded as jitNN
+The engine is named `jitNN` with rank 0, so it is DJL's default when it is the only engine on the
+class path (MXNet also has rank 0); with others, `-Dai.djl.default_engine=jitNN` picks it, and
+naming an engine in `Model.newInstance` picks any. DJL operators are recorded as jitNN
 traces, compiled at the first sync point and replayed on later steps of the same shape.
-`Model.load` reads ONNX files. NDArrays follow DJL's types: integer division truncates, and an
+NDArrays follow DJL's types: integer division truncates, and an
 integer array with a floating scalar gives FLOAT32, as in PyTorch. Operators jitNN lacks run on the
 engine named by `-Djitnn.djl.fallback`, when it is on the class path. DJL's examples (`TrainMnist`,
-`TrainResnetWithCifar10`, `ImageClassification`, `YoloDetection`) run unchanged; performance
-results are in [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).
+`TrainResnetWithCifar10`, `ImageClassification`, `YoloDetection`) run unchanged.
+[DJL.md](DJL.md) covers the setup, the options and the open limitations.
+
+`Model.load` and `Criteria` pick the format from the files in the model directory:
+
+| Files | Read through |
+| --- | --- |
+| `<model name>.onnx`, a `.onnx` file, or the directory's only `.onnx` file | jitnn-onnx |
+| `saved_model.pb` (a TensorFlow SavedModel; option `"signature"`, default `serving_default`) | jitnn-tf |
+| `<model name>.pb`, a `.pb` file, or the directory's only `.pb` file (a frozen GraphDef) | jitnn-tf |
+| `<model name>-NNNN.params`, for a model whose block is set in Java | DJL |
+
+`jitnn-tf` is an optional dependency of `jitnn-djl`: add it to load TensorFlow models. The option
+`"fp16" = "true"` runs an ONNX or TensorFlow model's products in half precision.
+`Model.load(InputStream)` reads an ONNX model or a frozen GraphDef, or DJL parameters into the
+model's block; SavedModels are directories, so they load from a path only. A directory with both
+`saved_model.pb` and `.onnx` files not named after the model is refused as ambiguous: pass the file
+to load.
+TorchScript (`.pt`), MXNet (`-symbol.json`), TensorFlow Lite and GGUF files fail with an error that
+names the way forward: export the model to ONNX (`torch.onnx.export`, `mxnet.onnx.export_model`,
+`tf2onnx`) and load the `.onnx` file. GGUF files hold weights without a graph; run them with
+`jitnn-llm`.
 
 ## Custom operators
 
@@ -681,14 +721,20 @@ products, convolutions, softmax, inference
 attention, FFTs and sparse products call cuBLAS, cuDNN, cuFFT and cuSPARSE on CUDA, or MLX on
 Metal, as library tasks inside the same compiled plans. `-Djitnn.native=cublas,cudnn` enables only
 the named libraries. A library that is missing or fails is reported once, and its operators keep
-jitNN's kernels. [NATIVE.md](NATIVE.md) lists what each library covers, its numerics (cuDNN
-convolutions use TF32 on Ampere unless `NVIDIA_TF32_OVERRIDE=0`) and its requirements.
+jitNN's kernels. With `auto`, FP32 convolutions go to cuDNN only with `-Djitnn.native.tf32=true`
+(naming `cudnn` in `jitnn.native` sends them either way), and FP16 ones always do.
+[NATIVE.md](NATIVE.md) lists what each library covers, its numerics (cuDNN FP32 convolutions run in FP32 unless
+`jitnn.native.tf32=true`, then on TF32 on Ampere and newer; `NVIDIA_TF32_OVERRIDE=0` keeps them FP32)
+and its requirements.
 
 ## Backends
 
-`JitnnRuntime.backend()` is `TORNADO` when a TornadoVM runtime is on the class path, else `REFERENCE`,
-where the host runs each operator eagerly in double precision. `JitnnRuntime.with(Backend.REFERENCE, ...)`
-runs a block on the reference, which is how the tests compare the two.
+`JitnnRuntime.backend()` is `TORNADO` when TornadoVM lists a GPU or `-Djitnn.device` is set, else
+`CPU` when the JVM runs with `--add-modules jdk.incubator.vector`, else `REFERENCE`, where the host
+runs each operator eagerly in double precision. `-Djitnn.backend=tornado|cpu|reference` overrides the
+choice, and `JitnnRuntime.setBackend(...)` changes it for the calling thread.
+`JitnnRuntime.with(Backend.REFERENCE, ...)` runs a block on the reference, which is how the tests
+compare the two.
 
 ## Tests
 
@@ -698,6 +744,4 @@ runs a block on the reference, which is how the tests compare the two.
 | `./mvnw test -Paccel-tests [-Djitnn.test.device=d:i]` | every operator, PyTorch and ONNX golden on a device, scikit-learn comparisons, embedding, data-parallel and MLP gates, optimiser goldens |
 | `... -Djitnn.mnist=<dir>` | adds the MNIST gate against PyTorch |
 | `... -Djitnn.dist.devices=0:0,1:0` | runs the collective and data-parallel tests on these devices (default: two ranks on the test device) |
-| `... -Dtest=BaselineBenchAccelTest -Djitnn.test.profile=true` | kernel benchmarks |
-| `... -Dtest=InferenceBenchAccelTest -Djitnn.bench.inference=true` | ResNet-50 and BERT-base inference benchmarks |
 | `... -Djitnn.test.extra=-Djitnn.native=auto` | device tests with the vendor libraries, plus `NativeAccelTest` (each library-backed operator against the reference, and the fallback) |

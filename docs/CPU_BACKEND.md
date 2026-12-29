@@ -11,9 +11,9 @@ oneDNN, Apple's BNNS) can take some operators when they are installed.
 java --add-modules jdk.incubator.vector -Djitnn.backend=cpu ...
 ```
 
-- `jitnn.backend` takes `tornado`, `cpu` or `reference`. Without it, jitNN uses `tornado` when a
-  TornadoVM runtime is on the class path, else `cpu` when the JVM has the Vector API module, else
-  `reference`.
+- `jitnn.backend` takes `tornado`, `cpu` or `reference`. Without it, jitNN uses `tornado` when
+  TornadoVM lists a GPU or `-Djitnn.device` is set, else `cpu` when the JVM has the Vector API module,
+  else `reference`, and prints one message that says what is missing for a GPU.
 - Without `--add-modules jdk.incubator.vector`, `-Djitnn.backend=cpu` fails at once with a message
   naming the flag; it does not fall back to scalar code.
 - The backend needs only the `tornado-api` jar (for `FloatArray`), no TornadoVM runtime or driver.
@@ -137,5 +137,3 @@ the first.
 - Operators with neither a kernel nor an OpenCL device run the reference implementation, which is
   scalar and single-threaded. Check `-Djitnn.cpu.stats=true` when a model is slow.
 - Convolutions work in the NCHW layout.
-
-Benchmark results are in [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking).

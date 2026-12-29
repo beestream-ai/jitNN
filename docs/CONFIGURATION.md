@@ -24,8 +24,9 @@ with `-Djitnn.docs.write=true` to rewrite them).
 <!-- generated: RUNTIME -->
 | Property | Default | Meaning |
 |---|---|---|
-| `jitnn.backend` | `tornado` with a TornadoVM runtime, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference` | where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time) |
-| `jitnn.device` | TornadoVM's default device | `<driver>:<device>`, as listed by `tornado --devices` |
+| `jitnn.backend` | `tornado` when TornadoVM lists a GPU or `jitnn.device` is set, else `cpu` with `--add-modules jdk.incubator.vector`, else `reference` (with a message that says what is missing for a GPU) | where operators run: `tornado` (a TornadoVM device), `cpu` (the host, multithreaded, Java Vector API; operators without a CPU kernel run their reference) or `reference` (the host, scalar, one operator at a time) |
+| `jitnn.device` | a Metal device, else a CUDA one, else a HIP one, else TornadoVM's default device (with several drivers, not TornadoVM's own default, OpenCL's `0:0`) | the device plans run on: a backend's name, `metal`, `cuda`, `hip` or `opencl`, for its first device, or with the device's number, `cuda:1` for the second CUDA GPU; or `<driver>:<device>`, as `java -jar jitnn-<version>.jar` or `tornado --devices` list them |
+| `jitnn.tornado.backends` | `auto` | the TornadoVM backends jitNN loads. `auto`: those that run on this OS (Metal on macOS; CUDA and HIP elsewhere; OpenCL everywhere) and whose runtime is installed (an OpenCL driver; the NVIDIA driver and CUDA Toolkit; ROCm), so only they are listed and numbered; with none, jitNN runs on the host and says what is missing. `all`: every driver on the class path, as TornadoVM loads them. `tornado.enabled.backends` or a `tornado.<backend>.priority` set by hand always wins |
 | `jitnn.concurrency` | `1` | concurrent execution slots, each with its own plans and device buffers (weights included); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot |
 | `jitnn.cpu.threads` | the physical cores this process may use, at most one socket's; on Apple silicon the performance cores | threads of the `cpu` backend's parallel loops, the calling thread included |
 | `jitnn.cpu.spinMicros` | `200` (`0` on macOS) | how long idle `cpu` backend threads (and a waiting caller) spin before sleeping |
@@ -44,15 +45,18 @@ with `-Djitnn.docs.write=true` to rewrite them).
 | `jitnn.cpu.reuse.traces` | `32` | trace structures each thread remembers for that reuse |
 | `jitnn.cpu.stats` | `false` | time every `cpu` operator and print calls, time and reference fallbacks at exit; `JitnnRuntime.cpuStats()` gives counts without it |
 | `jitnn.cpu.stats.shapes` | `false` | with `jitnn.cpu.stats`: one row per operator and shape |
-| `jitnn.plan.cache` | `16` (`64` under `jitnn-djl` when not set) | compiled plans kept; the least recently used is closed, saving parameters first |
+| `jitnn.plan.cache` | `16` (`64` under `jitnn-djl` when not set) | compiled plans kept (plans with at most `jitnn.plan.cache.smallBytes` of buffers count against `jitnn.plan.cache.small` instead); the least recently used is closed, saving parameters first |
+| `jitnn.plan.cache.small` | `1024` | small compiled plans kept (at most `jitnn.plan.cache.smallBytes` of buffers, such as the data-dependent steps of a detector's post-processing), apart from `jitnn.plan.cache`: recompiling them costs more than keeping them |
+| `jitnn.plan.cache.smallBytes` | `1048576` (1 MB) | bytes of intermediates, inputs and weights up to which a plan counts as small for `jitnn.plan.cache.small` |
 | `jitnn.plan.idleBytes` | `67108864` (64 MiB) | a plan holding at least this much intermediate memory is closed after `jitnn.plan.idleExecutions` executions without it, and recompiled if needed again |
 | `jitnn.plan.idleExecutions` | `256` | executions of other plans before an idle large plan is closed (checked every 32) |
 | `jitnn.plan.carry` | `true` | an input that is an output of the same plan's previous execution (a gradient accumulated without `zeroGrad`) is copied on the device instead of round-tripping through the host; the plan recompiles once when this is first seen |
+| `jitnn.plan.results` | `true` | the outputs requested at the sync that compiles a plan are copied to the host at the end of the plan's execution itself, instead of by a separate transfer and wait after it |
 | `jitnn.plan.memo` | `true` | a trace recorded again with the same operations, shapes and weights replays its last plan without rewriting the trace or building its key, once that plan has run twice; not for traces with a large host input |
 | `jitnn.promoteInputBytes` | `16777216` (16 MiB) | a host input at least this large that a later execution reads again becomes persistent device storage |
 | `jitnn.cudaGraph` | `true` | on CUDA, capture each plan as a CUDA graph and replay it |
 | `jitnn.dynamicShapes` | `true` | share kernels across array sizes (TornadoVM `withDynamicShapes()`), so a new batch or sequence size reuses compiled kernels |
-| `jitnn.graph.maxTasks` | `40` | tasks per TornadoVM task graph; longer traces become a chain of graphs (a graph holds at most 256 tasks and 8 KiB of bytecode) |
+| `jitnn.graph.maxTasks` | `40`; `240` on CUDA with CUDA graphs | tasks per TornadoVM task graph; longer traces become a chain of graphs, each its own CUDA graph launch and wait (a graph holds at most 256 tasks) |
 | `jitnn.hostPool.bytes` | `268435456` (256 MiB) | host arrays kept for reuse: outputs that outlive their plan's next run are copied into one, returned on `Tensor.release` or collection |
 | `jitnn.parallelCopyBytes` | `33554432` (32 MiB) | host inputs at least this large are copied into a plan's buffers by up to eight threads |
 | `jitnn.reuseBuffers` | `true` | reuse dead backward-pass and inference buffers inside a compiled step |
@@ -86,7 +90,7 @@ backend problem.
 | `jitnn.autotune.verbose` | `false` | print each measurement and decision |
 | `jitnn.splitK` | `true` | split the reduction of GEMMs and convolutions whose output fills too few work-groups (A^T B weight gradients, forward products), summing partials in order |
 | `jitnn.splitK.groups` | `256` | work-groups a forward product should reach before it stops splitting K |
-| `jitnn.tensorCores` | `true` | on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+) |
+| `jitnn.tensorCores` | `true` | on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+); on HIP, FP16 and BF16 products on whole 128 x 128 tiles and the FP16 convolutions of half-precision inference run on the WMMA matrix cores of AMD RDNA4 GPUs (validated) and RDNA3 GPUs (expected to work) |
 | `jitnn.transpose` | `32` | transpose kernel: `32` (32x32 tiles), `16` or `naive` (can change at run time) |
 | `jitnn.binaryRepeat` | `true` | a binary operator whose broadcast operand repeats one contiguous block uses an index kernel (`(i / div) % mod`) instead of the general broadcast kernel |
 | `jitnn.fusedAttention` | `true` | FP32 attention with head dimension up to 128 uses the fused FlashAttention-style kernels; `false` composes batched GEMMs and a softmax |
@@ -100,13 +104,14 @@ backend problem.
 | `jitnn.conv1x1.backward` | `gemm` | `implicit`: the 1x1 input gradient uses the implicit-GEMM kernel instead of the batched GEMM |
 | `jitnn.convPhases` | `true` | input gradient of strided convolutions as a GEMM and a gather (when the column buffer fits in 256 MB), else one implicit GEMM per stride phase; `false` uses the general gathering kernel |
 | `jitnn.conv.weightGroups` | `256` | the filter gradient is split over output positions until it reaches about this many work-groups |
+| `jitnn.conv.splitKChunk` | `32` | forward convolutions on jitNN's implicit-GEMM kernels whose 64x64 output tiles leave the GPU idle split their reduction (input channels x kernel window) into slices of at least this many elements, up to `jitnn.splitK.groups` work-groups, summed in order with the epilogue; smaller slices give more work-groups and more partial sums to add (`64` is the old rule) |
 | `jitnn.conv.weightChunk` | `256` | fewest output positions per slice of that split |
 | `jitnn.rnn` | `fused` | LSTM layers of up to 512 hidden units and 256 batch rows run the whole sequence in one launch (forward and backward); `steps` launches tiled kernels per timestep, `simple` thread-per-cell kernels. GRU always runs per timestep (tiled, or thread-per-cell with `simple`) |
 | `jitnn.gguf.tiledRows` | `32` | GGUF weights: up to this many input rows use the quantised matrix-vector kernels; more rows dequantise and use the GEMM |
-| `jitnn.fuse` | `true` | fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU in the GEMM epilogue, add + ReLU |
+| `jitnn.fuse` | `true` | fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU (or FP32 ReLU) in the GEMM epilogue, add + ReLU |
 | `jitnn.channelsLast` | `true` | in inference, keep image tensors around convolutions, element-wise operators and casts in [N, H, W, C] after BatchNorm folding, converting only for operators that need [N, C, H, W] |
 | `jitnn.channelsLast.verbose` | `false` | log each remaining layout conversion and the operator that needs it |
-| `jitnn.fuse.elementwise` | `true` | chains of FP32 unary and binary operators with internal intermediates run as one generated kernel |
+| `jitnn.fuse.elementwise` | `true` | chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads, unless the layer's GEMM kernel adds it (jitNN's kernels outside Metal) |
 <!-- end generated -->
 
 ## Imported models and DJL
@@ -114,10 +119,11 @@ backend problem.
 <!-- generated: MODELS -->
 | Property | Default | Meaning |
 |---|---|---|
-| `jitnn.onnx.rewrite` | `true` | `jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul by a constant (+ bias) into linear layers, the erf GELU chain into GELU, and attention chains into one attention operator |
+| `jitnn.onnx.rewrite` | `true` | `jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul by a constant (+ bias) into linear layers, the erf GELU chain into GELU, a written-out LayerNorm into one layer norm, and attention chains (an additive or a large-constant Where mask) into one attention operator |
 | `jitnn.onnx.int8` | `true` | products of quantised models with a constant INT8 weight run in INT8 (tensor cores on CUDA), dequantised in the same kernel; `false` runs them in FP32 |
 | `jitnn.onnx.buckets` | empty | shape buckets for every ONNX session (`1,2,4,8,...`): symbolic batch and masked sequence dimensions are padded to the smallest bucket, so one plan is compiled per bucket (see `OnnxSession.withBuckets`) |
 | `jitnn.onnx.halfActivations` | `true` | a half-precision session keeps activations in FP16 (`Autocast.enableHalf`); `false` keeps FP32 activations with FP16 products (`Autocast.enable`) |
+| `jitnn.tf.layout` | `true` | `jitnn-tf`: NHWC graphs keep the NCHW results of convolutions, pooling and LRN through bias adds, element-wise operators and concatenations, so a layout transpose runs only where an operator reads NHWC; `false` transposes around every convolution, pooling and LRN |
 | `jitnn.onnx.fusedAttentionRows` | `32` | rewritten attention uses the fused kernel when batch x heads is at most this, else batched GEMMs and a fused scale-softmax |
 | `jitnn.djl.fallback` | empty | `jitnn-djl`: a DJL engine (for example `PyTorch`) on the class path that runs operators jitNN lacks; empty: those operators throw |
 | `jitnn.djl.persistentBytes` | `4194304` (4 MiB) | `jitnn-djl`: arrays created from host data at least this large are uploaded once into persistent device storage |
@@ -131,7 +137,7 @@ See [NATIVE.md](NATIVE.md) for what each library takes and how jitNN falls back 
 | Property | Default | Meaning |
 |---|---|---|
 | `jitnn.native` | `off` | vendor libraries in place of jitNN kernels: `auto` (every library available on the device) or a list of `cublas`, `cudnn`, `cufft`, `cusparse`, `cutlass`, `mlx`; anything missing falls back to jitNN kernels. Under `auto`, FP32 convolutions use cuDNN only with `jitnn.native.tf32=true`; naming `cudnn` uses it for them regardless |
-| `jitnn.withNative` | `false` | `true` is the same as `jitnn.native=auto` (the `--with-native` option of the [jitNN-benchmarking](https://github.com/beestream-ai/jitNN-benchmarking) scripts sets it) |
+| `jitnn.withNative` | `false` | `true` is the same as `jitnn.native=auto` |
 | `jitnn.tf32Attention` | `auto` | FP32 attention in inference on the FP16 tensor-core FlashAttention kernel (CUDA, compute capability 8.0+): q, k and v rounded to FP16 (TF32's 10-bit mantissa, a smaller range), softmax and sums in FP32; `auto` does so with `jitnn.native.tf32=true`, `on` always, `off` never (can change at run time) |
 | `jitnn.halfAttention` | `auto` | attention in FP16 inference (`Autocast.enableHalf`): `auto` uses cuDNN's fused attention, else CUTLASS's batched FP16 GEMMs when `jitnn.native` allows them, else the FP16 FlashAttention kernel; `cudnn`, `cutlass` or `flash` forces one |
 | `jitnn.native.approximateGelu` | `true` | with the bias epilogue, exact GELU after an FP16 linear layer runs as cuBLASLt's tanh-approximated GELU (differences up to about 5e-4, below FP16 rounding); `false` keeps exact GELU as a separate kernel |
@@ -151,13 +157,16 @@ See [NATIVE.md](NATIVE.md) for what each library takes and how jitNN falls back 
 
 ## TornadoVM properties jitNN sets
 
-jitNN sets these TornadoVM system properties itself; set one explicitly to keep another value.
+jitNN sets these TornadoVM system properties itself; set one explicitly to keep another value,
+except where the table says otherwise.
 
 | Property | Set to | Why |
 |---|---|---|
-| `tornado.cuda.payloadAlignment` | `128` when `jitnn.native` allows a CUDA library, else TornadoVM's `32` | TornadoVM's alignment of array data on CUDA devices, in bytes. cuBLAS picks different tensor-core kernels for 32-byte-aligned operands |
+| `tornado.enabled.backends` | with `jitnn.tornado.backends=auto`, when a driver on the class path has no runtime installed or does not run on this OS: the backends that do; left alone when it, a `tornado.<backend>.priority` or `jitnn.tornado.backends=all` is given | TornadoVM starts and numbers only backends that can run, so device numbers count only those |
+| `tornado.cuda.payloadAlignment` | `128` when `jitnn.native` allows a CUDA library, else TornadoVM's `32` | TornadoVM 8.3.0's alignment of array data on CUDA devices, in bytes. cuBLAS picks different tensor-core kernels for 32-byte-aligned operands. Later TornadoVM releases removed the option (arrays have no header and start at the allocation, which CUDA aligns to 256 bytes), and jitNN does not set it there |
 | `tornado.mlx.async` | `true` when `jitnn.native` allows MLX | MLX calls commit without waiting for the GPU; TornadoVM still waits before host reads |
-| `tornado.cudnn.deterministic` | the value of `jitnn.deterministic` | cuDNN picks only deterministic algorithms |
+| `tornado.cudnn.deterministic` | `true` at start when `jitnn.deterministic` is `true` (otherwise left as given); `JitnnRuntime.setDeterministic` always overwrites it | cuDNN picks only deterministic algorithms |
+| `tornado.cudnn.fp32Math` | not set: jitNN calls TornadoVM's strict FP32 switch for cuDNN itself, following `jitnn.native.tf32`; when you give this property (or `NVIDIA_TF32_OVERRIDE=0`), jitNN leaves cuDNN's FP32 math to it | cuDNN's FP32 convolutions run in FP32 or on TF32 tensor cores |
 | `<task graph>.device` | the thread's device | TornadoVM builds a task's code for the graph's device when the task is added, before `withDevice` on the plan applies |
 
 ## GEMM selection (`auto`)
@@ -165,6 +174,7 @@ jitNN sets these TornadoVM system properties itself; set one explicitly to keep 
 | Condition | Kernel |
 |---|---|
 | a vendor library is enabled and takes the product | cuBLAS or MLX (see [NATIVE.md](NATIVE.md)) |
+| one row (M = 1, batch-one inference) and B stored [N, K] (a linear layer's weight) | `gemv`: one work-group of 64 threads per output, which stride over K and sum in local memory; the epilogue in the same kernel |
 | Metal, M and N multiples of 8, output at least 64x64 and K at least 16 | `gemmSimdgroup`: simdgroup 8x8 matrix units, 64x64 per 128 threads; the bias/ReLU epilogue is a second kernel |
 | output at least 64x64 but too few 64x64 tiles to fill the GPU | `gemm64SplitK`: K split into slices (up to `jitnn.splitK.groups` work-groups, at least 64 of K each), summed in order with the epilogue |
 | the device's tuning table has an entry for the shape, or for its class (ceiling log2 of M, N and K, and the transposes) | that variant |
@@ -175,8 +185,7 @@ All variants take both transposes and an epilogue (bias, ReLU) without materiali
 Half-precision operands (FP16, BF16) run on tensor cores on CUDA (a 128x128 tile when M and N are
 multiples of 128 and K of 16), on simdgroup kernels on Metal, and on 64x64 register-blocked
 kernels elsewhere, converting on load. A^T B products with a long reduction and a small output
-(weight gradients) are split along K into up to 32 slices. The tuning tables are written by
-`scripts/tune.py` in jitNN-benchmarking.
+(weight gradients) are split along K into up to 32 slices.
 
 ## Test properties
 
@@ -201,20 +210,12 @@ latter through `jitnn.test.extra`).
 | `jitnn.transformer.steps` | 300 | training steps of the transformer gates (must match the PyTorch reference) |
 | `jitnn.dist.devices` | empty | comma-separated devices of the collective and data-parallel tests, one rank each, e.g. `0:0,1:0`; empty: two ranks on the test device |
 | `jitnn.dist.nccl` | `false` | `DataParallelAccelTest`: also run on `NcclCollective` (distinct CUDA devices) |
-| `jitnn.bench.dist` | `false` | `DataParallelBenchAccelTest`: training throughput on one device and on `jitnn.dist.devices` with the host collective and NCCL; `jitnn.bench.dist.model` (`resnet18`, `resnet50`), `.batch`, `.steps`, `.modes` |
-| `jitnn.bench.dim`, `.layers`, `.seq`, `.batch` | 128, 4, 128, 16 | model and batch sizes of `TransformerBenchAccelTest` |
-| `jitnn.bench.shapes`, `jitnn.bench.tasks` | `false`, empty | with `jitnn.test.profile`, list device time per GEMM shape, or per task of operators whose name contains the text |
-| `jitnn.bench.inference` | `false` | run `InferenceBenchAccelTest` (ResNet-50 and BERT-base latency) |
-| `jitnn.bench.models` | `resnet50,bert` | models of `InferenceBenchAccelTest` |
-| `jitnn.bench.only` | empty | `InferenceBenchAccelTest`: only configurations whose name contains this text (`bert_b32_s128_fp16h`) |
-| `jitnn.bench.threads` | `1` | `InferenceBenchAccelTest`: also run this many threads at once and print total samples per second (with `jitnn.concurrency` slots) |
-| `jitnn.bench.split` | `false` | `InferenceBenchAccelTest`: also print the split of a call's time (recording, execution, fetching, conversion) |
-| `jitnn.bench.profileTasks` | `false` | `InferenceBenchAccelTest` with `jitnn.profile`: also print device time per task |
-| `jitnn.bench.warmup`, `jitnn.bench.runs` | 10, 50 | warm-up and timed calls of `InferenceBenchAccelTest` |
-| `jitnn.bench.out` | empty | directory where `InferenceBenchAccelTest` writes its outputs, for `scripts/inference.py` in jitNN-benchmarking to compare |
 | `jitnn.onnx.inference` | empty | directory with the exported ResNet-50 and BERT-base ONNX files and ONNX Runtime's outputs; `OnnxInferenceAccelTest` is skipped when empty |
 | `jitnn.onnx.inference.match` | empty | run only the ONNX files whose name contains this text |
 | `jitnn.probe` | `false` | run `GradProbeTest`: MobileNetV2 step-0 gradients on the reference backend against PyTorch FP64, per parameter (needs `jitnn.mnist`) |
+| `jitnn.llm.model` | empty | GGUF file of an instruction-tuned Llama or Qwen model; `LlmAccelTest` (`-Pllm`) is skipped when empty |
+| `jitnn.onnx.bucketModels` | empty | directory written by `scripts/onnx/bucket_models.py`; `OnnxBucketAccelTest` is skipped when empty |
+| `jitnn.castCensus` | `false` | run `CastCensusAccelTest`: the casts of one FP16-activation GPT-2 training step, by direction and producer |
 
 `NativeAccelTest` runs only when vendor libraries are requested
 (`-Djitnn.test.extra=-Djitnn.native=auto`).

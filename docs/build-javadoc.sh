@@ -47,7 +47,7 @@ version=${TORNADOVM_VERSION:+-Dtornadovm.version=$TORNADOVM_VERSION}
 
 echo "Building jitNN's Javadoc against TornadoVM ${TORNADOVM_VERSION:-from the pom}"
 cd "$root"
-./mvnw -B -q -DskipTests $version install
-./mvnw -B -q $version javadoc:aggregate
+./mvnw -B -q -DskipTests -Pllm $version install
+./mvnw -B -q -Pllm $version javadoc:aggregate
 cp -r target/reports/apidocs/. "$out"
 echo "Javadoc in $out"

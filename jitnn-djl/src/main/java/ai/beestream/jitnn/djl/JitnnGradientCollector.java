@@ -15,6 +15,8 @@
  */
 package ai.beestream.jitnn.djl;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import ai.djl.ndarray.NDArray;
 import ai.djl.training.GradientCollector;
 
@@ -26,11 +28,23 @@ import ai.beestream.jitnn.Tensor;
  */
 final class JitnnGradientCollector implements GradientCollector {
 
+    /** Gradient collectors are global: only one may be collecting at a time. */
+    private static final AtomicBoolean COLLECTING = new AtomicBoolean();
+
     private final JitnnEngine engine;
+    private boolean closed;
 
     JitnnGradientCollector(JitnnEngine engine) {
+        if (COLLECTING.getAndSet(true)) {
+            throw new IllegalStateException("A gradient collector is already collecting: only one can be collecting at a time");
+        }
         this.engine = engine;
-        engine.zeroGradients();
+        try {
+            engine.zeroGradients();
+        } catch (RuntimeException e) {
+            COLLECTING.set(false);
+            throw e;
+        }
     }
 
     @Override
@@ -46,10 +60,14 @@ final class JitnnGradientCollector implements GradientCollector {
 
     @Override
     public void zeroGradients() {
-        engine.zeroGradients();
+        engine.zeroGradients(true);
     }
 
     @Override
     public void close() {
+        if (!closed) {
+            closed = true;
+            COLLECTING.set(false);
+        }
     }
 }

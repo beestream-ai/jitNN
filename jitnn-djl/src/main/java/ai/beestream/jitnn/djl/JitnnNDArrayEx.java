@@ -150,7 +150,24 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     @Override
     public NDArray mish() {
-        return wrap(t().mish());
+        // DJL defines mish with a base-2 softplus: x tanh(log2(1 + e^x))
+        return wrap(t().softplus().mul((float) (1 / Math.log(2))).tanh().mul(t()));
+    }
+
+    @Override
+    public NDArray rsub(Number n) {
+        // n - x as -x + n, so equal operands give +0 as in NumPy
+        return array.wrap(t().neg().add(n.floatValue()), array.getDataType());
+    }
+
+    @Override
+    public NDArray rsubi(Number n) {
+        return array.replace(array.wrap(t().neg().add(n.floatValue()), array.getDataType()));
+    }
+
+    @Override
+    public NDArray rsubi(NDArray b) {
+        return array.replace(array.wrap(of(b).sub(t()), array.getDataType()));
     }
 
     // ---------------------------------------------------------------- pooling
@@ -272,8 +289,10 @@ final class JitnnNDArrayEx implements NDArrayEx {
             float beta2, float epsilon, boolean lazyUpdate, boolean adamw) {
         // DJL folds the bias corrections into the learning rate: lr' m / (sqrt(v) + eps)
         Tensor w = persistent(inputs.get(0));
+        // AdamW decays with the plain learning rate; the step scales the decay by the corrected one
+        float decay = adamw && learningRateBiasCorrection != 0 ? weightDecay * learningRate / learningRateBiasCorrection : weightDecay;
         step(OptimStep.Kind.ADAM, w, grad(inputs.get(1), rescaleGrad, clipGrad), new Tensor[] { persistent(inputs.get(2)), persistent(inputs.get(3)) }, learningRateBiasCorrection,
-                beta1, beta2, epsilon, 1, 1, weightDecay, adamw ? 1 : 0);
+                beta1, beta2, epsilon, 1, 1, decay, adamw ? 1 : 0);
     }
 
     @Override
@@ -307,8 +326,9 @@ final class JitnnNDArrayEx implements NDArrayEx {
         Tensor sq = persistent(inputs.get(2));
         Tensor gavg = centered && inputs.size() > 3 ? persistent(inputs.get(3)) : extra[0];
         Tensor buf = centered && inputs.size() > 4 ? persistent(inputs.get(4)) : extra[1];
-        step(OptimStep.Kind.RMSPROP, w, grad(inputs.get(1), rescaleGrad, clipGrad), new Tensor[] { sq, buf, gavg }, learningRate, rho, epsilon, weightDecay, momentum,
-                centered ? 1 : 0);
+        // DJL uses momentum only in the centered variant
+        step(OptimStep.Kind.RMSPROP, w, grad(inputs.get(1), rescaleGrad, clipGrad), new Tensor[] { sq, buf, gavg }, learningRate, rho, epsilon, weightDecay,
+                centered ? momentum : 0, centered ? 1 : 0);
     }
 
     @Override
@@ -340,6 +360,10 @@ final class JitnnNDArrayEx implements NDArrayEx {
     @Override
     public NDList deconvolution(NDArray input, NDArray weight, NDArray bias, Shape stride, Shape padding, Shape outPadding, Shape dilation, int groups) {
         Tensor w = of(weight);
+        if (w.rank() == 3) {
+            return new NDList(wrap(deconvolution1d(of(input), w, of(bias), (int) stride.get(0), (int) padding.get(0), (int) outPadding.get(0),
+                    (int) dilation.get(0), groups)));
+        }
         if (w.rank() != 4) {
             throw unsupported((w.rank() - 2) + "-D transposed convolution");
         }
@@ -348,16 +372,51 @@ final class JitnnNDArrayEx implements NDArrayEx {
         return new NDList(wrap(y));
     }
 
+    /**
+     * 1-D transposed convolution as a 2-D one over a height of 1: computed without padding, then
+     * cut to {@code padding} on each side and extended by {@code outPadding} at the end.
+     */
+    private static Tensor deconvolution1d(Tensor x, Tensor w, Tensor bias, int stride, int padding, int outPadding, int dilation, int groups) {
+        int n = x.dim(0);
+        int length = x.dim(2);
+        Tensor x4 = x.reshape(n, x.dim(1), 1, length);
+        // the 2-D kernel takes square kernels: pad [K] to [K, K] with zero rows below the first;
+        // output row 0 then sees only kernel row 0, which is the 1-D transposed convolution
+        int k = w.dim(2);
+        Tensor w4 = w.reshape(w.dim(0), w.dim(1), 1, k);
+        if (k > 1) {
+            w4 = Tensor.cat(2, w4, Tensor.zeros(w.dim(0), w.dim(1), k - 1, k));
+        }
+        Tensor y = F.convTranspose2d(x4, w4, null, stride, 0, 0, dilation, groups).narrow(2, 0, 1);
+        int full = y.dim(3);
+        int out = (length - 1) * stride - 2 * padding + dilation * (w.dim(2) - 1) + outPadding + 1;
+        if (out <= 0) {
+            throw new IllegalArgumentException("transposed convolution output length " + out + " is not positive");
+        }
+        int keep = Math.min(out, full - padding);
+        y = y.narrow(3, padding, keep);
+        if (keep < out) {
+            y = Tensor.cat(3, y, Tensor.zeros(n, y.dim(1), 1, out - keep));
+        }
+        y = y.reshape(n, y.dim(1), out);
+        return bias == null ? y : y.add(bias.reshape(1, bias.dim(0), 1));
+    }
+
     @Override
     public NDList linear(NDArray input, NDArray weight, NDArray bias) {
         Tensor x = of(input);
-        Tensor y = F.linear(x, of(weight), of(bias));
-        if (x.rank() > 2) {
+        boolean vector = x.rank() == 1;
+        Tensor y = F.linear(vector ? x.reshape(1, x.dim(0)) : x, of(weight), of(bias));
+        if (vector) {
+            y = y.reshape(y.dim(-1));
+        } else if (x.rank() > 2) {
             int[] d = x.shape().dims().clone();
             d[d.length - 1] = y.dim(-1);
             y = y.reshape(d);
         }
-        return new NDList(wrap(y));
+        // the output keeps a floating input's data type (FLOAT64 blocks read doubles back)
+        DataType type = input.getDataType().isFloating() ? input.getDataType() : DataType.FLOAT32;
+        return new NDList(array.wrap(y, type));
     }
 
     @Override
@@ -510,6 +569,9 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     @Override
     public NDArray resize(int width, int height, int interpolation) {
+        if (interpolation == 1) {
+            return resizeBilinearLikePyTorch(width, height);
+        }
         // DJL images are HWC (or NHWC): resize through NCHW
         Tensor x = t();
         boolean batched = x.rank() == 4;
@@ -519,29 +581,123 @@ final class JitnnNDArrayEx implements NDArrayEx {
         return array.wrap(y, array.getDataType().isFloating() ? array.getDataType() : DataType.FLOAT32);
     }
 
+    // Images are channels-last, [H, W, C] or [N, H, W, C], as DJL's NDImageUtils expects.
+
+    private java.util.Random random() {
+        return new java.util.Random(JitnnEngine.getInstance().nextSeed());
+    }
+
     @Override
     public NDArray randomFlipLeftRight() {
-        throw unsupported("random image augmentation");
+        return random().nextBoolean() ? array.flip(-2) : array.duplicate();
     }
 
     @Override
     public NDArray randomFlipTopBottom() {
-        throw unsupported("random image augmentation");
+        return random().nextBoolean() ? array.flip(-3) : array.duplicate();
     }
 
     @Override
     public NDArray randomBrightness(float brightness) {
-        throw unsupported("random image augmentation");
+        return image(brightness(of(array), random(), brightness));
     }
 
     @Override
     public NDArray randomHue(float hue) {
-        throw unsupported("random image augmentation");
+        return image(hue(of(array), random(), hue));
     }
 
     @Override
     public NDArray randomColorJitter(float brightness, float contrast, float saturation, float hue) {
-        throw unsupported("random image augmentation");
+        java.util.Random r = random();
+        List<Integer> order = new ArrayList<>(List.of(0, 1, 2, 3));
+        java.util.Collections.shuffle(order, r);
+        Tensor t = of(array);
+        for (int k : order) {
+            t = switch (k) {
+                case 0 -> brightness(t, r, brightness);
+                case 1 -> contrast(t, r, contrast);
+                case 2 -> saturation(t, r, saturation);
+                default -> hue(t, r, hue);
+            };
+        }
+        return image(t);
+    }
+
+    /** A colour-adjusted image of the input's type: integer images round and saturate, as in MXNet. */
+    private NDArray image(Tensor t) {
+        DataType type = array.getDataType();
+        if (type.isFloating()) {
+            return array.wrap(t, type);
+        }
+        return switch (type) {
+            case UINT8 -> array.wrap(t.clamp(0f, 255f).round(), type);
+            case INT8 -> array.wrap(t.clamp(-128f, 127f).round(), type);
+            default -> array.wrap(t.round(), type);
+        };
+    }
+
+    private static float factor(java.util.Random r, float range) {
+        return 1f + (range <= 0 ? 0f : (float) ((r.nextDouble() * 2 - 1) * range));
+    }
+
+    private static Tensor brightness(Tensor t, java.util.Random r, float range) {
+        return t.mul(factor(r, range));
+    }
+
+    /** The luma of each pixel, keeping a channel axis of 1. */
+    private static Tensor gray(Tensor t) {
+        Tensor coef = Tensor.of(new float[] { 0.299f, 0.587f, 0.114f }, 3);
+        return t.mul(coef).sum(t.rank() - 1, true);
+    }
+
+    private static Tensor contrast(Tensor t, java.util.Random r, float range) {
+        float a = factor(r, range);
+        // the mean luma of each image: over its last three axes (height, width, channel)
+        Tensor mean = gray(t);
+        for (int axis = t.rank() - 1; axis >= Math.max(0, t.rank() - 3); axis--) {
+            mean = mean.mean(axis, true);
+        }
+        return t.mul(a).add(mean.mul(1 - a));
+    }
+
+    private static Tensor saturation(Tensor t, java.util.Random r, float range) {
+        float a = factor(r, range);
+        return t.mul(a).add(gray(t).mul(1 - a));
+    }
+
+    /** Rotates the hue in YIQ space by a random fraction of a turn in [-range, range]. */
+    private static Tensor hue(Tensor t, java.util.Random r, float range) {
+        if (range <= 0) {
+            return t;
+        }
+        double theta = (r.nextDouble() * 2 - 1) * range * Math.PI;
+        double u = Math.cos(theta);
+        double w = Math.sin(theta);
+        double[][] toYiq = { { 0.299, 0.587, 0.114 }, { 0.596, -0.274, -0.321 }, { 0.211, -0.523, 0.311 } };
+        double[][] fromYiq = { { 1.0, 0.956, 0.621 }, { 1.0, -0.272, -0.647 }, { 1.0, -1.107, 1.705 } };
+        double[][] rot = { { 1, 0, 0 }, { 0, u, -w }, { 0, w, u } };
+        double[][] m = mul3(fromYiq, mul3(rot, toYiq));
+        float[] mt = new float[9];
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                mt[j * 3 + i] = (float) m[i][j]; // transposed: rows of pixels times M^T
+            }
+        }
+        int[] d = t.shape().dims();
+        return t.reshape(t.numel() / 3, 3).matmul(Tensor.of(mt, 3, 3)).reshape(d);
+    }
+
+    private static double[][] mul3(double[][] a, double[][] b) {
+        double[][] c = new double[3][3];
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                for (int k = 0; k < 3; k++) {
+                    c[i][j] += a[i][k] * b[k][j];
+                }
+            }
+        }
+        return c;
     }
 
     // ---------------------------------------------------------------- misc
@@ -553,48 +709,524 @@ final class JitnnNDArrayEx implements NDArrayEx {
 
     @Override
     public NDArray where(NDArray condition, NDArray other) {
-        return array.wrap(F.where(of(condition), t(), of(other)), array.getDataType());
+        Tensor c = of(condition);
+        Tensor x = t();
+        Tensor y = of(other);
+        Tensor lead = x.rank() >= y.rank() ? x : y;
+        if (c.rank() == 1 && lead.rank() > 1 && c.dim(0) == lead.dim(0)) {
+            // DJL: a 1-D condition the size of the first axis selects whole rows
+            int[] d = new int[lead.rank()];
+            java.util.Arrays.fill(d, 1);
+            d[0] = c.dim(0);
+            c = c.reshape(d);
+        }
+        return array.wrap(F.where(c, x, y), array.getDataType());
     }
 
     @Override
     public NDArray stack(NDList arrays, int axis) {
+        JitnnNDArray h = HostValues.joined(array, arrays, l -> new JitnnNDArrayEx((JitnnNDArray) l.head()).stack(l.subNDList(1), axis));
+        if (h != null) {
+            return h;
+        }
         Tensor[] parts = new Tensor[arrays.size() + 1];
         parts[0] = t();
         for (int i = 0; i < arrays.size(); i++) {
             parts[i + 1] = of(arrays.get(i));
         }
         int ax = axis < 0 ? axis + t().rank() + 1 : axis;
-        return array.wrap(Tensor.stack(ax, parts), array.getDataType());
+        Tensor host = joinOnHost(ax, parts, true);
+        return array.wrap(host != null ? host : Tensor.stack(ax, parts), array.getDataType());
     }
 
     @Override
     public NDArray concat(NDList arrays, int axis) {
+        JitnnNDArray h = HostValues.joined(array, arrays, l -> new JitnnNDArrayEx((JitnnNDArray) l.head()).concat(l.subNDList(1), axis));
+        if (h != null) {
+            return h;
+        }
         Tensor[] parts = new Tensor[arrays.size() + 1];
         parts[0] = t();
         for (int i = 0; i < arrays.size(); i++) {
             parts[i + 1] = of(arrays.get(i));
         }
         int ax = axis < 0 ? axis + t().rank() : axis;
-        return array.wrap(Tensor.cat(ax, parts), array.getDataType());
+        Tensor host = joinOnHost(ax, parts, false);
+        return array.wrap(host != null ? host : Tensor.cat(ax, parts), array.getDataType());
     }
+
+    /** Joins of host data up to this many elements are done on the host ({@link #joinOnHost}). */
+    static final int HOST_JOIN_MAX = 1 << 16;
+
+    /**
+     * {@code parts} stacked or concatenated along {@code ax} on the host, or null (trace it) when a part is not plain
+     * host data (pending, on a device, persistent, a view, tracking gradients), the shapes do not fit, or the result
+     * is large. DJL's batchifiers pad and stack a translator's host inputs (token ids of different lengths) with
+     * these operators; traced, the plan's key held every part's length, so each batch compiled and cached a plan of
+     * its own (with its TornadoVM task graphs and device buffers), and the model's plan when the trace reached it.
+     * On the host the result is host data of one shape: the same values, copied.
+     */
+    static Tensor joinOnHost(int ax, Tensor[] parts, boolean stack) {
+        int[] first = parts[0].shape().dims();
+        long total = 0;
+        for (Tensor p : parts) {
+            ai.beestream.jitnn.engine.Storage s = p.storage();
+            if (!s.isHostValid() || s.isPersistent() || s.dtype() != ai.beestream.jitnn.DType.F32 || s.numel() != p.numel() || p.requiresGrad()) {
+                return null;
+            }
+            int[] d = p.shape().dims();
+            if (d.length != first.length) {
+                return null;
+            }
+            for (int i = 0; i < d.length; i++) {
+                if (d[i] != first[i] && (stack || i != ax)) {
+                    return null;
+                }
+            }
+            total += p.numel();
+        }
+        if (total > HOST_JOIN_MAX || ax < 0 || ax > first.length - (stack ? 0 : 1)) {
+            return null;
+        }
+        int[] dims;
+        if (stack) {
+            dims = new int[first.length + 1];
+            for (int i = 0, j = 0; i < dims.length; i++) {
+                dims[i] = i == ax ? parts.length : first[j++];
+            }
+        } else {
+            dims = first.clone();
+            dims[ax] = 0;
+            for (Tensor p : parts) {
+                dims[ax] += p.shape().dims()[ax];
+            }
+        }
+        int outer = 1;
+        for (int i = 0; i < ax; i++) {
+            outer *= first[i];
+        }
+        float[][] data = new float[parts.length][];
+        for (int k = 0; k < parts.length; k++) {
+            int n = parts[k].numel();
+            data[k] = n == 0 ? new float[0] : java.util.Arrays.copyOf(((uk.ac.manchester.tornado.api.types.arrays.FloatArray) parts[k].storage().host()).toHeapArray(), n);
+        }
+        float[] out = new float[(int) total];
+        int pos = 0;
+        for (int o = 0; o < outer; o++) {
+            for (int k = 0; k < parts.length; k++) {
+                int inner = outer == 0 ? 0 : data[k].length / outer;
+                System.arraycopy(data[k], o * inner, out, pos, inner);
+                pos += inner;
+            }
+        }
+        return Tensor.of(out, dims);
+    }
+
+    // Multibox (SSD) operators, with MXNet's semantics, computed on the host.
+
+    private static final float[] VARIANCES = { 0.1f, 0.1f, 0.2f, 0.2f };
 
     @Override
     public NDList multiBoxTarget(NDList inputs, float iouThreshold, float ignoreLabel, float negativeMiningRatio, float negativeMiningThreshold, int minNegativeSamples) {
-        throw unsupported("multibox operators");
+        float[] anchors = of(inputs.get(0)).toFloatArray();
+        Tensor labelT = of(inputs.get(1));
+        Tensor predT = of(inputs.get(2));
+        float[] labels = labelT.toFloatArray();
+        float[] preds = predT.toFloatArray();
+        int a = anchors.length / 4;
+        int n = labelT.dim(0);
+        int m = labelT.dim(1);
+        int width = labelT.dim(2);
+        int classes = predT.dim(1);
+        float[] locTarget = new float[n * a * 4];
+        float[] locMask = new float[n * a * 4];
+        float[] clsTarget = new float[n * a];
+        for (int b = 0; b < n; b++) {
+            int gts = 0;
+            while (gts < m && labels[(b * m + gts) * width] >= 0) {
+                gts++;
+            }
+            float[] iou = new float[a * gts];
+            float[] best = new float[a];
+            for (int i = 0; i < a; i++) {
+                for (int g = 0; g < gts; g++) {
+                    iou[i * gts + g] = iou(anchors, i * 4, labels, (b * m + g) * width + 1);
+                    best[i] = Math.max(best[i], iou[i * gts + g]);
+                }
+            }
+            int[] match = new int[a];
+            java.util.Arrays.fill(match, -1);
+            // each ground truth first takes its best free anchor, by decreasing overlap
+            boolean[] gtDone = new boolean[gts];
+            for (int round = 0; round < gts; round++) {
+                int bi = -1;
+                int bg = -1;
+                float bv = 1e-6f;
+                for (int i = 0; i < a; i++) {
+                    if (match[i] >= 0) {
+                        continue;
+                    }
+                    for (int g = 0; g < gts; g++) {
+                        if (!gtDone[g] && iou[i * gts + g] > bv) {
+                            bv = iou[i * gts + g];
+                            bi = i;
+                            bg = g;
+                        }
+                    }
+                }
+                if (bi < 0) {
+                    break;
+                }
+                match[bi] = bg;
+                gtDone[bg] = true;
+            }
+            // then every other anchor takes its best ground truth above the threshold
+            for (int i = 0; i < a; i++) {
+                if (match[i] >= 0) {
+                    continue;
+                }
+                int bg = -1;
+                float bv = iouThreshold;
+                for (int g = 0; g < gts; g++) {
+                    if (iou[i * gts + g] > bv) {
+                        bv = iou[i * gts + g];
+                        bg = g;
+                    }
+                }
+                match[i] = bg;
+            }
+            int positives = 0;
+            for (int i = 0; i < a; i++) {
+                int o = b * a + i;
+                if (match[i] < 0) {
+                    clsTarget[o] = negativeMiningRatio > 0 ? ignoreLabel : 0;
+                    continue;
+                }
+                positives++;
+                int l = (b * m + match[i]) * width;
+                clsTarget[o] = labels[l] + 1;
+                float aw = anchors[i * 4 + 2] - anchors[i * 4];
+                float ah = anchors[i * 4 + 3] - anchors[i * 4 + 1];
+                float ax = (anchors[i * 4] + anchors[i * 4 + 2]) / 2;
+                float ay = (anchors[i * 4 + 1] + anchors[i * 4 + 3]) / 2;
+                float gw = labels[l + 3] - labels[l + 1];
+                float gh = labels[l + 4] - labels[l + 2];
+                float gx = (labels[l + 1] + labels[l + 3]) / 2;
+                float gy = (labels[l + 2] + labels[l + 4]) / 2;
+                locTarget[o * 4] = (gx - ax) / aw / VARIANCES[0];
+                locTarget[o * 4 + 1] = (gy - ay) / ah / VARIANCES[1];
+                locTarget[o * 4 + 2] = (float) Math.log(gw / aw) / VARIANCES[2];
+                locTarget[o * 4 + 3] = (float) Math.log(gh / ah) / VARIANCES[3];
+                java.util.Arrays.fill(locMask, o * 4, o * 4 + 4, 1f);
+            }
+            if (negativeMiningRatio > 0) {
+                // hard negatives: unmatched anchors with the lowest background probability
+                int want = Math.max(minNegativeSamples, (int) (positives * negativeMiningRatio));
+                want = Math.min(want, a - positives);
+                List<Integer> candidates = new ArrayList<>();
+                float[] background = new float[a];
+                for (int i = 0; i < a; i++) {
+                    if (match[i] >= 0 || best[i] >= negativeMiningThreshold) {
+                        continue;
+                    }
+                    float max = Float.NEGATIVE_INFINITY;
+                    for (int c = 0; c < classes; c++) {
+                        max = Math.max(max, preds[(b * classes + c) * a + i]);
+                    }
+                    double sum = 0;
+                    for (int c = 0; c < classes; c++) {
+                        sum += Math.exp(preds[(b * classes + c) * a + i] - max);
+                    }
+                    background[i] = (float) (Math.exp(preds[b * classes * a + i] - max) / sum);
+                    candidates.add(i);
+                }
+                candidates.sort((p, q) -> Float.compare(background[p], background[q]));
+                for (int k = 0; k < Math.min(want, candidates.size()); k++) {
+                    clsTarget[b * a + candidates.get(k)] = 0;
+                }
+            }
+        }
+        return new NDList(wrap(Tensor.of(locTarget, n, a * 4)), wrap(Tensor.of(locMask, n, a * 4)), wrap(Tensor.of(clsTarget, n, a)));
+    }
+
+    /** Intersection over union of the corner boxes at {@code p[i..i+3]} and {@code q[j..j+3]}. */
+    private static float iou(float[] p, int i, float[] q, int j) {
+        float w = Math.min(p[i + 2], q[j + 2]) - Math.max(p[i], q[j]);
+        float h = Math.min(p[i + 3], q[j + 3]) - Math.max(p[i + 1], q[j + 1]);
+        if (w <= 0 || h <= 0) {
+            return 0;
+        }
+        float inter = w * h;
+        float union = (p[i + 2] - p[i]) * (p[i + 3] - p[i + 1]) + (q[j + 2] - q[j]) * (q[j + 3] - q[j + 1]) - inter;
+        return union <= 0 ? 0 : inter / union;
     }
 
     @Override
     public NDList multiBoxPrior(List<Float> sizes, List<Float> ratios, List<Float> steps, List<Float> offsets, boolean clip) {
-        throw unsupported("multibox operators");
+        Shape s = array.getShape();
+        int h = (int) s.get(s.dimension() - 2);
+        int w = (int) s.get(s.dimension() - 1);
+        float stepY = steps.size() > 0 && steps.get(0) > 0 ? steps.get(0) : 1f / h;
+        float stepX = steps.size() > 1 && steps.get(1) > 0 ? steps.get(1) : 1f / w;
+        float offY = offsets.size() > 0 ? offsets.get(0) : 0.5f;
+        float offX = offsets.size() > 1 ? offsets.get(1) : 0.5f;
+        int per = sizes.size() + ratios.size() - 1;
+        float[] out = new float[h * w * per * 4];
+        int k = 0;
+        for (int r = 0; r < h; r++) {
+            float cy = (r + offY) * stepY;
+            for (int c = 0; c < w; c++) {
+                float cx = (c + offX) * stepX;
+                for (int i = 0; i < sizes.size(); i++) {
+                    float bw = sizes.get(i) * h / w / 2;
+                    float bh = sizes.get(i) / 2;
+                    k = box(out, k, cx, cy, bw, bh, clip);
+                }
+                for (int j = 1; j < ratios.size(); j++) {
+                    float ratio = (float) Math.sqrt(ratios.get(j));
+                    float bw = sizes.get(0) * h / w * ratio / 2;
+                    float bh = sizes.get(0) / ratio / 2;
+                    k = box(out, k, cx, cy, bw, bh, clip);
+                }
+            }
+        }
+        return new NDList(wrap(Tensor.of(out, 1, h * w * per, 4)));
+    }
+
+    private static int box(float[] out, int k, float cx, float cy, float bw, float bh, boolean clip) {
+        float[] b = { cx - bw, cy - bh, cx + bw, cy + bh };
+        for (float v : b) {
+            out[k++] = clip ? Math.max(0f, Math.min(1f, v)) : v;
+        }
+        return k;
     }
 
     @Override
     public NDList multiBoxDetection(NDList inputs, boolean clip, float threshold, int backgroundId, float nmsThreshold, boolean forceSuppress, int nmsTopK) {
-        throw unsupported("multibox operators");
+        Tensor probT = of(inputs.get(0));
+        float[] probs = probT.toFloatArray();
+        float[] offsets = of(inputs.get(1)).toFloatArray();
+        float[] anchors = of(inputs.get(2)).toFloatArray();
+        int n = probT.dim(0);
+        int classes = probT.dim(1);
+        int a = probT.dim(2);
+        float[] out = new float[n * a * 6];
+        for (int b = 0; b < n; b++) {
+            float[] rows = new float[a * 6];
+            Integer[] order = new Integer[a];
+            for (int i = 0; i < a; i++) {
+                order[i] = i;
+                int id = -1;
+                float score = -1;
+                for (int c = 0; c < classes; c++) {
+                    float p = probs[(b * classes + c) * a + i];
+                    if (c != backgroundId && p > score) {
+                        score = p;
+                        id = c < backgroundId ? c : c - 1;
+                    }
+                }
+                if (score < threshold) {
+                    id = -1;
+                }
+                float aw = anchors[i * 4 + 2] - anchors[i * 4];
+                float ah = anchors[i * 4 + 3] - anchors[i * 4 + 1];
+                float ax = (anchors[i * 4] + anchors[i * 4 + 2]) / 2;
+                float ay = (anchors[i * 4 + 1] + anchors[i * 4 + 3]) / 2;
+                int o = (b * a + i) * 4;
+                float ox = offsets[o] * VARIANCES[0] * aw + ax;
+                float oy = offsets[o + 1] * VARIANCES[1] * ah + ay;
+                float ow = (float) Math.exp(offsets[o + 2] * VARIANCES[2]) * aw / 2;
+                float oh = (float) Math.exp(offsets[o + 3] * VARIANCES[3]) * ah / 2;
+                rows[i * 6] = id;
+                rows[i * 6 + 1] = score;
+                box(rows, i * 6 + 2, ox, oy, ow, oh, clip);
+            }
+            // valid detections by decreasing score first, then the rest
+            java.util.Arrays.sort(order, (p, q) -> {
+                boolean vp = rows[p * 6] >= 0;
+                boolean vq = rows[q * 6] >= 0;
+                return vp != vq ? (vp ? -1 : 1) : Float.compare(rows[q * 6 + 1], rows[p * 6 + 1]);
+            });
+            int valid = 0;
+            while (valid < a && rows[order[valid] * 6] >= 0) {
+                valid++;
+            }
+            int keep = nmsTopK > 0 ? Math.min(valid, nmsTopK) : valid;
+            for (int k = keep; k < valid; k++) {
+                rows[order[k] * 6] = -1;
+            }
+            for (int x = 0; x < keep; x++) {
+                int i = order[x];
+                if (rows[i * 6] < 0) {
+                    continue;
+                }
+                for (int y = x + 1; y < keep; y++) {
+                    int j = order[y];
+                    if (rows[j * 6] >= 0 && (forceSuppress || rows[i * 6] == rows[j * 6]) && iou(rows, i * 6 + 2, rows, j * 6 + 2) > nmsThreshold) {
+                        rows[j * 6] = -1;
+                    }
+                }
+            }
+            for (int x = 0; x < a; x++) {
+                System.arraycopy(rows, order[x] * 6, out, (b * a + x) * 6, 6);
+            }
+        }
+        return new NDList(wrap(Tensor.of(out, n, a, 6)));
     }
 
     @Override
     public NDArray getArray() {
         return array;
+    }
+
+    /**
+     * DJL's bilinear resize as its PyTorch engine computes it (DJL 0.38, PyTorch 2.7.1): the image goes
+     * to float32, is interpolated with PyTorch's antialiased bilinear weights (a triangle filter
+     * stretched by the scale when downscaling; plain bilinear with half-pixel centres when upscaling),
+     * and is cast back to its own type (uint8 images truncate). Separable, recorded on the device as two
+     * matrix products with dense tap matrices: the image as NCHW times the column taps transposed, then
+     * the row taps times that. The tap matrices are persistent and cached per (input size, output size).
+     */
+    private NDArray resizeBilinearLikePyTorch(int width, int height) {
+        int[] d = JitnnNDArray.dims(array.getShape());
+        boolean batched = d.length == 4;
+        Taps columns = taps(d[batched ? 2 : 1], width);
+        Taps rows = taps(d[batched ? 1 : 0], height);
+        try {
+            return resizeBilinearLikePyTorch(width, height, columns.matrix, rows.matrix);
+        } finally {
+            columns.users.decrementAndGet();
+            rows.users.decrementAndGet();
+        }
+    }
+
+    private NDArray resizeBilinearLikePyTorch(int width, int height, Tensor columnTaps, Tensor rowTaps) {
+        Tensor x = t();
+        boolean batched = x.rank() == 4;
+        int[] d = x.shape().dims();
+        int n = batched ? d[0] : 1;
+        int h = d[batched ? 1 : 0], w = d[batched ? 2 : 1], c = d[batched ? 3 : 2];
+        Tensor nchw = (batched ? x : x.reshape(1, h, w, c)).permute(0, 3, 1, 2);
+        // columns: [n*c*h, w] x [width, w]^T -> [n*c*h, width]
+        Tensor cols = nchw.reshape(n * c * h, w).matmul(columnTaps, false, true);
+        // rows: [height, h] x [n*c, h, width] -> [n*c, height, width]
+        Tensor rows = rowTaps.matmul(cols.reshape(n * c, h, width));
+        Tensor y = rows.reshape(n, c, height, width).permute(0, 2, 3, 1);
+        if (!batched) {
+            y = y.reshape(height, width, c);
+        }
+        DataType type = array.getDataType();
+        // the cast back to an integer type truncates
+        if (!type.isFloating()) {
+            y = y.trunc();
+        }
+        // Packed unsigned bytes in (an image): the output, a weighted average of them with non-negative taps,
+        // truncated, is an integer in [0, 255] too. The plan that reads it (the model) is another plan, which reads it
+        // through the host, so the resize packs it four to a word on the device and the output is packed bytes again:
+        // a quarter of the bytes each way, the same values.
+        JitnnNDArray.Packed in = array.packed();
+        boolean pack = in != null && !in.signed() && type == DataType.UINT8 && y.numel() % 4 == 0;
+        Tensor words = pack ? JitnnNDArray.pack(y) : null;
+        // run the resize now, so the trace that follows (the model) starts from a tensor of the target
+        // shape: the source size varies per image and would otherwise give every size its own model plan.
+        // The result is fetched, as the next image of this size runs the same plan over the same buffers,
+        // and what is recorded for earlier images is left to the model's trace
+        ai.beestream.jitnn.engine.Engine.syncApart(pack ? words : y);
+        if (pack) {
+            return new JitnnNDArray(array.jm(), new JitnnNDArray.Packed(words, y.numel(), false), JitnnNDArray.shapeOf(y), type);
+        }
+        return array.wrap(y, type);
+    }
+
+    /** A cached tap matrix and how many resizes are using it. */
+    private static final class Taps {
+        final Tensor matrix;
+        final java.util.concurrent.atomic.AtomicInteger users = new java.util.concurrent.atomic.AtomicInteger();
+
+        Taps(Tensor matrix) {
+            this.matrix = matrix;
+        }
+    }
+
+    /** Tap matrices kept, and their bytes (the two used last are always kept). The count is not final so that tests can lower it. */
+    static volatile int TAPS_MAX = 256;
+    private static final long TAPS_BYTES = 64L << 20;
+
+    /** The tap matrices by (input size, output size), the least recently used first; guarded by itself. */
+    private static final Map<Long, Taps> AA_MATRICES = new java.util.LinkedHashMap<>(16, 0.75f, true);
+
+    /**
+     * The dense [outSize, inSize] matrix of {@link #aaWeights} taps, persistent on the device, cached. The
+     * caller gives it back by counting {@code users} down once its resize has run.
+     */
+    private static Taps taps(int inSize, int outSize) {
+        synchronized (AA_MATRICES) {
+            // releasing runs what this thread has recorded, so it waits for a resize with nothing recorded
+            if (ai.beestream.jitnn.engine.Engine.pending() == 0) {
+                evictTaps();
+            }
+            Taps t = AA_MATRICES.computeIfAbsent(((long) inSize << 32) | outSize, k -> new Taps(aaMatrix(inSize, outSize)));
+            t.users.incrementAndGet();
+            return t;
+        }
+    }
+
+    /** Releases the least recently used matrices over the bounds, so that their plans can be bound to new ones when the size comes back. */
+    private static void evictTaps() {
+        long bytes = 0;
+        for (Taps t : AA_MATRICES.values()) {
+            bytes += 4L * t.matrix.numel();
+        }
+        var it = AA_MATRICES.values().iterator();
+        for (int left = AA_MATRICES.size(); left > 2 && (left > TAPS_MAX || bytes > TAPS_BYTES) && it.hasNext();) {
+            Taps t = it.next();
+            if (t.users.get() == 0) {
+                it.remove();
+                left--;
+                bytes -= 4L * t.matrix.numel();
+                t.matrix.release();
+            }
+        }
+    }
+
+    private static Tensor aaMatrix(int inSize, int outSize) {
+        Object[] taps = aaWeights(inSize, outSize);
+        int[] start = (int[]) taps[0], len = (int[]) taps[1];
+        double[][] ws = (double[][]) taps[2];
+        float[] m = new float[outSize * inSize];
+        for (int i = 0; i < outSize; i++) {
+            for (int j = 0; j < len[i]; j++) {
+                m[i * inSize + start[i] + j] = (float) ws[i][j];
+            }
+        }
+        return Tensor.persistent(Tensor.of(m, outSize, inSize));
+    }
+
+    /** PyTorch's antialiased bilinear taps (aten UpSampleKernel, _compute_indices_weights_aa) for one axis. */
+    private static Object[] aaWeights(int inSize, int outSize) {
+        double scale = (double) inSize / outSize;
+        double support = scale >= 1.0 ? scale : 1.0;
+        double invscale = scale >= 1.0 ? 1.0 / scale : 1.0;
+        int[] start = new int[outSize], len = new int[outSize];
+        double[][] w = new double[outSize][];
+        for (int i = 0; i < outSize; i++) {
+            double center = scale * (i + 0.5);
+            int xmin = Math.max((int) (center - support + 0.5), 0);
+            int xsize = Math.min((int) (center + support + 0.5), inSize) - xmin;
+            double[] ws = new double[xsize];
+            double total = 0;
+            for (int j = 0; j < xsize; j++) {
+                double x = Math.abs((j + xmin - center + 0.5) * invscale);
+                ws[j] = x < 1.0 ? 1.0 - x : 0.0;
+                total += ws[j];
+            }
+            for (int j = 0; j < xsize; j++) {
+                ws[j] = total != 0 ? ws[j] / total : 0;
+            }
+            start[i] = xmin;
+            len[i] = xsize;
+            w[i] = ws;
+        }
+        return new Object[] { start, len, w };
     }
 }

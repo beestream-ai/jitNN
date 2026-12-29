@@ -245,6 +245,24 @@ public final class Emitter {
         return Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA;
     }
 
+    /** True when the plan runs on HIP (by name: TornadoVM before 8.2.0 has no HIP constant). */
+    public boolean isHip() {
+        return Devices.backend().name().equals("HIP");
+    }
+
+    /**
+     * True when the plan runs on HIP and TornadoVM's matrix fragments use the device's matrix cores
+     * (WMMA, AMD RDNA3 and RDNA4) in groups of 32 lanes.
+     */
+    public boolean hipMatrixFragments() {
+        return isHip() && Devices.matrixFragments();
+    }
+
+    /** {@link #hipMatrixFragments} for the device operators recorded now will run on; false on other backends. */
+    public static boolean matrixFragments() {
+        return Engine.backend() == ai.beestream.jitnn.Backend.TORNADO && Devices.backend().name().equals("HIP") && Devices.matrixFragments();
+    }
+
     /** A new {@code KernelContext}, the first argument of every kernel. */
     public KernelContext context() {
         return new KernelContext();
@@ -258,8 +276,14 @@ public final class Emitter {
         tasks.add(new Spec("t" + tasks.size(), grid, adder, node));
     }
 
-    /** Copies {@code src} into {@code dst} on the device, as a task of the last node emitted (a value the plan carries to its next execution). */
+    /**
+     * Copies {@code src} into {@code dst} on the device (a value the plan carries to its next
+     * execution), as a node of its own after the last node emitted: the split into task graphs may
+     * put each copy in a graph of its own. {@link #node()} stays the last operator's node.
+     */
     void carry(FloatArray src, FloatArray dst, int n) {
+        node++;
+        uses.add(new ArrayList<>());
         use(src);
         use(dst);
         task(grid1D(n), (g, id) -> g.task(id, ai.beestream.jitnn.kernels.ElementwiseKernels::copy, context(), src, dst, n));

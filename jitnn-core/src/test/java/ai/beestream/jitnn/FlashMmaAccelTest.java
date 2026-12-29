@@ -154,4 +154,53 @@ class FlashMmaAccelTest {
             JitnnRuntime.reset();
         }
     }
+
+    /**
+     * Rows with every key masked at -5e37 (the ONNX attention rewrite's mask value, which must stay above
+     * FlashMma's -1e38 cut-off) average v, as the softmax of equal scores does; partly masked rows are unaffected.
+     */
+    private static float[] maskedRows(Backend backend, boolean tf32Path, int t, int s, int d) {
+        return JitnnRuntime.with(backend, () -> Grad.inference(() -> {
+            Tensor q = Tensor.uniform(1, -1, 1, 1, 2, t, d);
+            Tensor k = Tensor.uniform(2, -1, 1, 1, 2, s, d);
+            Tensor v = Tensor.uniform(3, -1, 1, 1, 2, s, d);
+            float[] m = new float[t * s];
+            for (int i = 0; i < t; i++) {
+                for (int j = 0; j < s; j++) {
+                    boolean full = i % 3 == 0;
+                    m[i * s + j] = full || j % 2 == 1 ? -5.0e37f : 0.0f;
+                }
+            }
+            Tensor mask = Tensor.of(m, t, s);
+            if (tf32Path) {
+                return F.scaledDotProductAttention(q, k, v, mask, false, 0.3f);
+            }
+            if (backend == Backend.REFERENCE) {
+                return F.scaledDotProductAttention(q.to(DType.F16).to(DType.F32), k.to(DType.F16).to(DType.F32), v.to(DType.F16).to(DType.F32), mask, false, 0.3f);
+            }
+            try (Grad.Scope ignored = Autocast.enableHalf()) {
+                return F.scaledDotProductAttention(q.to(DType.F16), k.to(DType.F16), v.to(DType.F16), mask, false, 0.3f).to(DType.F32);
+            }
+        }).toFloatArray());
+    }
+
+    @Test
+    void fullyMaskedRowsAverageV() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(JitnnRuntime.onCuda(), "the -1e38 cut-off belongs to the CUDA tensor-core kernel");
+        String before = JitnnConfig.current().get(JitnnConfig.TF32_ATTENTION);
+        JitnnConfig.change(JitnnConfig.TF32_ATTENTION, "on");
+        try {
+            JitnnRuntime.reset();
+            for (int d : new int[] { 32, 64 }) {
+                for (int[] ts : new int[][] { { 17, 17 }, { 37, 100 } }) {
+                    String name = " d " + d + " t " + ts[0] + " s " + ts[1];
+                    close(maskedRows(Backend.REFERENCE, true, ts[0], ts[1], d), maskedRows(Backend.TORNADO, true, ts[0], ts[1], d), 5e-3, 5e-3, "tf32 masked rows" + name);
+                    close(maskedRows(Backend.REFERENCE, false, ts[0], ts[1], d), maskedRows(Backend.TORNADO, false, ts[0], ts[1], d), 1e-2, 1e-2, "half masked rows" + name);
+                }
+            }
+        } finally {
+            JitnnConfig.change(JitnnConfig.TF32_ATTENTION, before);
+            JitnnRuntime.reset();
+        }
+    }
 }

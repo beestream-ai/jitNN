@@ -9,9 +9,9 @@ Five layers of checks run on the host and on every device.
    broadcasting binaries, every unary, reductions, all four GEMM transposes, permute, reshape,
    softmax, log-softmax, cross-entropy, fused linear and an MLP chain. It runs in FP32 with a loose
    tolerance, as jitNN has no FP64 type yet.
-3. **PyTorch goldens.** `scripts/pytorch/goldens.py` computes 449 cases in FP64 (inputs, output and
-   every input gradient, on odd, size-1 and broadcast shapes):
-   - 435 operator cases: element-wise, reductions, GEMM, convolution, BatchNorm, pooling,
+3. **PyTorch goldens.** `scripts/pytorch/goldens.py` and `scripts/pytorch/goldens_ops2.py` compute 482
+   cases in FP64 (inputs, output and every input gradient, on odd, size-1 and broadcast shapes):
+   - 468 operator cases (435 from `goldens.py`, 33 from `goldens_ops2.py` in `golden/ops2`): element-wise, reductions, GEMM, convolution, BatchNorm, pooling,
      transformer activations, slicing and joining, embedding, LayerNorm and RMSNorm, batched
      matmul, attention with causal and padding masks, multi-head attention against
      `nn.MultiheadAttention`, RoPE, top-k, FP16/BF16 casts and half-precision GEMMs, the losses,
@@ -34,6 +34,7 @@ Five layers of checks run on the host and on every device.
    | `OnnxGoldenTest`, `OnnxGoldenAccelTest` | ONNX models against ONNX Runtime's outputs (`scripts/onnx/onnx_goldens.py`) |
    | `TfGoldenTest`, `TfGoldenAccelTest` | TensorFlow SavedModels (MLP, CNN, transformer block, operator mix) and a frozen GraphDef against TensorFlow (`scripts/tf/tf_goldens.py`) |
    | `DjlEngineTest`, `DjlEngineAccelTest` | DJL programs as DJL users write them (MLPs with Adam and SGD, a CNN with BatchNorm, an LSTM, NDArray semantics, ONNX through `Model.load`) on the reference, then step by step against it on a device |
+   | `DjlModelLoadTest` | DJL's `Model.load` on ONNX and frozen GraphDefs (from a path and a stream), TensorFlow SavedModels, and DJL parameter files, against the models run directly; the errors for TorchScript, MXNet and GGUF files |
    | `NativeAccelTest` | with `-Djitnn.native`: every operator that calls a vendor library, forward and backward, and the fallback on shapes the libraries cannot take |
    | `HalfInferenceAccelTest` | FP16 inference (`Autocast.enableHalf`: encoder blocks, attention) against the FP32 host reference, with or without vendor libraries |
    | `FusionAccelTest` | fused inference (convolution + BatchNorm, residual add + ReLU, linear + GELU) against the unfused host reference |
@@ -132,13 +133,16 @@ machine-learning, FP8, collective and ONNX checks yet.
 | PyTorch golden set: 435 operator cases | pass | pass | pass |
 | PyTorch optimiser goldens (14) | pass | pass | pass |
 | ONNX goldens (78 models) against ONNX Runtime (CPU) | pass | pass | pass |
-| Model gates (56; two inference benchmarks skipped by default) | | pass | pass |
+| Model gates | | pass | pass |
 | scikit-learn comparisons (`MlAccelTest`) | | pass | pass |
 | Embedding gates | | pass | pass |
 | Data-parallel gate | | pass | pass |
 
-The ONNX goldens are 76 single-operator models built with the `onnx` package, plus a CNN and a
-transformer block exported from PyTorch.
+The counts are those of that run; the sets have grown since, to 468 operator cases and 123 ONNX
+models.
+
+The ONNX goldens are 121 single-operator models built with the `onnx` package, plus a CNN and a
+transformer block exported from PyTorch (123 models).
 
 #### Classical machine learning against scikit-learn 1.9.1
 

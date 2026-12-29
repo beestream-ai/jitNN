@@ -93,6 +93,12 @@ public final class Storage {
     boolean dropped;
     /** The pool's claim on {@link #array} when the executor gave this storage an array of its own. */
     HostPool.Lease lease;
+    /**
+     * The array belongs to the caller ({@code Tensor.of} over a TornadoVM array): it is never made
+     * persistent, so it is copied into the plan's own buffer on every execution, and the engine never
+     * writes into it or hands it to a plan.
+     */
+    boolean borrowed;
 
     /**
      * Storage for {@code numel} elements of {@code dtype}, allocated when an operator first writes it.
@@ -115,6 +121,13 @@ public final class Storage {
         Storage s = new Storage(dtype, numel, persistent);
         s.array = array;
         s.hostValid = true;
+        return s;
+    }
+
+    /** Non-persistent host storage over {@code array}, which stays the caller's (see {@link #borrowed}). */
+    public static Storage ofCallerArray(TornadoNativeArray array, DType dtype) {
+        Storage s = ofHost(array, dtype, false);
+        s.borrowed = true;
         return s;
     }
 
@@ -171,6 +184,22 @@ public final class Storage {
         return hostValid;
     }
 
+    /**
+     * The thread whose {@link Engine#sync} ran the operator that wrote this storage and returned without error, or
+     * null. Set by that thread after the run; a non-persistent storage is written by one operator only, recorded on
+     * one thread, so no other thread sets it.
+     */
+    volatile Thread syncedBy;
+
+    /**
+     * True when the calling thread computed the contents itself: a sync on this thread ran the operator that wrote
+     * this non-persistent storage and finished without error. False for host data, for results of other threads
+     * (queued, running or finished) and for persistent storage.
+     */
+    public boolean isSyncedHere() {
+        return syncedBy == Thread.currentThread() && !persistent;
+    }
+
     /** The element type. */
     public DType dtype() {
         return dtype;
@@ -204,6 +233,21 @@ public final class Storage {
     /** Its producer was fused into a consumer, so it is never computed; reading it is an error. */
     public void markFused() {
         stale = true;
+    }
+
+    /**
+     * Marks storage without elements as computed: the operator writing it does not run, and reading
+     * it gives no values.
+     */
+    public void markEmptyComputed() {
+        if (numel != 0) {
+            throw new IllegalStateException("storage of " + numel + " elements is not empty");
+        }
+        if (array == null) {
+            array = newArray(dtype, 0);
+        }
+        hostValid = true;
+        version++;
     }
 
     TornadoNativeArray allocate() {
@@ -252,6 +296,11 @@ public final class Storage {
      */
     public static void onRelease(java.util.function.Consumer<Storage> hook) {
         RELEASE_HOOKS.add(hook);
+    }
+
+    /** Stops calling {@code hook} ({@link #onRelease}): a hook holds what it captures for as long as it is registered. */
+    public static void removeOnRelease(java.util.function.Consumer<Storage> hook) {
+        RELEASE_HOOKS.remove(hook);
     }
 
     /**
