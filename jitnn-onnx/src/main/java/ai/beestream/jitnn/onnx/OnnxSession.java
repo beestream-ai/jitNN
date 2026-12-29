@@ -166,7 +166,7 @@ public final class OnnxSession implements AutoCloseable {
         switch (t.dataType()) {
             case OnnxModel.FLOAT, OnnxModel.FLOAT16, OnnxModel.BFLOAT16, OnnxModel.DOUBLE -> {
                 float[] f = t.floats();
-                Tensor host = Tensor.of(f.length == 0 ? new float[1] : f, dims.length == 0 ? new int[] { 1 } : dims);
+                Tensor host = Tensor.of(f, dims.length == 0 ? new int[] { 1 } : dims);
                 Tensor p = Tensor.persistent(host.reshape(dims));
                 return Value.constant(p, f);
             }
