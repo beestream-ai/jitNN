@@ -53,6 +53,60 @@ public final class FragmentGemmKernels {
     }
 
     /**
+     * This thread's part of a {@link #TILE} x {@link #BK} tile of an operand, from X into local memory: element
+     * (r, k) is at {@code base + r * sr + k * sk}. Eight loads go out before the first value is stored, so that
+     * they overlap; a group has 256 threads, each staging 16 values.
+     */
+    private static void stage(HalfFloatArray X, HalfFloat[] t, int lid, int threads, int base, int sr, int sk) {
+        if (sk == 1) {
+            // K is contiguous: neighbouring threads read along it
+            int step = threads / BK;
+            int kk = lid % BK;
+            for (int r = lid / BK; r < TILE; r += 8 * step) {
+                HalfFloat v0 = X.get(base + r * sr + kk);
+                HalfFloat v1 = X.get(base + (r + step) * sr + kk);
+                HalfFloat v2 = X.get(base + (r + 2 * step) * sr + kk);
+                HalfFloat v3 = X.get(base + (r + 3 * step) * sr + kk);
+                HalfFloat v4 = X.get(base + (r + 4 * step) * sr + kk);
+                HalfFloat v5 = X.get(base + (r + 5 * step) * sr + kk);
+                HalfFloat v6 = X.get(base + (r + 6 * step) * sr + kk);
+                HalfFloat v7 = X.get(base + (r + 7 * step) * sr + kk);
+                t[r * LD + kk] = v0;
+                t[(r + step) * LD + kk] = v1;
+                t[(r + 2 * step) * LD + kk] = v2;
+                t[(r + 3 * step) * LD + kk] = v3;
+                t[(r + 4 * step) * LD + kk] = v4;
+                t[(r + 5 * step) * LD + kk] = v5;
+                t[(r + 6 * step) * LD + kk] = v6;
+                t[(r + 7 * step) * LD + kk] = v7;
+            }
+        } else {
+            // else along the rows
+            int step = threads / TILE;
+            int r = lid % TILE;
+            int at = base + r * sr;
+            for (int kk = lid / TILE; kk < BK; kk += 8 * step) {
+                HalfFloat v0 = X.get(at + kk * sk);
+                HalfFloat v1 = X.get(at + (kk + step) * sk);
+                HalfFloat v2 = X.get(at + (kk + 2 * step) * sk);
+                HalfFloat v3 = X.get(at + (kk + 3 * step) * sk);
+                HalfFloat v4 = X.get(at + (kk + 4 * step) * sk);
+                HalfFloat v5 = X.get(at + (kk + 5 * step) * sk);
+                HalfFloat v6 = X.get(at + (kk + 6 * step) * sk);
+                HalfFloat v7 = X.get(at + (kk + 7 * step) * sk);
+                t[r * LD + kk] = v0;
+                t[r * LD + kk + step] = v1;
+                t[r * LD + kk + 2 * step] = v2;
+                t[r * LD + kk + 3 * step] = v3;
+                t[r * LD + kk + 4 * step] = v4;
+                t[r * LD + kk + 5 * step] = v5;
+                t[r * LD + kk + 6 * step] = v6;
+                t[r * LD + kk + 7 * step] = v7;
+            }
+        }
+    }
+
+    /**
      * C = op(A) op(B) on strided FP16 operands, so any transpose works: element (r, k) of A is at
      * {@code r * sAr + k * sAk} and element (c, k) of B at {@code c * sBc + k * sBk}. Work-group z =
      * groupIdz reads A from {@code z * zA}, B from {@code z * zB} and writes rows {@code z * M ..} of C:
@@ -96,33 +150,8 @@ public final class FragmentGemmKernels {
             MatrixFragmentAcc c30 = ctx.fragmentZero();
             MatrixFragmentAcc c31 = ctx.fragmentZero();
             for (int k0 = 0; k0 < K; k0 += BK) {
-                // neighbouring threads read neighbouring addresses: along K when K is contiguous, else along the rows
-                if (sAk == 1) {
-                    for (int e = lid; e < TILE * BK; e += threads) {
-                        int r = e / BK;
-                        int kk = e % BK;
-                        ta[r * LD + kk] = A.get(aBase + (blockRow + r) * sAr + k0 + kk);
-                    }
-                } else {
-                    for (int e = lid; e < TILE * BK; e += threads) {
-                        int kk = e / TILE;
-                        int r = e % TILE;
-                        ta[r * LD + kk] = A.get(aBase + (blockRow + r) * sAr + (k0 + kk) * sAk);
-                    }
-                }
-                if (sBk == 1) {
-                    for (int e = lid; e < TILE * BK; e += threads) {
-                        int r = e / BK;
-                        int kk = e % BK;
-                        tb[r * LD + kk] = B.get(bBase + (blockCol + r) * sBc + k0 + kk);
-                    }
-                } else {
-                    for (int e = lid; e < TILE * BK; e += threads) {
-                        int kk = e / TILE;
-                        int r = e % TILE;
-                        tb[r * LD + kk] = B.get(bBase + (blockCol + r) * sBc + (k0 + kk) * sBk);
-                    }
-                }
+                stage(A, ta, lid, threads, aBase + blockRow * sAr + k0 * sAk, sAr, sAk);
+                stage(B, tb, lid, threads, bBase + blockCol * sBc + k0 * sBk, sBc, sBk);
                 ctx.localBarrier();
                 for (int kk = 0; kk < BK; kk += T) {
                     MatrixFragmentA a0 = ctx.fragmentLoadA(ta, gr, kk, LD);
@@ -242,6 +271,58 @@ public final class FragmentGemmKernels {
     }
 
     /**
+     * {@link #stage} for a BF16 operand (raw bits), row r scaled by {@code scales[first + r]}.
+     */
+    private static void stageBF16(ShortArray X, HalfFloat[] t, float[] scales, int first, int lid, int threads, int base, int sr, int sk) {
+        if (sk == 1) {
+            // K is contiguous: neighbouring threads read along it
+            int step = threads / BK;
+            int kk = lid % BK;
+            for (int r = lid / BK; r < TILE; r += 8 * step) {
+                short v0 = X.get(base + r * sr + kk);
+                short v1 = X.get(base + (r + step) * sr + kk);
+                short v2 = X.get(base + (r + 2 * step) * sr + kk);
+                short v3 = X.get(base + (r + 3 * step) * sr + kk);
+                short v4 = X.get(base + (r + 4 * step) * sr + kk);
+                short v5 = X.get(base + (r + 5 * step) * sr + kk);
+                short v6 = X.get(base + (r + 6 * step) * sr + kk);
+                short v7 = X.get(base + (r + 7 * step) * sr + kk);
+                t[r * LD + kk] = new HalfFloat(LowPrecision.fromBF16(v0) * scales[first + r]);
+                t[(r + step) * LD + kk] = new HalfFloat(LowPrecision.fromBF16(v1) * scales[first + r + step]);
+                t[(r + 2 * step) * LD + kk] = new HalfFloat(LowPrecision.fromBF16(v2) * scales[first + r + 2 * step]);
+                t[(r + 3 * step) * LD + kk] = new HalfFloat(LowPrecision.fromBF16(v3) * scales[first + r + 3 * step]);
+                t[(r + 4 * step) * LD + kk] = new HalfFloat(LowPrecision.fromBF16(v4) * scales[first + r + 4 * step]);
+                t[(r + 5 * step) * LD + kk] = new HalfFloat(LowPrecision.fromBF16(v5) * scales[first + r + 5 * step]);
+                t[(r + 6 * step) * LD + kk] = new HalfFloat(LowPrecision.fromBF16(v6) * scales[first + r + 6 * step]);
+                t[(r + 7 * step) * LD + kk] = new HalfFloat(LowPrecision.fromBF16(v7) * scales[first + r + 7 * step]);
+            }
+        } else {
+            // else along the rows
+            int step = threads / TILE;
+            int r = lid % TILE;
+            int at = base + r * sr;
+            for (int kk = lid / TILE; kk < BK; kk += 8 * step) {
+                short v0 = X.get(at + kk * sk);
+                short v1 = X.get(at + (kk + step) * sk);
+                short v2 = X.get(at + (kk + 2 * step) * sk);
+                short v3 = X.get(at + (kk + 3 * step) * sk);
+                short v4 = X.get(at + (kk + 4 * step) * sk);
+                short v5 = X.get(at + (kk + 5 * step) * sk);
+                short v6 = X.get(at + (kk + 6 * step) * sk);
+                short v7 = X.get(at + (kk + 7 * step) * sk);
+                t[r * LD + kk] = new HalfFloat(LowPrecision.fromBF16(v0) * scales[first + r]);
+                t[r * LD + kk + step] = new HalfFloat(LowPrecision.fromBF16(v1) * scales[first + r]);
+                t[r * LD + kk + 2 * step] = new HalfFloat(LowPrecision.fromBF16(v2) * scales[first + r]);
+                t[r * LD + kk + 3 * step] = new HalfFloat(LowPrecision.fromBF16(v3) * scales[first + r]);
+                t[r * LD + kk + 4 * step] = new HalfFloat(LowPrecision.fromBF16(v4) * scales[first + r]);
+                t[r * LD + kk + 5 * step] = new HalfFloat(LowPrecision.fromBF16(v5) * scales[first + r]);
+                t[r * LD + kk + 6 * step] = new HalfFloat(LowPrecision.fromBF16(v6) * scales[first + r]);
+                t[r * LD + kk + 7 * step] = new HalfFloat(LowPrecision.fromBF16(v7) * scales[first + r]);
+            }
+        }
+    }
+
+    /**
      * {@link #gemmStrided} on BF16 operands (raw bits). {@code exponents} holds, from {@code z * zE}, those
      * of the M rows of A and then of the N columns of B ({@link #exponentsBF16}); zE is 0 for the slices of
      * a split along K, which share them.
@@ -297,33 +378,8 @@ public final class FragmentGemmKernels {
             MatrixFragmentAcc c30 = ctx.fragmentZero();
             MatrixFragmentAcc c31 = ctx.fragmentZero();
             for (int k0 = 0; k0 < K; k0 += BK) {
-                // as in gemmStrided, scaled
-                if (sAk == 1) {
-                    for (int e = lid; e < TILE * BK; e += threads) {
-                        int r = e / BK;
-                        int kk = e % BK;
-                        ta[r * LD + kk] = new HalfFloat(LowPrecision.fromBF16(A.get(aBase + (blockRow + r) * sAr + k0 + kk)) * scales[r]);
-                    }
-                } else {
-                    for (int e = lid; e < TILE * BK; e += threads) {
-                        int kk = e / TILE;
-                        int r = e % TILE;
-                        ta[r * LD + kk] = new HalfFloat(LowPrecision.fromBF16(A.get(aBase + (blockRow + r) * sAr + (k0 + kk) * sAk)) * scales[r]);
-                    }
-                }
-                if (sBk == 1) {
-                    for (int e = lid; e < TILE * BK; e += threads) {
-                        int r = e / BK;
-                        int kk = e % BK;
-                        tb[r * LD + kk] = new HalfFloat(LowPrecision.fromBF16(B.get(bBase + (blockCol + r) * sBc + k0 + kk)) * scales[TILE + r]);
-                    }
-                } else {
-                    for (int e = lid; e < TILE * BK; e += threads) {
-                        int kk = e / TILE;
-                        int r = e % TILE;
-                        tb[r * LD + kk] = new HalfFloat(LowPrecision.fromBF16(B.get(bBase + (blockCol + r) * sBc + (k0 + kk) * sBk)) * scales[TILE + r]);
-                    }
-                }
+                stageBF16(A, ta, scales, 0, lid, threads, aBase + blockRow * sAr + k0 * sAk, sAr, sAk);
+                stageBF16(B, tb, scales, TILE, lid, threads, bBase + blockCol * sBc + k0 * sBk, sBc, sBk);
                 ctx.localBarrier();
                 for (int kk = 0; kk < BK; kk += T) {
                     MatrixFragmentA a0 = ctx.fragmentLoadA(ta, gr, kk, LD);
