@@ -16,6 +16,7 @@
 package ai.beestream.jitnn.onnx;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.ByteBuffer;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 import ai.beestream.jitnn.Backend;
+import ai.beestream.jitnn.DType;
 import ai.beestream.jitnn.JitnnRuntime;
 import ai.beestream.jitnn.Tensor;
 import ai.beestream.jitnn.onnx.OnnxModel.Attribute;
@@ -67,6 +69,10 @@ class OnnxGatherElementsTest {
             assertArrayEquals(new float[] { 5, 2, 1, 6 }, constant(0, new long[] { 2, 2 }, 2, 0, 0, 2), 0f, "along the first axis");
             assertArrayEquals(new float[] { 2, 1, 1, 3, 4, 4 }, constant(-1, new long[] { 2, 3 }, -1, 0, -2, 0, 1, -1), 0f, "negative axis and indices, fewer rows than the data");
             assertArrayEquals(new float[] { 13, 14, 11, 12, 21, 22, 25, 26 }, proposals(), 0f, "rows chosen by TopK");
+            assertArrayEquals(new float[] { 1, 2, 6, 4 }, fed(new int[] { 0, 1, -1, 0 }, 2, 2), 0f, "negative indices fed at run time");
+            assertArrayEquals(new float[] { 3, 1 }, fed(new int[] { -1, -3 }, 1, 2), 0f, "a negative index in the first row");
+            assertArrayEquals(new float[] { 3, 1, 6, 4 }, fed(new int[] { 3, -4, Integer.MAX_VALUE, Integer.MIN_VALUE }, 2, 2), 0f, "outside the axis: its nearest end");
+            integers();
             return null;
         });
     }
@@ -76,6 +82,29 @@ class OnnxGatherElementsTest {
         Node node = gather("i", axis);
         return run(new Graph("gather", List.of(node), Map.of("i", longs("i", shape, index)), List.of(input("x", 3, 2)), output()),
                 Map.of("x", Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 3, 2)));
+    }
+
+    /** x = [[1, 2, 3], [4, 5, 6]] gathered along axis 1 at an index that is a graph input. */
+    private static float[] fed(int[] index, int... shape) {
+        ValueInfo i = new ValueInfo("i", OnnxModel.INT64, new long[] { shape[0], shape[1] });
+        return run(new Graph("fed", List.of(gather("i", 1)), Map.of(), List.of(input("x", 2, 3), i), output()),
+                Map.of("x", Tensor.of(new float[] { 1, 2, 3, 4, 5, 6 }, 2, 3), "i", Tensor.of(index, shape)));
+    }
+
+    /** INT64 data, fed or constant, stays exact above 2^24 and comes back as INT32. */
+    private static void integers() {
+        Node node = gather("i", 1);
+        TensorData index = longs("i", new long[] { 1, 2 }, 2, 0);
+        List<ValueInfo> y = List.of(new ValueInfo("y", OnnxModel.INT64, null));
+        Graph fed = new Graph("integers", List.of(node), Map.of("i", index), List.of(new ValueInfo("x", OnnxModel.INT64, new long[] { 1, 3 })), y);
+        Graph constant = new Graph("constants", List.of(node), Map.of("i", index, "x", longs("x", new long[] { 1, 3 }, 7, 8, 16777217)), List.of(), y);
+        for (Graph graph : List.of(fed, constant)) {
+            try (OnnxSession session = OnnxSession.of(OnnxModel.of(graph, Map.of("", 16L)), false)) {
+                Tensor out = session.run(graph == fed ? Map.of("x", Tensor.of(new int[] { 7, 8, 16777217 }, 1, 3)) : Map.of()).get("y");
+                assertEquals(DType.I32, out.dtype(), graph.name());
+                assertArrayEquals(new int[] { 16777217, 7 }, out.toIntArray(), graph.name());
+            }
+        }
     }
 
     /** The rows of x with the two highest scores, as detectors select their proposals: TopK, Unsqueeze, Expand, GatherElements. */

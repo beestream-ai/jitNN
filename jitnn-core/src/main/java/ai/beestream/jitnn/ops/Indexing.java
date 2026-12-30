@@ -32,6 +32,7 @@ public final class Indexing {
     static final IndexSelect INDEX_SELECT = new IndexSelect();
     static final IndexSelectBackward INDEX_SELECT_BACKWARD = new IndexSelectBackward();
     static final Gather GATHER = new Gather();
+    static final GatherElements GATHER_ELEMENTS = new GatherElements();
     static final Scatter SCATTER = new Scatter();
     static final SegmentReduce SEGMENT = new SegmentReduce();
     static final SegmentReduceBackward SEGMENT_BACKWARD = new SegmentReduceBackward();
@@ -67,6 +68,29 @@ public final class Indexing {
         int[] l = Ordered.lines(x, axis);
         Tensor y = Tensor.result(index.shape(), DType.F32);
         Tensor.record(GATHER, new Tensor[] { x, index }, new Tensor[] { y }, new int[] { l[0], l[1], l[2], index.dim(ax), ax }, null, true);
+        return y;
+    }
+
+    /**
+     * ONNX GatherElements: {@link #gather} of FP32 or INT32 data (which stays exact), where the index
+     * may cover only the leading part of the other axes and may count from the end of the axis.
+     * An index outside the axis reads its nearest end. No gradient.
+     */
+    public static Tensor gatherElements(Tensor x, int axis, Tensor index) {
+        if (x.dtype() != DType.I32) {
+            Checks.f32(x);
+        }
+        checkIndex(index);
+        int ax = x.shape().axis(axis);
+        boolean fits = x.rank() == index.rank() && (x.dim(ax) > 0 || index.numel() == 0);
+        for (int d = 0; fits && d < x.rank(); d++) {
+            fits = d == ax || index.dim(d) <= x.dim(d);
+        }
+        if (!fits) {
+            throw new IllegalArgumentException("index " + index.shape() + " does not fit " + x.shape() + " outside axis " + axis);
+        }
+        Tensor y = Tensor.result(index.shape(), x.dtype());
+        Tensor.record(GATHER_ELEMENTS, new Tensor[] { x, index }, new Tensor[] { y }, new int[] { ax }, null, true);
         return y;
     }
 
@@ -237,6 +261,71 @@ public final class Indexing {
             Tensor x = node.in(0);
             Tensor dx = scatter(Tensor.zeros(x.shape().dims()), node.iattr[4], node.in(1), gy, true);
             return new Tensor[] { dx, null };
+        }
+    }
+
+    /** iattr = [axis]. */
+    static final class GatherElements implements Op {
+
+        @Override
+        public String name() {
+            return "gather_elements";
+        }
+
+        @Override
+        public void emit(Emitter e, Node node) {
+            int[] dims = node.in(0).shape().dims();
+            int rank = dims.length, axis = node.iattr[0], n = dims[axis];
+            int[] layout = java.util.Arrays.copyOf(node.in(1).shape().dims(), 2 * rank);
+            for (int d = rank - 1, stride = 1; d >= 0; d--) {
+                layout[rank + d] = stride;
+                stride *= dims[d];
+            }
+            IntArray meta = e.constant(layout);
+            IntArray index = e.i32(node.in(1));
+            int total = node.out(0).numel();
+            if (node.in(0).dtype() == DType.I32) {
+                IntArray x = e.i32(node.in(0));
+                IntArray y = e.i32(node.out(0));
+                e.task(Emitter.grid1D(total), (g, id) -> g.task(id, IndexKernels::gatherElementsInt, e.context(), x, index, meta, y, rank, axis, n, total));
+            } else {
+                FloatArray x = e.f32(node.in(0));
+                FloatArray y = e.f32(node.out(0));
+                e.task(Emitter.grid1D(total), (g, id) -> g.task(id, IndexKernels::gatherElements, e.context(), x, index, meta, y, rank, axis, n, total));
+            }
+        }
+
+        @Override
+        public void reference(Node node) {
+            int[] dims = node.in(0).shape().dims();
+            int[] part = node.in(1).shape().dims();
+            int axis = node.iattr[0];
+            IntArray index = (IntArray) node.in(1).storage().host();
+            boolean ints = node.in(0).dtype() == DType.I32;
+            int[] at = new int[dims.length]; // counts through the index, last axis first
+            for (int i = 0; i < node.out(0).numel(); i++) {
+                int from = 0;
+                for (int d = 0; d < dims.length; d++) {
+                    int c = at[d];
+                    if (d == axis) {
+                        c = Math.clamp((long) index.get(i) + (index.get(i) < 0 ? dims[d] : 0), 0, dims[d] - 1);
+                    }
+                    from = from * dims[d] + c;
+                }
+                if (ints) {
+                    ((IntArray) node.out(0).storage().host()).set(i, ((IntArray) node.in(0).storage().host()).get(from));
+                } else {
+                    ((FloatArray) node.out(0).storage().host()).set(i, ((FloatArray) node.in(0).storage().host()).get(from));
+                }
+                for (int d = dims.length - 1; d >= 0 && ++at[d] == part[d]; d--) {
+                    at[d] = 0;
+                }
+            }
+        }
+
+        @Override
+        public Tensor[] backward(Node node, Tensor gy) {
+            throw new UnsupportedOperationException("gatherElements has no gradient; use gather");
         }
     }
 

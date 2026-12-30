@@ -72,6 +72,45 @@ public final class IndexKernels {
     }
 
     /**
+     * Data offset of element i of a gather whose index may be smaller than the data on the other axes
+     * (ONNX GatherElements). meta = [index dims, data strides]. A negative index counts from the end;
+     * one outside the axis is clamped to it, so that no read leaves the buffer.
+     */
+    public static int elementOffset(IntArray index, IntArray meta, int rank, int axis, int n, int i) {
+        int rest = i;
+        int offset = 0;
+        for (int d = rank - 1; d >= 0; d--) {
+            int size = meta.get(d);
+            int at = rest % size;
+            rest = rest / size;
+            if (d == axis) {
+                at = index.get(i);
+                at = at < 0 ? at + n : at;
+                at = at < 0 ? 0 : at;
+                at = at < n ? at : n - 1;
+            }
+            offset += at * meta.get(rank + d);
+        }
+        return offset;
+    }
+
+    /** out[i] = x at {@link #elementOffset}. */
+    public static void gatherElements(KernelContext kc, FloatArray x, IntArray index, IntArray meta, FloatArray out, int rank, int axis, int n, int total) {
+        int i = kc.globalIdx;
+        if (i < total) {
+            out.set(i, x.get(elementOffset(index, meta, rank, axis, n, i)));
+        }
+    }
+
+    /** {@link #gatherElements} of INT32 data. */
+    public static void gatherElementsInt(KernelContext kc, IntArray x, IntArray index, IntArray meta, IntArray out, int rank, int axis, int n, int total) {
+        int i = kc.globalIdx;
+        if (i < total) {
+            out.set(i, x.get(elementOffset(index, meta, rank, axis, n, i)));
+        }
+    }
+
+    /**
      * Scatter-add into a copy of {@code base}: out[o, r, q] = base[o, r, q] + sum of src[o, j, q]
      * over j with index[o, j, q] == r (with {@code add} 0, the last such src replaces base instead).
      */
