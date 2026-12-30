@@ -51,12 +51,115 @@ final class PlanCompiler {
     }
 
     static final AtomicInteger GRAPHS = new AtomicInteger();
+
+    /**
+     * Tasks per task graph on CUDA with CUDA graphs when {@code jitnn.graph.maxTasks} is not set.
+     * Each task graph of a plan is captured and launched as its own CUDA graph, and TornadoVM waits
+     * for it before the next one starts, so a chain of graphs costs a launch and a wait per link
+     * (batch-one DistilBERT: 235 tasks were 6 graphs). The budget counts every task a graph holds,
+     * the joins added at its end included ({@link GraphFill}). TornadoVM (8.1.0, 8.2.0) sizes each
+     * graph's bytecode buffer from its task and object counts, so a long graph needs no larger
+     * {@code tornado.tvm.maxbytecodesize}.
+     */
+    static final int CUDA_GRAPH_TASKS = 240;
+
+    /** WORKAROUND(TornadoVM): the most tasks one TornadoVM task graph holds. */
+    static final int GRAPH_TASK_LIMIT = 256;
+
+    /**
+     * Tasks per task graph: {@code jitnn.graph.maxTasks} when set; otherwise {@link #CUDA_GRAPH_TASKS}
+     * on CUDA with CUDA graphs (one launch and one wait per plan instead of one per 40 tasks), else
+     * the option's default. Never more than {@link #GRAPH_TASK_LIMIT}.
+     */
+    static int maxTasks() {
+        if (!MAX_TASKS_SET && CUDA_GRAPH && Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA) {
+            return CUDA_GRAPH_TASKS;
+        }
+        return Math.min(MAX_TASKS, GRAPH_TASK_LIMIT);
+    }
+
+    /**
+     * The tasks of one task graph, counted as {@link #compile} adds them: the plan's tasks in order,
+     * except a joining task whose fork is in an earlier graph (with joins at the end, that graph
+     * joined it), plus one join at the end per side stream still forked. The split into graphs and
+     * the graphs themselves both go through {@link #add}, so a graph holds exactly {@link #tasks}.
+     */
+    static final class GraphFill {
+        private final boolean joinsAtEnd;
+        /** Join keys forked in this graph and not joined yet, in fork order. */
+        final java.util.LinkedHashSet<String> forked = new java.util.LinkedHashSet<>();
+        private int added;
+
+        /** {@code joinsAtEnd}: the graph is captured as a CUDA graph, which may not end forked. */
+        GraphFill(boolean joinsAtEnd) {
+            this.joinsAtEnd = joinsAtEnd;
+        }
+
+        GraphFill copy() {
+            GraphFill c = new GraphFill(joinsAtEnd);
+            c.forked.addAll(forked);
+            c.added = added;
+            return c;
+        }
+
+        /** Takes the next task of the plan; false if the graph leaves it out. */
+        boolean add(Emitter.Spec spec) {
+            if (spec.joinKind() == 2 && joinsAtEnd && !forked.remove(spec.join())) {
+                // its fork was in an earlier task graph, which joined it at its end
+                return false;
+            }
+            if (spec.joinKind() == 1) {
+                forked.add(spec.join());
+            }
+            added++;
+            return true;
+        }
+
+        /** Tasks the graph holds, the joins added at its end included. */
+        int tasks() {
+            return added + (joinsAtEnd ? forked.size() : 0);
+        }
+    }
+
+    /**
+     * Cuts a plan at node boundaries into task graphs of at most {@code maxTasks} tasks each, joins
+     * included (a single node with more tasks is a graph of its own). {@code tasks} are in node order.
+     * Returns {@code [firstNode, endNode)} per graph.
+     */
+    static List<int[]> split(List<Emitter.Spec> tasks, int nodes, int maxTasks, boolean joinsAtEnd) {
+        List<int[]> ranges = new ArrayList<>();
+        int startNode = 0;
+        GraphFill fill = new GraphFill(joinsAtEnd);
+        int si = 0;
+        for (int i = 0; i < nodes; i++) {
+            int from = si;
+            while (si < tasks.size() && tasks.get(si).node() <= i) {
+                si++;
+            }
+            GraphFill trial = fill.copy();
+            for (int k = from; k < si; k++) {
+                trial.add(tasks.get(k));
+            }
+            if (fill.tasks() > 0 && trial.tasks() > maxTasks) {
+                ranges.add(new int[] { startNode, i });
+                startNode = i;
+                trial = new GraphFill(joinsAtEnd);
+                for (int k = from; k < si; k++) {
+                    trial.add(tasks.get(k));
+                }
+            }
+            fill = trial;
+        }
+        ranges.add(new int[] { startNode, nodes });
+        return ranges;
+    }
+
     static CompiledTrace compile(String key, TraceLayout l, int[] carry) {
-        return compile(key, l.nodes(), l.slots(), l.slotOf(), l.kinds(), l.written(), l.recyclable(), l.lastUse(), l.unread(), carry);
+        return compile(key, l.nodes(), l.slots(), l.slotOf(), l.kinds(), l.written(), l.recyclable(), l.lastUse(), l.unread(), carry, l.wanted());
     }
 
     static CompiledTrace compile(String key, List<Node> nodes, List<Storage> slots, IdentityHashMap<Storage, Integer> slotOf, int[] kinds, boolean[] written, boolean[] recyclable,
-            int[] lastUse, Set<Storage> unread, int[] carry) {
+            int[] lastUse, Set<Storage> unread, int[] carry, Set<Storage> wanted) {
         long t0 = System.nanoTime();
         String name = "jitnn" + GRAPHS.incrementAndGet();
         Object[] arrays = new Object[slots.size()];
@@ -149,35 +252,39 @@ final class PlanCompiler {
         // high-level bytecode), so long traces are cut at node boundaries into a chain of graphs
         // in one plan. Each array belongs to the first graph that uses it, which uploads and
         // persists it; later graphs consume it from the device.
-        List<int[]> ranges = new ArrayList<>();
-        int startNode = 0;
-        int count = 0;
-        int[] tasksPerNode = new int[nodes.size()];
+        // the plan's nodes, then one per carried value (Emitter.carry)
+        int allNodes = e.uses.size();
+        List<int[]> ranges = split(e.tasks, allNodes, maxTasks(), CUDA_GRAPH);
+        int[] tasksPerNode = new int[allNodes];
         for (Emitter.Spec spec : e.tasks) {
             tasksPerNode[spec.node()]++;
         }
-        for (int i = 0; i < nodes.size(); i++) {
-            if (count > 0 && count + tasksPerNode[i] > MAX_TASKS) {
-                ranges.add(new int[] { startNode, i });
-                startNode = i;
-                count = 0;
+
+        // Large inputs are uploaded by CudaUpload; the plan itself uploads them on its first execution only.
+        IdentityHashMap<Object, CudaUpload.Target> uploads = new IdentityHashMap<>();
+        CudaUpload.Target[] slotUploads = new CudaUpload.Target[slots.size()];
+        for (int i = 0; i < slots.size(); i++) {
+            if (kinds[i] == CompiledTrace.INPUT && !carried.contains(arrays[i]) && OVERLAP_UPLOAD_BYTES > 0
+                    && ((TornadoNativeArray) arrays[i]).getNumBytesOfSegment() >= OVERLAP_UPLOAD_BYTES && Devices.uploads()) {
+                slotUploads[i] = new CudaUpload.Target();
+                uploads.put(arrays[i], slotUploads[i]);
             }
-            count += tasksPerNode[i];
         }
-        ranges.add(new int[] { startNode, nodes.size() });
 
         IdentityHashMap<Object, String> owner = new IdentityHashMap<>();
         List<TaskGraph> graphs = new ArrayList<>();
+        boolean[] toHost = null;
         GridScheduler scheduler = new GridScheduler();
         int specIndex = 0;
         java.util.Map<String, String> labels = PROFILE ? new java.util.HashMap<>() : null;
-        int[] perNode = PROFILE ? new int[nodes.size()] : null;
+        int[] perNode = PROFILE ? new int[allNodes] : null;
         for (int gi = 0; gi < ranges.size(); gi++) {
             String gname = ranges.size() == 1 ? name : name + "_" + gi;
             Devices.pin(gname);
             TaskGraph graph = new TaskGraph(gname);
             List<Object> inputs = new ArrayList<>();
             List<Object> once = new ArrayList<>();
+            List<Object> uploaded = new ArrayList<>();
             List<Object> keep = new ArrayList<>();
             java.util.Map<String, List<Object>> consumed = new LinkedHashMap<>();
             for (int ni = ranges.get(gi)[0]; ni < ranges.get(gi)[1]; ni++) {
@@ -188,6 +295,9 @@ final class PlanCompiler {
                         Integer k = arrayKind.get(a);
                         if (k != null && k == CompiledTrace.INPUT && carried.contains(a)) {
                             once.add(a);
+                        } else if (k != null && k == CompiledTrace.INPUT && uploads.containsKey(a)) {
+                            once.add(a);
+                            uploaded.add(a);
                         } else if (k != null && k == CompiledTrace.INPUT) {
                             inputs.add(a);
                         } else if (k != null && k == CompiledTrace.PERSISTENT) {
@@ -211,19 +321,19 @@ final class PlanCompiler {
             for (var c : consumed.entrySet()) {
                 graph.consumeFromDevice(c.getKey(), c.getValue().toArray());
             }
-            java.util.Set<String> forked = new java.util.LinkedHashSet<>();
+            GraphFill fill = new GraphFill(CUDA_GRAPH);
             while (specIndex < e.tasks.size() && e.tasks.get(specIndex).node() < ranges.get(gi)[1]) {
                 Emitter.Spec spec = e.tasks.get(specIndex++);
-                if (spec.joinKind() == 2 && CUDA_GRAPH && !forked.remove(spec.join())) {
-                    // its fork was in an earlier task graph, which joined it at its end
+                if (!fill.add(spec)) {
                     continue;
-                }
-                if (spec.joinKind() == 1) {
-                    forked.add(spec.join());
                 }
                 spec.adder().add(graph, spec.id());
                 e.registerGrid(scheduler, gname, spec);
                 if (labels != null) {
+                    if (spec.node() >= nodes.size()) {
+                        labels.put(gname + "." + spec.id(), "carry#" + perNode[spec.node()]++);
+                        continue;
+                    }
                     Node nd = nodes.get(spec.node());
                     String shape = nd.op.name().equals("matmul") || nd.op.name().equals("linear") || nd.op.name().startsWith("conv2d") ? java.util.Arrays.toString(nd.iattr) : "";
                     labels.put(gname + "." + spec.id(), nd.op.name() + shape + "#" + perNode[spec.node()]++);
@@ -232,9 +342,35 @@ final class PlanCompiler {
             if (CUDA_GRAPH) {
                 // a captured graph may not end with a side stream forked: join what is still open
                 int k = 0;
-                for (String open : forked) {
+                for (String open : fill.forked) {
                     e.joins.get(open).add(graph, "join" + k++);
                 }
+            }
+            if (fill.tasks() > GRAPH_TASK_LIMIT) {
+                // only a single node with more tasks than a graph holds gets here
+                throw new IllegalStateException("task graph " + gname + " holds " + fill.tasks() + " tasks; TornadoVM takes at most " + GRAPH_TASK_LIMIT);
+            }
+            // One that does not fit is uploaded by TornadoVM (PlanRunner), as its address stays unknown.
+            for (int k = 0; k < Math.min(uploaded.size(), GRAPH_TASK_LIMIT - fill.tasks()); k++) {
+                CudaUpload.Target target = uploads.get(uploaded.get(k));
+                graph.libraryTask("upload" + k, a -> CudaUpload.address(a, target), uploaded.get(k));
+            }
+            // Requested outputs come back with the execution: the graph copies them to the host after its
+            // last task, so reading one costs no second transfer and wait. Only an intermediate of this
+            // graph that no later graph touches (its value is final when the graph ends).
+            List<Object> results = new ArrayList<>();
+            for (int i = 0; i < slots.size(); i++) {
+                if (RESULTS_IN_PLAN && kinds[i] == CompiledTrace.INTERMEDIATE && !recyclable[i] && wanted.contains(slots.get(i)) && gname.equals(owner.get(arrays[i]))
+                        && lastUse[i] < ranges.get(gi)[1]) {
+                    if (toHost == null) {
+                        toHost = new boolean[slots.size()];
+                    }
+                    toHost[i] = true;
+                    results.add(arrays[i]);
+                }
+            }
+            if (!results.isEmpty()) {
+                graph.transferToHost(DataTransferMode.EVERY_EXECUTION, results.toArray());
             }
             if (!keep.isEmpty()) {
                 graph.persistOnDevice(keep.toArray());
@@ -247,7 +383,10 @@ final class PlanCompiler {
         ct.deviceArrays.addAll(owner.keySet());
         ct.recyclable = recyclable;
         ct.carry = carry;
+        ct.toHost = toHost;
+        ct.uploads = uploads.isEmpty() ? null : slotUploads;
         ct.libraries = e.libraries;
+        ct.graphs = graphs.size();
         for (Emitter.Spec spec : e.tasks) {
             if (spec.grid() == null) {
                 ct.libraryCalls++;
@@ -261,6 +400,12 @@ final class PlanCompiler {
         ct.choices = e.choices;
         ct.taskLabels = labels;
         ct.intermediateBytes = freshBytes;
+        ct.heldBytes = freshBytes;
+        for (int i = 0; i < slots.size(); i++) {
+            if (kinds[i] != CompiledTrace.INTERMEDIATE) {
+                ct.heldBytes += ((TornadoNativeArray) arrays[i]).getNumBytesOfSegment();
+            }
+        }
         uk.ac.manchester.tornado.api.ImmutableTaskGraph[] snapshots = new uk.ac.manchester.tornado.api.ImmutableTaskGraph[graphs.size()];
         for (int i = 0; i < snapshots.length; i++) {
             snapshots[i] = graphs.get(i).snapshot();

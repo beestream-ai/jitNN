@@ -36,6 +36,13 @@ import ai.beestream.jitnn.tf.TfGraph.Node;
  * convolutions and pooling are wrapped in transposes to and from NCHW; constant convolution and
  * batch-normalisation weights are rearranged at import. Constant operands that ONNX takes as
  * attributes (permutations, axes) must be constants in the TensorFlow graph.
+ * <p>
+ * With {@code jitnn.tf.layout} (the default), an NHWC tensor keeps an NCHW copy: the result of a
+ * convolution, pooling or LRN before its transpose back to NHWC, and, computed from such copies,
+ * the results of bias adds, element-wise operators and concatenations. An operator that takes NCHW
+ * reads the copy, and a transpose runs only where an operator reads NHWC (unused transposes are
+ * pruned with the rest of the graph). Transposes and these operators move values without
+ * arithmetic of their own, so the outputs are the same.
  */
 final class Translator {
 
@@ -47,9 +54,18 @@ final class Translator {
     private final Map<String, Node> byName = new HashMap<>();
     private final Set<String> missing = new TreeSet<>();
     private int fresh;
+    /** Whether NHWC tensors keep NCHW copies ({@code jitnn.tf.layout}). */
+    private final boolean layout;
+    /** The NCHW copy of an NHWC tensor, by the NHWC tensor's name (rank-4 tensors only). */
+    private final Map<String, String> nchw = new HashMap<>();
 
     Translator(Inliner.Result flat, Map<String, TfGraph.Tensor> variables) {
+        this(flat, variables, ai.beestream.jitnn.JitnnConfig.current().get(ai.beestream.jitnn.JitnnConfig.TF_LAYOUT));
+    }
+
+    Translator(Inliner.Result flat, Map<String, TfGraph.Tensor> variables, boolean layout) {
         this.flat = flat;
+        this.layout = layout;
         for (Node n : flat.nodes()) {
             byName.put(n.name(), n);
         }
@@ -264,6 +280,9 @@ final class Translator {
                     constant(out, c);
                 } else {
                     emit("Identity", out, List.of(src));
+                    if (layout && nchw.containsKey(src)) {
+                        nchw.put(out, nchw.get(src));
+                    }
                 }
             }
             case "IdentityN" -> {
@@ -272,14 +291,14 @@ final class Translator {
                 }
             }
             // ---------------------------------------------------- element-wise
-            case "Add", "AddV2" -> emit("Add", out, in);
-            case "Sub" -> emit("Sub", out, in);
-            case "Mul" -> emit("Mul", out, in);
-            case "RealDiv", "Div", "DivNoNan" -> emit("Div", out, in);
+            case "Add", "AddV2" -> binary(n, "Add", in, out);
+            case "Sub" -> binary(n, "Sub", in, out);
+            case "Mul" -> binary(n, "Mul", in, out);
+            case "RealDiv", "Div", "DivNoNan" -> binary(n, "Div", in, out);
             case "FloorDiv" -> emit("Floor", out, List.of(tmp("Div", n.name(), in)));
             case "FloorMod" -> emit("Mod", out, in, ai("fmod", 0));
-            case "Maximum" -> emit("Max", out, in);
-            case "Minimum" -> emit("Min", out, in);
+            case "Maximum" -> binary(n, "Max", in, out);
+            case "Minimum" -> binary(n, "Min", in, out);
             case "Pow" -> emit("Pow", out, in);
             case "SquaredDifference" -> {
                 String d = tmp("Sub", n.name(), in);
@@ -295,7 +314,11 @@ final class Translator {
                 }
             }
             case "BiasAdd", "BiasAddV1" -> {
-                if (n.s("data_format", "NHWC").equals("NCHW")) {
+                if (layout && n.s("data_format", "NHWC").equals("NHWC") && nchw.containsKey(in.get(0))) {
+                    // on the NCHW copy: the bias [C] as [C, 1, 1]
+                    String b = tmp("Unsqueeze", n.name(), List.of(in.get(1), constI(n.name(), 1, 2)));
+                    toNhwc(n, tmp("Add", n.name(), List.of(nchw.get(in.get(0)), b)), out);
+                } else if (n.s("data_format", "NHWC").equals("NCHW")) {
                     String b = tmp("Unsqueeze", n.name(), List.of(in.get(1), constI(n.name(), 1, 2)));
                     emit("Add", out, List.of(in.get(0), b));
                 } else {
@@ -303,15 +326,35 @@ final class Translator {
                 }
             }
             case "Neg", "Abs", "Exp", "Log", "Sqrt", "Floor", "Ceil", "Round", "Sign", "Sin", "Cos", "Tan", "Tanh", "Sigmoid", "Relu", "Erf", "Softplus", "Softsign", "Elu",
-                    "Selu", "Reciprocal" -> emit(n.op(), out, List.of(in.get(0)));
+                    "Selu", "Reciprocal" -> {
+                if (layout && nchw.containsKey(in.get(0))) {
+                    toNhwc(n, tmp(n.op(), n.name(), List.of(nchw.get(in.get(0)))), out);
+                } else {
+                    emit(n.op(), out, List.of(in.get(0)));
+                }
+            }
             case "Inv" -> emit("Reciprocal", out, List.of(in.get(0)));
             case "Erfc" -> emit("Sub", out, List.of(constF(n.name(), new long[0], 1), tmp("Erf", n.name(), List.of(in.get(0)))));
             case "Rsqrt" -> emit("Reciprocal", out, List.of(tmp("Sqrt", n.name(), List.of(in.get(0)))));
             case "Square" -> emit("Mul", out, List.of(in.get(0), in.get(0)));
             case "Log1p" -> emit("Log", out, List.of(tmp("Add", n.name(), List.of(in.get(0), constF(n.name(), new long[0], 1)))));
             case "Expm1" -> emit("Sub", out, List.of(tmp("Exp", n.name(), List.of(in.get(0))), constF(n.name(), new long[0], 1)));
-            case "Relu6" -> emit("Clip", out, List.of(in.get(0), constF(n.name(), new long[0], 0), constF(n.name(), new long[0], 6)));
-            case "LeakyRelu" -> emit("LeakyRelu", out, List.of(in.get(0)), af("alpha", n.f("alpha", 0.2f)));
+            case "Relu6" -> {
+                String x = layout && nchw.containsKey(in.get(0)) ? nchw.get(in.get(0)) : null;
+                List<String> args = List.of(x != null ? x : in.get(0), constF(n.name(), new long[0], 0), constF(n.name(), new long[0], 6));
+                if (x != null) {
+                    toNhwc(n, tmp("Clip", n.name(), args), out);
+                } else {
+                    emit("Clip", out, args);
+                }
+            }
+            case "LeakyRelu" -> {
+                if (layout && nchw.containsKey(in.get(0))) {
+                    toNhwc(n, tmp("LeakyRelu", n.name(), List.of(nchw.get(in.get(0))), af("alpha", n.f("alpha", 0.2f))), out);
+                } else {
+                    emit("LeakyRelu", out, List.of(in.get(0)), af("alpha", n.f("alpha", 0.2f)));
+                }
+            }
             case "Softmax" -> emit("Softmax", out, List.of(in.get(0)), ai("axis", -1));
             case "LogSoftmax" -> emit("LogSoftmax", out, List.of(in.get(0)), ai("axis", -1));
             case "Less" -> emit("Less", out, in);
@@ -343,6 +386,7 @@ final class Translator {
             // ---------------------------------------------------- convolution and pooling
             case "Conv2D", "DepthwiseConv2dNative" -> conv(n, in, out);
             case "MaxPool", "AvgPool" -> pool(n, in, out);
+            case "LRN" -> lrn(n, in, out);
             case "FusedBatchNorm", "FusedBatchNormV2", "FusedBatchNormV3" -> batchNorm(n, in, out);
             // ---------------------------------------------------- reductions
             case "Mean", "Sum", "Max", "Min", "Prod" -> {
@@ -377,9 +421,14 @@ final class Translator {
                 // a permutation computed in the graph (Keras Tensordot) is read when the graph runs
                 emit("Transpose", out, perm != null ? List.of(in.get(0)) : List.of(in.get(0), in.get(1)), perm != null ? new Attribute[] { ais("perm", perm.longs()) } : new Attribute[0]);
             }
+            case "Concat" -> {
+                // TensorFlow 1's Concat takes the axis as its first input (ConcatV2 takes it last)
+                long axis = constLongs(n, in.get(0), "axis")[0];
+                concat(n, in.subList(1, in.size()), axis, out);
+            }
             case "ConcatV2" -> {
                 long axis = constLongs(n, in.get(in.size() - 1), "axis")[0];
-                emit("Concat", out, in.subList(0, in.size() - 1), ai("axis", axis));
+                concat(n, in.subList(0, in.size() - 1), axis, out);
             }
             case "Pack" -> {
                 long axis = n.i("axis", 0);
@@ -510,12 +559,57 @@ final class Translator {
         }
     }
 
+    /** x (NHWC) as NCHW: its NCHW copy, or a transpose (made once per tensor with jitnn.tf.layout). */
     private String toNchw(Node n, String x) {
-        return tmp("Transpose", n.name(), List.of(x), ais("perm", 0, 3, 1, 2));
+        String c = nchw.get(x);
+        if (c != null) {
+            return c;
+        }
+        String y = tmp("Transpose", n.name(), List.of(x), ais("perm", 0, 3, 1, 2));
+        if (layout) {
+            nchw.put(x, y);
+        }
+        return y;
     }
 
+    /** out = y (NCHW) as NHWC; y stays out's NCHW copy. */
     private void toNhwc(Node n, String y, String out) {
         emit("Transpose", out, List.of(y), ais("perm", 0, 2, 3, 1));
+        if (layout) {
+            nchw.put(out, y);
+        }
+    }
+
+    /**
+     * A two-input element-wise operator: on the NCHW copies when both inputs have one (two rank-4
+     * NHWC tensors broadcast against each other as their NCHW copies do), else as it is.
+     */
+    private void binary(Node n, String op, List<String> in, String out) {
+        if (layout && in.size() == 2 && nchw.containsKey(in.get(0)) && nchw.containsKey(in.get(1))) {
+            toNhwc(n, tmp(op, n.name(), List.of(nchw.get(in.get(0)), nchw.get(in.get(1)))), out);
+        } else {
+            emit(op, out, in);
+        }
+    }
+
+    /** Concatenation along axis; on the NCHW copies (axis moved) when every input has one. */
+    private void concat(Node n, List<String> parts, long axis, String out) {
+        boolean copies = layout && !parts.isEmpty() && axis >= -4 && axis < 4;
+        for (String p : parts) {
+            copies &= nchw.containsKey(p);
+        }
+        if (!copies) {
+            emit("Concat", out, parts, ai("axis", axis));
+            return;
+        }
+        // NHWC axis 0, 1, 2, 3 is NCHW axis 0, 2, 3, 1
+        long a = axis < 0 ? axis + 4 : axis;
+        long moved = a == 0 ? 0 : a == 3 ? 1 : a + 1;
+        List<String> c = new ArrayList<>();
+        for (String p : parts) {
+            c.add(nchw.get(p));
+        }
+        toNhwc(n, tmp("Concat", n.name(), c, ai("axis", moved)), out);
     }
 
     /** Spatial values of a 4-element NHWC (or NCHW) attribute. */
@@ -605,6 +699,23 @@ final class Translator {
         } else {
             toNhwc(n, tmp(op, n.name(), List.of(x), attrs.toArray(new Attribute[0])), out);
         }
+    }
+
+    /**
+     * TensorFlow's LRN normalises NHWC input over the last axis:
+     * {@code x / (bias + alpha * sum(x^2 over [d - r, d + r]))^beta}. ONNX's LRN normalises axis 1 and
+     * divides alpha by the window size, so size = 2r + 1 and alpha' = alpha * size.
+     */
+    private void lrn(Node n, List<String> in, String out) {
+        long r = n.i("depth_radius", 5);
+        long size = 2 * r + 1;
+        Attribute[] attrs = {
+            ai("size", size),
+            af("alpha", (float) (n.f("alpha", 1.0f) * size)),
+            af("beta", n.f("beta", 0.5f)),
+            af("bias", n.f("bias", 1.0f))
+        };
+        toNhwc(n, tmp("LRN", n.name(), List.of(toNchw(n, in.get(0))), attrs), out);
     }
 
     private void batchNorm(Node n, List<String> in, String out) {

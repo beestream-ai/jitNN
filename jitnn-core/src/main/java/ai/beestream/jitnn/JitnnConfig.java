@@ -289,7 +289,13 @@ public final class JitnnConfig {
     public static final Option<Boolean> CPU_STATS_SHAPES = bool("jitnn.cpu.stats.shapes", false, RUNTIME, "`false`", "with `jitnn.cpu.stats`: one row per operator and shape");
 
     /** {@code jitnn.plan.cache}. */
-    public static final Option<Integer> PLAN_CACHE = integer("jitnn.plan.cache", 16, RUNTIME, "`16` (`64` under `jitnn-djl` when not set)", "compiled plans kept; the least recently used is closed, saving parameters first");
+    public static final Option<Integer> PLAN_CACHE = integer("jitnn.plan.cache", 16, RUNTIME, "`16` (`64` under `jitnn-djl` when not set)", "compiled plans kept (plans with at most `jitnn.plan.cache.smallBytes` of buffers count against `jitnn.plan.cache.small` instead); the least recently used is closed, saving parameters first");
+
+    /** {@code jitnn.plan.cache.small}. */
+    public static final Option<Integer> PLAN_CACHE_SMALL = integer("jitnn.plan.cache.small", 1024, RUNTIME, "`1024`", "small compiled plans kept (at most `jitnn.plan.cache.smallBytes` of buffers, such as the data-dependent steps of a detector's post-processing), apart from `jitnn.plan.cache`: recompiling them costs more than keeping them");
+
+    /** {@code jitnn.plan.cache.smallBytes}. */
+    public static final Option<Long> PLAN_CACHE_SMALL_BYTES = longValue("jitnn.plan.cache.smallBytes", 1L << 20, RUNTIME, "`1048576` (1 MB)", "bytes of intermediates, inputs and weights up to which a plan counts as small for `jitnn.plan.cache.small`");
 
     /** {@code jitnn.plan.idleBytes}. */
     public static final Option<Long> PLAN_IDLE_BYTES = longValue("jitnn.plan.idleBytes", 64L << 20, RUNTIME, "`67108864` (64 MiB)", "a plan holding at least this much intermediate memory is closed after `jitnn.plan.idleExecutions` executions without it, and recompiled if needed again");
@@ -299,6 +305,9 @@ public final class JitnnConfig {
 
     /** {@code jitnn.plan.carry}. */
     public static final Option<Boolean> PLAN_CARRY = bool("jitnn.plan.carry", true, RUNTIME, "`true`", "an input that is an output of the same plan's previous execution (a gradient accumulated without `zeroGrad`) is copied on the device instead of round-tripping through the host; the plan recompiles once when this is first seen");
+
+    /** {@code jitnn.plan.results}. */
+    public static final Option<Boolean> PLAN_RESULTS = bool("jitnn.plan.results", true, RUNTIME, "`true`", "the outputs requested at the sync that compiles a plan are copied to the host at the end of the plan's execution itself, instead of by a separate transfer and wait after it");
 
     /** {@code jitnn.plan.memo}. */
     public static final Option<Boolean> PLAN_MEMO = bool("jitnn.plan.memo", true, RUNTIME, "`true`", "a trace recorded again with the same operations, shapes and weights replays its last plan without rewriting the trace or building its key, once that plan has run twice; not for traces with a large host input");
@@ -313,13 +322,16 @@ public final class JitnnConfig {
     public static final Option<Boolean> DYNAMIC_SHAPES = bool("jitnn.dynamicShapes", true, RUNTIME, "`true`", "share kernels across array sizes (TornadoVM `withDynamicShapes()`), so a new batch or sequence size reuses compiled kernels");
 
     /** {@code jitnn.graph.maxTasks}. */
-    public static final Option<Integer> GRAPH_MAX_TASKS = integer("jitnn.graph.maxTasks", 40, RUNTIME, "`40`", "tasks per TornadoVM task graph; longer traces become a chain of graphs (a graph holds at most 256 tasks and 8 KiB of bytecode)");
+    public static final Option<Integer> GRAPH_MAX_TASKS = integer("jitnn.graph.maxTasks", 40, RUNTIME, "`40`; `240` on CUDA with CUDA graphs", "tasks per TornadoVM task graph; longer traces become a chain of graphs, each its own CUDA graph launch and wait (a graph holds at most 256 tasks)");
 
     /** {@code jitnn.hostPool.bytes}. */
     public static final Option<Long> HOST_POOL_BYTES = longValue("jitnn.hostPool.bytes", 256L << 20, RUNTIME, "`268435456` (256 MiB)", "host arrays kept for reuse: outputs that outlive their plan's next run are copied into one, returned on `Tensor.release` or collection");
 
     /** {@code jitnn.parallelCopyBytes}. */
-    public static final Option<Long> PARALLEL_COPY_BYTES = longValue("jitnn.parallelCopyBytes", 32L << 20, RUNTIME, "`33554432` (32 MiB)", "host inputs at least this large are copied into a plan's buffers by up to eight threads");
+    public static final Option<Long> PARALLEL_COPY_BYTES = longValue("jitnn.parallelCopyBytes", 2L << 20, RUNTIME, "`2097152` (2 MiB)", "host inputs at least this large are copied into a plan's buffers by up to eight threads");
+
+    /** {@code jitnn.overlapUploadBytes}. */
+    public static final Option<Long> OVERLAP_UPLOAD_BYTES = longValue("jitnn.overlapUploadBytes", 4L << 20, RUNTIME, "`4194304` (4 MiB)", "on CUDA, host inputs at least this large are uploaded in chunks, each copied while the GPU fetches the one before; `0` turns this off, which can give more throughput when several threads keep the GPU busy");
 
     /** {@code jitnn.reuseBuffers}. */
     public static final Option<Boolean> REUSE_BUFFERS = bool("jitnn.reuseBuffers", true, RUNTIME, "`true`", "reuse dead backward-pass and inference buffers inside a compiled step");
@@ -376,7 +388,7 @@ public final class JitnnConfig {
     public static final Option<Integer> SPLIT_K_GROUPS = integer("jitnn.splitK.groups", 256, KERNELS, "`256`", "work-groups a forward product should reach before it stops splitting K");
 
     /** {@code jitnn.tensorCores}. */
-    public static final Option<Boolean> TENSOR_CORES = bool("jitnn.tensorCores", true, KERNELS, "`true`", "on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+); on HIP, FP16 products on whole 128 x 128 tiles run on the WMMA matrix cores of AMD RDNA4 GPUs (validated) and RDNA3 GPUs (expected to work)");
+    public static final Option<Boolean> TENSOR_CORES = bool("jitnn.tensorCores", true, KERNELS, "`true`", "on CUDA, FP16 and BF16 products run on tensor cores (`mma.sync` m16n8k16, compute capability 8.0+); on HIP, FP16 and BF16 products on whole 128 x 128 tiles and the FP16 convolutions of half-precision inference run on the WMMA matrix cores of AMD RDNA4 GPUs (validated) and RDNA3 GPUs (expected to work)");
 
     /** {@code jitnn.transpose}. */
     public static final Option<String> TRANSPOSE = choice("jitnn.transpose", "32", KERNELS, "`32`", new String[] { "32", "16", "naive" }, "transpose kernel: `32` (32x32 tiles), `16` or `naive`").runtime();
@@ -417,6 +429,9 @@ public final class JitnnConfig {
     /** {@code jitnn.conv.weightGroups}. */
     public static final Option<Integer> CONV_WEIGHT_GROUPS = integer("jitnn.conv.weightGroups", 256, KERNELS, "`256`", "the filter gradient is split over output positions until it reaches about this many work-groups");
 
+    /** {@code jitnn.conv.splitKChunk}. */
+    public static final Option<Integer> CONV_SPLIT_K_CHUNK = integer("jitnn.conv.splitKChunk", 32, KERNELS, "`32`", "forward convolutions on jitNN's implicit-GEMM kernels whose 64x64 output tiles leave the GPU idle split their reduction (input channels x kernel window) into slices of at least this many elements, up to `jitnn.splitK.groups` work-groups, summed in order with the epilogue; smaller slices give more work-groups and more partial sums to add (`64` is the old rule)");
+
     /** {@code jitnn.conv.weightChunk}. */
     public static final Option<Integer> CONV_WEIGHT_CHUNK = integer("jitnn.conv.weightChunk", 256, KERNELS, "`256`", "fewest output positions per slice of that split");
 
@@ -427,7 +442,7 @@ public final class JitnnConfig {
     public static final Option<Integer> GGUF_TILED_ROWS = integer("jitnn.gguf.tiledRows", 32, KERNELS, "`32`", "GGUF weights: up to this many input rows use the quantised matrix-vector kernels; more rows dequantise and use the GEMM");
 
     /** {@code jitnn.fuse}. */
-    public static final Option<Boolean> FUSE = bool("jitnn.fuse", true, KERNELS, "`true`", "fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU in the GEMM epilogue, add + ReLU");
+    public static final Option<Boolean> FUSE = bool("jitnn.fuse", true, KERNELS, "`true`", "fusion before compilation: convolution + BatchNorm (+ ReLU) on folded weights, GELU (or FP32 ReLU) in the GEMM epilogue, add + ReLU");
 
     /** {@code jitnn.channelsLast}. */
     public static final Option<Boolean> CHANNELS_LAST = bool("jitnn.channelsLast", true, KERNELS, "`true`", "in inference, keep image tensors around convolutions, element-wise operators and casts in [N, H, W, C] after BatchNorm folding, converting only for operators that need [N, C, H, W]");
@@ -436,10 +451,10 @@ public final class JitnnConfig {
     public static final Option<Boolean> CHANNELS_LAST_VERBOSE = bool("jitnn.channelsLast.verbose", false, KERNELS, "`false`", "log each remaining layout conversion and the operator that needs it");
 
     /** {@code jitnn.fuse.elementwise}. */
-    public static final Option<Boolean> FUSE_ELEMENTWISE = bool("jitnn.fuse.elementwise", true, KERNELS, "`true`", "chains of FP32 unary and binary operators with internal intermediates run as one generated kernel");
+    public static final Option<Boolean> FUSE_ELEMENTWISE = bool("jitnn.fuse.elementwise", true, KERNELS, "`true`", "chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads, unless the layer's GEMM kernel adds it (jitNN's kernels outside Metal)");
 
     /** {@code jitnn.onnx.rewrite}. */
-    public static final Option<Boolean> ONNX_REWRITE = bool("jitnn.onnx.rewrite", true, MODELS, "`true`", "`jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul by a constant (+ bias) into linear layers, the erf GELU chain into GELU, and attention chains into one attention operator");
+    public static final Option<Boolean> ONNX_REWRITE = bool("jitnn.onnx.rewrite", true, MODELS, "`true`", "`jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul by a constant (+ bias) into linear layers, the erf GELU chain into GELU, a written-out LayerNorm into one layer norm, and attention chains (an additive or a large-constant Where mask) into one attention operator");
 
     /** {@code jitnn.onnx.int8}. */
     public static final Option<Boolean> ONNX_INT8 = bool("jitnn.onnx.int8", true, MODELS, "`true`", "products of quantised models with a constant INT8 weight run in INT8 (tensor cores on CUDA), dequantised in the same kernel; `false` runs them in FP32");
@@ -449,6 +464,9 @@ public final class JitnnConfig {
 
     /** {@code jitnn.onnx.halfActivations}. */
     public static final Option<Boolean> ONNX_HALF_ACTIVATIONS = bool("jitnn.onnx.halfActivations", true, MODELS, "`true`", "a half-precision session keeps activations in FP16 (`Autocast.enableHalf`); `false` keeps FP32 activations with FP16 products (`Autocast.enable`)");
+
+    /** {@code jitnn.tf.layout}. */
+    public static final Option<Boolean> TF_LAYOUT = bool("jitnn.tf.layout", true, MODELS, "`true`", "`jitnn-tf`: NHWC graphs keep the NCHW results of convolutions, pooling and LRN through bias adds, element-wise operators and concatenations, so a layout transpose runs only where an operator reads NHWC; `false` transposes around every convolution, pooling and LRN");
 
     /** {@code jitnn.onnx.fusedAttentionRows}. */
     public static final Option<Integer> ONNX_FUSED_ATTENTION_ROWS = integer("jitnn.onnx.fusedAttentionRows", 32, MODELS, "`32`", "rewritten attention uses the fused kernel when batch x heads is at most this, else batched GEMMs and a fused scale-softmax");
@@ -460,7 +478,7 @@ public final class JitnnConfig {
     public static final Option<Long> DJL_PERSISTENT_BYTES = longValue("jitnn.djl.persistentBytes", 4L << 20, MODELS, "`4194304` (4 MiB)", "`jitnn-djl`: arrays created from host data at least this large are uploaded once into persistent device storage");
 
     /** {@code jitnn.native}. */
-    public static final Option<String> NATIVE = string("jitnn.native", null, NATIVE_LIBS, "`off`", "vendor libraries in place of jitNN kernels: `auto` (every library available on the device) or a list of `cublas`, `cudnn`, `cufft`, `cusparse`, `cutlass`, `mlx`; anything missing falls back to jitNN kernels. Under `auto`, FP32 convolutions use cuDNN only with `jitnn.native.tf32=true`; naming `cudnn` uses it for them regardless");
+    public static final Option<String> NATIVE = string("jitnn.native", null, NATIVE_LIBS, "`off`", "vendor libraries in place of jitNN kernels: `auto` (every library available on the device) or a list of `cublas`, `cudnn`, `cufft`, `cusparse`, `cutlass`, `mlx`; on AMD GPUs `cublas` is hipBLAS and hipBLASLt, `cudnn` is MIOpen; anything missing falls back to jitNN kernels. Under `auto`, FP32 convolutions use cuDNN only with `jitnn.native.tf32=true`; naming `cudnn` uses it for them regardless");
 
     /** {@code jitnn.withNative}. */
     public static final Option<Boolean> WITH_NATIVE = bool("jitnn.withNative", false, NATIVE_LIBS, "`false`", "`true` is the same as `jitnn.native=auto`");

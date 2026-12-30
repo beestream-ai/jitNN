@@ -30,6 +30,8 @@ import ai.beestream.jitnn.kernels.MmaGemmKernels;
 
 import uk.ac.manchester.tornado.api.WorkerGrid;
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+import uk.ac.manchester.tornado.api.types.arrays.IntArray;
+import uk.ac.manchester.tornado.api.types.arrays.ShortArray;
 
 /** 2-D matrix product with optional transposes of either operand. iattr = [M, N, K, tA, tB]. */
 public final class MatMul implements Op {
@@ -141,11 +143,16 @@ public final class MatMul implements Op {
 
     /** As {@link #forwardSlices(int, int, int)} for {@code tiles} work-groups over a reduction of {@code k}. */
     static int forwardSlices(int tiles, int k) {
+        return forwardSlicesAtLeast(tiles, k, 64);
+    }
+
+    /** As {@link #forwardSlices(int, int)}, each slice keeping at least {@code minChunk} of K. */
+    static int forwardSlicesAtLeast(int tiles, int k, int minChunk) {
         if (!SPLIT_K) {
             return 1;
         }
         int slices = 1;
-        while (tiles * slices * 2 <= SPLIT_TARGET && k / (slices * 2) >= 64) {
+        while (tiles * slices * 2 <= SPLIT_TARGET && k / (slices * 2) >= minChunk) {
             slices *= 2;
         }
         return slices;
@@ -334,12 +341,12 @@ public final class MatMul implements Op {
     }
 
     /**
-     * True when an FP16 product runs on HIP's matrix fragments (WMMA, AMD RDNA3 and RDNA4;
-     * {@code -Djitnn.tensorCores=false} disables it): FP16 operands, whole 128 x 128 tiles of C, K a
-     * multiple of 32.
+     * True when a half-precision product runs on HIP's matrix fragments (WMMA, AMD RDNA3 and RDNA4;
+     * {@code -Djitnn.tensorCores=false} disables it): FP16 or BF16 operands, whole 128 x 128 tiles of C,
+     * K a multiple of 32.
      */
     static boolean useFragments(Emitter e, Tensor at, Tensor bt, int m, int n, int k) {
-        return TENSOR_CORES && at.dtype() == DType.F16 && bt.dtype() == DType.F16 && m % FragmentGemmKernels.TILE == 0
+        return TENSOR_CORES && at.dtype() == bt.dtype() && (at.dtype() == DType.F16 || at.dtype() == DType.BF16) && m % FragmentGemmKernels.TILE == 0
                 && n % FragmentGemmKernels.TILE == 0 && k % FragmentGemmKernels.BK == 0 && e.hipMatrixFragments();
     }
 
@@ -353,14 +360,12 @@ public final class MatMul implements Op {
     }
 
     /**
-     * C = op(A) op(B) (+ epilogue) on HIP's matrix fragments, for FP16 A and B ({@link #useFragments});
+     * C = op(A) op(B) (+ epilogue) on HIP's matrix fragments, for FP16 or BF16 A and B ({@link #useFragments});
      * batched when {@code batch > 1} (C[z] at z * m * n from A[z] at z * strideA and B[z] at z * strideB),
      * else split along K, as the tensor-core kernels are, when the tiles alone would not fill the GPU.
      */
     static void emitFragments(Emitter e, Tensor at, Tensor bt, FloatArray c, FloatArray bias, int m, int n, int k, int ta, int tb, int epilogue, int batch,
             int strideA, int strideB) {
-        var a = e.f16(at);
-        var b = e.f16(bt);
         int sAr = ta == 0 ? k : 1;
         int sAk = ta == 0 ? 1 : m;
         int sBc = tb == 1 ? k : 1;
@@ -372,12 +377,36 @@ public final class MatMul implements Op {
         int zB = batch > 1 ? strideB : depth * sBk;
         WorkerGrid grid = Emitter.blocks3D(m / FragmentGemmKernels.TILE, n / FragmentGemmKernels.TILE, Math.max(batch, slices), threads);
         FloatArray out = slices > 1 ? e.scratch(slices * m * n) : c;
-        e.task(grid, (g, id) -> g.task(id, FragmentGemmKernels::gemmStrided, e.context(), a, b, out, m, n, depth, sAr, sAk, sBc, sBk, zA, zB));
+        if (at.dtype() == DType.F16) {
+            var a = e.f16(at);
+            var b = e.f16(bt);
+            e.task(grid, (g, id) -> g.task(id, FragmentGemmKernels::gemmStrided, e.context(), a, b, out, m, n, depth, sAr, sAk, sBc, sBk, zA, zB));
+        } else {
+            // the fragments multiply FP16 values: BF16 rows of A and columns of B are scaled into their range
+            var a = e.bf16(at);
+            var b = e.bf16(bt);
+            IntArray exponents = e.scratchI32(batch * (m + n));
+            int zE = batch > 1 ? m + n : 0;
+            emitExponents(e, a, exponents, m, k, sAr, sAk, batch, strideA, zE, 0);
+            emitExponents(e, b, exponents, n, k, sBc, sBk, batch, strideB, zE, m);
+            e.task(grid, (g, id) -> g.task(id, FragmentGemmKernels::gemmStridedBF16, e.context(), a, b, exponents, out, m, n, depth, sAr, sAk, sBc, sBk, zA, zB, zE));
+        }
         int mn = m * n;
         if (slices > 1) {
             e.task(Emitter.grid1D(mn), (g, id) -> g.task(id, GemmKernels::sumSplitK, e.context(), out, c, bias, slices, mn, n, epilogue));
         } else if (epilogue != 0) {
             e.task(Emitter.grid1D(mn), (g, id) -> g.task(id, GemmKernels::biasActivation, e.context(), c, bias, m, n, epilogue));
+        }
+    }
+
+    /** The largest exponent of each row of a BF16 operand of {@link #emitFragments}, row r being r * sr + k * sk. */
+    private static void emitExponents(Emitter e, ShortArray x, IntArray exponents, int rows, int k, int sr, int sk, int batch, int stride, int zE, int offset) {
+        if (sk == 1) {
+            e.task(Emitter.blocks2D(rows, batch, FragmentGemmKernels.EXPONENT_THREADS, 1),
+                    (g, id) -> g.task(id, FragmentGemmKernels::exponentsBF16, e.context(), x, exponents, rows, k, sr, sk, stride, zE, offset));
+        } else {
+            e.task(Emitter.blocks2D(Emitter.ceilDiv(rows, FragmentGemmKernels.COLUMN_ROWS), batch, FragmentGemmKernels.COLUMN_THREADS, 1),
+                    (g, id) -> g.task(id, FragmentGemmKernels::exponentsColumnsBF16, e.context(), x, exponents, rows, k, sr, sk, stride, zE, offset));
         }
     }
 
@@ -389,6 +418,10 @@ public final class MatMul implements Op {
     static void emitGemmA32(Emitter e, FloatArray a, Tensor bt, FloatArray c, FloatArray bias, int m, int n, int k, int epilogue) {
         var b = e.f16(bt);
         if (ai.beestream.jitnn.natives.Libs.gemmA32(e, a, b, c, bias, m, n, k, epilogue)) {
+            return;
+        }
+        if (!a32TensorCores(e, m, n, k)) {
+            emitGemm(e, a, widened(e, b, n * k), c, bias, m, n, k, 0, 1, epilogue);
             return;
         }
         int slices = mmaSlices(m, n, k);
@@ -414,6 +447,10 @@ public final class MatMul implements Op {
         FloatArray a = e.f32(node.in(0));
         var b = e.f16(node.in(1));
         FloatArray c = e.f32(node.out(0));
+        if (!a32TensorCores(e, m, n, k)) {
+            emitGemm(e, a, widened(e, b, n * k), c, null, m, n, k, ta, tb, 0);
+            return;
+        }
         int sAr = ta == 0 ? k : 1;
         int sAk = ta == 0 ? 1 : m;
         int sBc = tb == 1 ? k : 1;
@@ -428,6 +465,21 @@ public final class MatMul implements Op {
             FloatArray bias = e.dummyF32();
             e.task(Emitter.grid1D(mn), (g, id) -> g.task(id, GemmKernels::sumSplitK, e.context(), out, c, bias, slices, mn, n, 0));
         }
+    }
+
+    /**
+     * Whether {@link MmaGemmKernels#gemmMMAStrideKA32} can run an FP32 A x FP16 B product here: CUDA tensor
+     * cores and whole tiles. Its MMA intrinsics have no Metal or OpenCL form (TornadoVM TC-E4002 on Metal).
+     */
+    public static boolean a32TensorCores(Emitter e, int m, int n, int k) {
+        return useTensorCores(e) && wholeTiles(m, n, k);
+    }
+
+    /** {@code b}'s first {@code count} FP16 values widened to FP32 in a scratch buffer (exact). */
+    private static FloatArray widened(Emitter e, uk.ac.manchester.tornado.api.types.arrays.HalfFloatArray b, int count) {
+        FloatArray w = e.scratch(count);
+        e.task(Emitter.grid1D(count), (g, id) -> g.task(id, ai.beestream.jitnn.kernels.LowPrecision::f16ToF32, e.context(), b, w, count));
+        return w;
     }
 
     /** True when the 128 x 128 tensor-core kernels cover the product (whole tiles, K in steps of 16). */
@@ -568,11 +620,26 @@ public final class MatMul implements Op {
      * otherwise, and the 16x16 tiled kernel for small or thin products. {@code -Djitnn.gemm=}
      * {@code auto|simdgroup|128|64|16} overrides the choice.
      */
+    /**
+     * Whether an FP32 product of {@code m} rows runs as {@link GemmKernels#gemv}: with {@code jitnn.gemm=auto}, one
+     * row (batch-one inference) and B stored [N, K] (a linear layer's weight), whose rows the threads read in order.
+     * Never for an empty product (N = 0 or K = 0): the kernel's launch and its g / N assume N, K > 0.
+     */
+    static boolean gemv(String variant, int m, int n, int k, int tb) {
+        return variant.equals("auto") && m == 1 && n > 0 && k > 0 && tb != 0;
+    }
+
     static void emitGemm(Emitter e, FloatArray a, FloatArray b, FloatArray c, FloatArray bias, int m, int n, int k, int ta, int tb, int epilogue) {
         if (ai.beestream.jitnn.natives.Libs.gemm(e, a, b, c, bias, m, n, k, ta, tb, epilogue)) {
             return;
         }
         String variant = JitnnConfig.current().get(JitnnConfig.GEMM);
+        if (gemv(variant, m, n, k, tb)) {
+            // batch one: one work-group per output instead of ceil(N / 16) tiles with one busy row
+            FloatArray biasArg = bias != null ? bias : e.dummyF32();
+            e.task(Emitter.blocks1D(m * n, GemmKernels.GEMV_THREADS), (g, id) -> g.task(id, GemmKernels::gemv, e.context(), a, b, c, biasArg, m, n, k, ta, epilogue));
+            return;
+        }
         boolean big = (long) m * n >= 64L * 64 && k >= 16;
         if (variant.equals("auto") && !e.isMetal()) {
             // the device's tuning table, measured offline per shape class (Tuning), else the rules

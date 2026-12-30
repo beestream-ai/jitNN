@@ -133,6 +133,11 @@ public final class Engine {
         return backend() == Backend.TORNADO && Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA;
     }
 
+    /** True when this thread's plans run through TornadoVM on HIP (AMD GPUs). */
+    public static boolean onHip() {
+        return backend() == Backend.TORNADO && Devices.backend().name().equals("HIP");
+    }
+
     /** True when this thread's plans run through TornadoVM on a Metal device. */
     public static boolean onMetal() {
         return backend() == Backend.TORNADO && Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.METAL;
@@ -225,9 +230,73 @@ public final class Engine {
             } catch (RuntimeException e) {
                 throw JitnnException.wrap("running " + nodes.size() + " operators on " + (backend() == Backend.CPU ? "the CPU backend" : Devices.name()), e);
             }
+            // the run finished without error: this thread computed these outputs (Storage.isSyncedHere)
+            Thread self = Thread.currentThread();
+            for (Node n : nodes) {
+                for (Tensor o : n.outputs) {
+                    o.storage().syncedBy = self;
+                }
+            }
         }
         for (Tensor t : wanted) {
             ensureHost(t.storage());
+        }
+    }
+
+    /**
+     * Computes {@code t} and fetches it to the host, as {@link #sync}, but runs only the recorded
+     * operators it depends on: the others stay recorded. Run here, their outputs would stay in this
+     * plan's buffers, which the next execution of the same plan reuses before they are read.
+     * Everything runs when an operator writes a storage the trace already used, as the order matters then.
+     */
+    public static void syncApart(Tensor t) {
+        List<Node> nodes = new java.util.ArrayList<>(Trace.pending());
+        java.util.Set<Storage> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Node n : nodes) {
+            for (Tensor in : n.inputs) {
+                seen.add(in.storage());
+            }
+            for (Tensor o : n.outputs) {
+                if (o.storage().isPersistent() || !seen.add(o.storage())) {
+                    sync(t);
+                    return;
+                }
+            }
+        }
+        java.util.Set<Storage> needed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        needed.add(t.storage());
+        java.util.ArrayDeque<Node> run = new java.util.ArrayDeque<>();
+        java.util.ArrayDeque<Node> rest = new java.util.ArrayDeque<>();
+        java.util.Set<Storage> readLater = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        List<Tensor> wanted = new java.util.ArrayList<>(List.of(t));
+        for (int i = nodes.size() - 1; i >= 0; i--) {
+            Node n = nodes.get(i);
+            boolean runs = false;
+            for (Tensor o : n.outputs) {
+                runs |= needed.contains(o.storage());
+            }
+            (runs ? run : rest).addFirst(n);
+            for (Tensor in : n.inputs) {
+                (runs ? needed : readLater).add(in.storage());
+            }
+            if (runs) {
+                for (Tensor o : n.outputs) {
+                    if (readLater.contains(o.storage())) {
+                        wanted.add(o);
+                    }
+                }
+            }
+        }
+        if (rest.isEmpty() || CAPTURING.get()) {
+            sync(t);
+            return;
+        }
+        Trace.drain();
+        run.forEach(Trace::record);
+        try {
+            sync(wanted.toArray(new Tensor[0]));
+        } finally {
+            rest.forEach(Trace::record);
         }
     }
 
@@ -475,10 +544,10 @@ public final class Engine {
     /**
      * Host-device traffic of this JVM's plans so far: [fetches to the host, elements fetched,
      * re-uploads of persistent storages written by another plan, elements re-uploaded, input
-     * copies, elements copied].
+     * copies, elements copied, outputs copied to the host within a plan's execution, their elements].
      */
     public static long[] transferStats() {
-        return TornadoExecutor.isLoaded() ? Telemetry.transferStats() : new long[6];
+        return TornadoExecutor.isLoaded() ? Telemetry.transferStats() : new long[8];
     }
 
     /** Closes every cached compiled plan, first saving persistent storages to the host. */

@@ -9,7 +9,7 @@
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue.svg"></a>
   <a href="https://central.sonatype.com/artifact/ai.beestream/jitnn-bom"><img alt="Maven Central" src="https://img.shields.io/maven-central/v/ai.beestream/jitnn-bom?logo=apache-maven"></a>
   <img alt="Java 22+" src="https://img.shields.io/badge/java-22%2B-orange.svg">
-  <img alt="TornadoVM" src="https://img.shields.io/badge/TornadoVM-8.3.0-0B1F33.svg">
+  <img alt="TornadoVM" src="https://img.shields.io/badge/TornadoVM-8.3.1-0B1F33.svg">
   <a href="https://jitnn.beestream.ai/"><img alt="Javadoc" src="https://img.shields.io/badge/javadoc-public%20API-4c1.svg"></a>
   <a href="https://jitnn.readthedocs.io/en/latest/"><img alt="Docs" src="https://img.shields.io/badge/docs-readthedocs-blue"></a>
 </p>
@@ -88,7 +88,7 @@ Which module to depend on for what, and how to use a release from Maven or witho
 |---|---|---|
 | NVIDIA GPUs | CUDA (TornadoVM) | validated on Ampere and Blackwell (A10, A100, RTX 5070 Ti); vendor libraries: cuBLAS, cuDNN, cuFFT, cuSPARSE, CUTLASS, NCCL |
 | NVIDIA GPUs | OpenCL (TornadoVM) | validated (A100) |
-| AMD GPUs | HIP (TornadoVM) | validated (Radeon AI PRO R9700, RDNA4) for the core operators and the `jitnn-nn` device tests that need no staged data; FP16 products on WMMA matrix cores (validated on RDNA4, expected to work on RDNA3) |
+| AMD GPUs | HIP (TornadoVM) | validated (Radeon AI PRO R9700, RDNA4) for the core operators and the `jitnn-nn` device tests that need no staged data; FP16 and BF16 products and FP16 convolutions on WMMA matrix cores (validated on RDNA4, expected to work on RDNA3) |
 | Apple silicon | Metal (TornadoVM) | validated (M4 Pro) for the core, CNN and transformer operators; vendor library: MLX |
 | Apple silicon | OpenCL (TornadoVM) | validated (M4 Pro) for the core, CNN and transformer operators |
 | Other OpenCL GPUs | OpenCL (TornadoVM) | expected to work, not tested |
@@ -113,7 +113,7 @@ java -Djitnn.backend=reference -cp ... your.Main                               #
 
 ## Quick start
 
-You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.0, which jitNN runs on, comes from
+You need JDK 22 or newer and your GPU's driver (on NVIDIA, also the CUDA toolkit). TornadoVM 8.3.1, which jitNN runs on, comes from
 Maven Central like any library: there is no TornadoVM SDK to install. [INSTALL.md](docs/INSTALL.md)
 has the details.
 
@@ -283,7 +283,7 @@ all are JVM system properties (`-D...`) unless marked as an API call.
 
 | Option | What it does | Use it when |
 |---|---|---|
-| `-Djitnn.native=auto` | calls cuBLAS, cuDNN, cuFFT, cuSPARSE and CUTLASS on NVIDIA, MLX on Apple, for the operators they cover; anything missing falls back to jitNN's kernels ([NATIVE.md](docs/NATIVE.md)) | the libraries are installed: usually the largest single gain for convolutions, products and attention |
+| `-Djitnn.native=auto` | calls cuBLAS, cuDNN, cuFFT, cuSPARSE and CUTLASS on NVIDIA, hipBLAS, hipBLASLt and MIOpen on AMD, MLX on Apple, for the operators they cover; anything missing falls back to jitNN's kernels ([NATIVE.md](docs/NATIVE.md)) | the libraries are installed: usually the largest single gain for convolutions, products and attention |
 | `-Djitnn.native.tf32=true` | FP32 products in cuBLAS run on TF32 tensor cores; with `native=auto`, FP32 convolutions go to cuDNN only when this is on | training or inference that tolerates TF32's 10-bit mantissa, as PyTorch's convolutions do by default |
 | `Autocast.enable(DType.F16)` or `DType.BF16` (API) | products in half precision, everything else in FP32 | training on GPUs with tensor cores; pair FP16 with loss scaling (`GradScaler`) |
 | `Autocast.enableHalf()` (API) | FP16 end to end for inference | inference on tensor cores or Apple GPUs |

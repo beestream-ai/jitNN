@@ -132,10 +132,21 @@ final class PlanRunner {
     /**
      * A host copy into a plan's input buffer, made while the lock is released; without segments,
      * the upload of the plan's buffer {@code bytes} (a slot index) once the copies before it are made.
+     * With {@code upload}, straight to the device instead, except on the first execution, in which the
+     * plan uploads its buffer itself.
      */
-    private record Copy(MemorySegment from, MemorySegment to, long bytes) {
+    private record Copy(MemorySegment from, MemorySegment to, long bytes, CudaUpload.Target upload, Object array) {
+        Copy(MemorySegment from, MemorySegment to, long bytes) {
+            this(from, to, bytes, null, null);
+        }
+
         void run(CompiledTrace ct) {
-            if (from == null) {
+            if (upload != null && ct.executions > 0) {
+                if (!upload.upload(from, bytes)) {
+                    stage(from, to, bytes);
+                    ct.plan.transferToDevice(array);
+                }
+            } else if (from == null) {
                 ct.plan.transferToDevice(ct.arrays[(int) bytes]);
             } else {
                 stage(from, to, bytes);
@@ -174,14 +185,15 @@ final class PlanRunner {
                 transfers[4]++;
                 transfers[5] += s.numel;
                 TornadoNativeArray to = (TornadoNativeArray) ct.arrays[i];
+                CudaUpload.Target upload = ct.uploads == null ? null : ct.uploads[i];
                 // copied into the plan's buffer once the lock is released, just before the plan runs
                 if (s.array == null && s.heap != null) {
                     // a shared Java array (Tensor.wrap): one copy, straight into the plan's buffer
                     MemorySegment heap = s.heap instanceof float[] f ? MemorySegment.ofArray(f) : MemorySegment.ofArray((int[]) s.heap);
-                    copies.add(new Copy(heap, to.getSegment(), (long) s.numel * 4));
-                } else if (s.array != to) {
+                    copies.add(new Copy(heap, to.getSegment(), (long) s.numel * 4, upload, to));
+                } else if (s.array != to || upload != null) {
                     TornadoNativeArray own = (TornadoNativeArray) s.array;
-                    copies.add(new Copy(own.getSegment(), to.getSegment(), Math.min(own.getNumBytesOfSegment(), to.getNumBytesOfSegment())));
+                    copies.add(new Copy(own.getSegment(), to.getSegment(), Math.min(own.getNumBytesOfSegment(), to.getNumBytesOfSegment()), upload, to));
                 }
                 if (carried && ct.executions > 0) {
                     // a carried input is uploaded on the first execution only: another value is sent
@@ -203,6 +215,12 @@ final class PlanRunner {
                 }
             }
         }
+        // A fetch from this plan (another thread reading an output) finishes before the slots are
+        // rebound: a fetched output is then host-valid and detached below, before this execution
+        // reuses its buffer. The lock is held from here until the plan is marked busy.
+        while (ct.busy) {
+            WRITTEN.awaitUninterruptibly();
+        }
         for (int i = 0; i < slots.size(); i++) {
             if (ct.kinds[i] != CompiledTrace.INTERMEDIATE) {
                 continue;
@@ -213,12 +231,15 @@ final class PlanRunner {
                 if (previous.dropped) {
                     // released by the user: nothing to keep
                 } else if (previous.hostValid) {
-                    // Keep the host copy the user may still read: detach it from the plan's array,
-                    // into a pooled array that returns when the tensor is released or collected.
-                    TornadoNativeArray own = HostPool.take(previous.dtype, previous.numel);
-                    copy((TornadoNativeArray) previous.array, own);
-                    previous.array = own;
-                    previous.lease = HostPool.lease(previous, own);
+                    if (previous.array == ct.arrays[i]) {
+                        // Keep the host copy the user may still read: detach it from the plan's array,
+                        // into a pooled array that returns when the tensor is released or collected.
+                        TornadoNativeArray own = HostPool.take(previous.dtype, previous.numel);
+                        copy((TornadoNativeArray) previous.array, own);
+                        previous.array = own;
+                        previous.lease = HostPool.lease(previous, own);
+                    }
+                    // else detached when its execution ended (an output copied by the execution)
                 } else {
                     previous.stale = true;
                 }
@@ -243,10 +264,6 @@ final class PlanRunner {
             // (awaitWritten) instead of for the lock, which is released while TornadoVM runs the plan,
             // so plans on other devices (data-parallel ranks, whose collectives wait for each
             // other) run at the same time.
-            // a fetch from this plan (another thread reading an output) finishes first
-            while (ct.busy) {
-                WRITTEN.awaitUninterruptibly();
-            }
             ct.busy = true;
             if (writes) {
                 for (int i = 0; i < slots.size(); i++) {
@@ -329,7 +346,19 @@ final class PlanRunner {
             } else if (ct.kinds[i] == CompiledTrace.INTERMEDIATE) {
                 s.boundTrace = ct;
                 s.boundExec = ct.executions;
-                s.hostValid = false;
+                // copied to the host by the execution itself (PlanCompiler: requested outputs)
+                s.hostValid = ct.toHost != null && ct.toHost[i];
+                if (s.hostValid) {
+                    transfers[6]++;
+                    transfers[7] += s.numel;
+                    // Detached now, under the lock, before the output is returned: readers take its host
+                    // array without the lock (Tensor.toFloatArray), and another thread's replay of this plan
+                    // writes the plan's array during its execution, with the lock released.
+                    TornadoNativeArray own = HostPool.take(s.dtype, s.numel);
+                    copy((TornadoNativeArray) ct.arrays[i], own);
+                    s.array = own;
+                    s.lease = HostPool.lease(s, own);
+                }
                 // A recycled buffer holds a later tensor's data now.
                 s.stale = ct.recyclable != null && ct.recyclable[i];
             }
@@ -344,6 +373,9 @@ final class PlanRunner {
         }
         return null;
     }
+
+    /** Test hook: runs in {@link #fetch} without the lock, just before the copy to the host; null in use. */
+    static volatile Runnable FETCH_HOOK;
 
     /**
      * Brings the newest device contents of {@code s} to its host array. The copy runs without the
@@ -390,6 +422,10 @@ final class PlanRunner {
                     LOCK.unlock();
                 }
                 try {
+                    Runnable hook = FETCH_HOOK;
+                    if (hook != null) {
+                        hook.run();
+                    }
                     ct.last.transferToHost(to);
                 } finally {
                     for (int h = 0; h < holds; h++) {
@@ -400,6 +436,15 @@ final class PlanRunner {
                 }
                 if (s.version == version && s.writer == null && s.array == to && !s.hostValid) {
                     s.hostValid = true;
+                    if (!s.persistent && to == ct.arrays[indexOf(ct, s)]) {
+                        // Detached under the lock, as an output copied by its execution (execute): readers
+                        // take the host array without the lock, and another thread's replay of this plan
+                        // writes the plan's array (its execution, or its own fetch) with the lock released.
+                        TornadoNativeArray own = HostPool.take(s.dtype, s.numel);
+                        copy(to, own);
+                        s.array = own;
+                        s.lease = HostPool.lease(s, own);
+                    }
                     return;
                 }
                 if (s.hostValid) {
@@ -438,14 +483,26 @@ final class PlanRunner {
 
     /** Inputs from this size are copied into a plan's buffer by several threads. */
     static final long PARALLEL_COPY_BYTES = JitnnConfig.current().get(JitnnConfig.PARALLEL_COPY_BYTES);
+    /** The end of an upload smaller than this is copied by one thread. */
+    private static final long MIN_PARALLEL_CHUNK = 1L << 20;
     static final int COPY_THREADS = Math.min(8, Runtime.getRuntime().availableProcessors());
 
     /**
      * Copies an input into a plan's buffer. One thread copied ResNet-50's [128, 3, 224, 224] FP32
-     * image (77 MB) in 6.3 ms, 8% of the call; large inputs are split across the common pool.
+     * image (77 MB) in 6.3 ms, 8% of the call; large inputs are split across the common pool, which
+     * took as long as one thread at 1 MiB and 60% of its time at 2 MiB (128-core Arm server).
      */
     static void stage(MemorySegment from, MemorySegment to, long bytes) {
         if (bytes < PARALLEL_COPY_BYTES || COPY_THREADS < 2) {
+            MemorySegment.copy(from, 0, to, 0, bytes);
+            return;
+        }
+        copyParallel(from, to, bytes);
+    }
+
+    /** Copies {@code bytes} with up to {@link #COPY_THREADS} threads, whatever {@link #PARALLEL_COPY_BYTES} is. */
+    static void copyParallel(MemorySegment from, MemorySegment to, long bytes) {
+        if (bytes < MIN_PARALLEL_CHUNK || COPY_THREADS < 2) {
             MemorySegment.copy(from, 0, to, 0, bytes);
             return;
         }

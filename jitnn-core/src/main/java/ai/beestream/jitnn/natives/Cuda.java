@@ -242,8 +242,35 @@ final class Cuda {
     }
 
     /** Row softmax of x [rows, cols] (cuDNN's accurate mode). */
-    static void softmax(Emitter e, FloatArray x, FloatArray y, int rows, int cols) {
-        e.library(Lib.CUDNN, "softmax", (g, id) -> g.libraryTask(id, CuDnn::cudnnSoftmax, x, y, rows, cols));
+    static void softmax(Emitter e, String function, FloatArray x, FloatArray y, int rows, int cols) {
+        e.library(Lib.CUDNN, function, (g, id) -> g.libraryTask(id, CuDnn::cudnnSoftmax, x, y, rows, cols));
+    }
+
+    /**
+     * cuDNN's softmax on two rows of {@code cols}: every value -Float.MAX_VALUE (a fully masked row:
+     * 1 / cols each, as jitNN's kernel and the reference give), and -Float.MAX_VALUE but a 0 at the
+     * end (a partially masked row: 0 and 1). Null when both are right.
+     */
+    static String probeSoftmaxMasked(int cols) {
+        FloatArray x = new FloatArray(2 * cols);
+        x.init(-Float.MAX_VALUE);
+        x.set(2 * cols - 1, 0f);
+        FloatArray out = new FloatArray(2 * cols);
+        TaskGraph g = Native.probeGraph("SOFTMAX" + cols).transferToDevice(DataTransferMode.EVERY_EXECUTION, x).libraryTask("t", CuDnn::cudnnSoftmax, x, out, 2, cols)
+                .transferToHost(DataTransferMode.EVERY_EXECUTION, out);
+        Native.runProbe(g);
+        for (int c = 0; c < cols; c++) {
+            float full = out.get(c);
+            float partial = out.get(cols + c);
+            float want = c == cols - 1 ? 1f : 0f;
+            if (!(Math.abs(full - 1f / cols) <= 1e-6f)) {
+                return "a row of -Float.MAX_VALUE (width " + cols + ") gave " + full + " where 1/" + cols + " is " + (1f / cols);
+            }
+            if (!(Math.abs(partial - want) <= 1e-6f)) {
+                return "a row of -Float.MAX_VALUE but one 0 (width " + cols + ") gave " + partial + " at " + c + " where " + want + " is right";
+            }
+        }
+        return null;
     }
 
     /** Complex-to-complex FFT of {@code batch} rows of n interleaved complex values; inverse is unnormalised. */

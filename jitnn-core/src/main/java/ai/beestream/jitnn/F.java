@@ -206,11 +206,32 @@ public final class F {
         if (r == 2 && symmetric && uniform(stride) && uniform(before) && uniform(dilation) && weight.dim(2) == weight.dim(3)) {
             return conv2d(x, weight, bias, stride[0], before[0], dilation[0], groups);
         }
+        if (r == 2 && uniform(stride) && uniform(before) && uniform(after) && after[0] > before[0] && uniform(dilation) && weight.dim(2) == weight.dim(3) && !x.requiresGrad()
+                && !weight.requiresGrad() && (bias == null || !bias.requiresGrad())) {
+            // more padding after than before (TensorFlow's uneven SAME padding): the 2-D kernels
+            // padded before, reading zeros past the input's end, instead of a padded copy and im2col
+            int span = dilation[0] * (weight.dim(2) - 1) + 1;
+            int oh = (x.dim(2) + before[0] + after[0] - span) / stride[0] + 1;
+            int ow = (x.dim(3) + before[1] + after[1] - span) / stride[0] + 1;
+            if (oh >= 1 && ow >= 1) {
+                return Conv2d.apply(x, weight, bias, stride[0], before[0], dilation[0], groups, false, oh, ow);
+            }
+        }
         if (!symmetric) {
             x = pad(x, before, after, PadMode.CONSTANT, 0.0f);
             before = new int[r];
         }
         return convNd(x, weight, bias, stride, before, dilation, groups);
+    }
+
+    /** Whether every window of out windows per axis (stride, padding before) starts on or before the input's last element and ends on or after its first. */
+    private static boolean windowsTouchInput(int[] in, int[] out, int kernel, int stride, int before) {
+        for (int a = 0; a < in.length; a++) {
+            if (before >= kernel || (long) (out[a] - 1) * stride - before >= in[a]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean uniform(int[] v) {
@@ -257,6 +278,12 @@ public final class F {
             before[a] = pads[a];
             // the windows that ceil mode adds read past the end: padding nobody counts
             after[a] = Math.max(pads[r + a], (out[a] - 1) * stride[a] + span - in[a] - pads[a]);
+        }
+        if (mode == PoolMode.MAX && r == 2 && x.dtype() == DType.F32 && uniform(kernel) && uniform(stride) && uniform(dilation) && dilation[0] == 1 && uniform(before) && uniform(after)
+                && windowsTouchInput(in, out, kernel[0], stride[0], before[0])) {
+            // every window holds an input element (TensorFlow's SAME padding): the 2-D kernel skips
+            // the padding, as max over it with the lowest float does
+            return Pool2d.max(x, kernel[0], stride[0], before[0], out[0], out[1]);
         }
         float fill = mode == PoolMode.MAX ? -3.4028235e38f : 0.0f;
         Tensor planes = x.reshape(spatialOf(x, n * c));

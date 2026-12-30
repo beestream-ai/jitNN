@@ -158,6 +158,17 @@ class NativeAccelTest {
     void softmax() {
         same("softmax 64 x 1000", () -> Tensor.uniform(40, -4, 4, 64, 1000).softmax(), 1e-5, 1e-6);
         same("softmax 512 x 37", () -> Tensor.uniform(41, -4, 4, 512, 37).softmax(), 1e-5, 1e-6);
+        // fully masked rows (every value finfo.min: 1 / cols each) next to partially masked ones, at widths
+        // that are and are not powers of two (cuDNN 9.24 gave 1/8 for a fully masked row of 5)
+        for (int cols : new int[] { 5, 8, 37, 100 }) {
+            float[] x = new float[4 * cols];
+            java.util.Arrays.fill(x, -Float.MAX_VALUE);
+            for (int c = 0; c < cols; c += 2) {
+                x[2 * cols + c] = 0.1f * c;
+            }
+            x[4 * cols - 1] = 1f;
+            same("softmax, masked rows of " + cols, () -> Tensor.of(x, 4, cols).softmax(), 1e-5, 1e-6);
+        }
     }
 
     @Test
@@ -196,6 +207,28 @@ class NativeAccelTest {
                 1e-4, 1e-4);
         same("softmax without cuDNN", () -> Tensor.uniform(113, -4, 4, 64, 1000).softmax(), 1e-5, 1e-6);
         org.junit.jupiter.api.Assertions.assertNull(Native.emittedTasks().get(Native.Lib.CUDNN), "cuDNN tasks were compiled");
+    }
+
+    /**
+     * A batched product of one matrix (MLX's batched route takes only batch &gt; 1) runs, and leaves the
+     * library on: a later plain product still compiles to an MLX call.
+     */
+    @Test
+    void batchOfOneKeepsTheLibrary() {
+        Assumptions.assumeTrue(JitnnRuntime.onMetal(), "MLX runs on Metal");
+        Assumptions.assumeTrue(Native.use("gemm", Native.Lib.MLX), "MLX is not available");
+        same("batched, batch 1", () -> Tensor.uniform(120, -1, 1, 1, 6, 10).matmul(Tensor.uniform(121, -1, 1, 1, 10, 14)), 1e-5, 1e-5);
+        long before = Native.emittedTasks().getOrDefault(Native.Lib.MLX, 0L);
+        same("A B after batch 1", () -> Tensor.uniform(122, -1, 1, 74, 90).matmul(Tensor.uniform(123, -1, 1, 90, 58)), 1e-4, 1e-4);
+        assertTrue(Native.emittedTasks().getOrDefault(Native.Lib.MLX, 0L) > before, "the product after a batch of one compiled no MLX task");
+    }
+
+    /** A linear layer's bias must not call a function the library lacks: that turns its products off too. */
+    @Test
+    void linearLayersKeepTheLibrary() {
+        Assumptions.assumeTrue(Native.use("gemm", Native.Lib.CUBLAS), "no matrix library on this device");
+        linearLayers();
+        assertTrue(Native.use("gemm", Native.Lib.CUBLAS), "a linear layer turned the library's products off (see the [jitnn] native lines)");
     }
 
     @Test
