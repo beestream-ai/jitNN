@@ -69,10 +69,11 @@ public final class Golden {
         return cases;
     }
 
-    /** The goldens of goldens.py, then those of goldens_ops2.py (golden/ops2). */
+    /** The goldens of goldens.py, then those of goldens_ops2.py (golden/ops2) and goldens_grid_sample.py (golden/grid_sample). */
     private static List<Case> load() throws IOException {
         List<Case> all = new ArrayList<>(load("/golden/"));
         all.addAll(load("/golden/ops2/"));
+        all.addAll(load("/golden/grid_sample/"));
         return all;
     }
 
@@ -228,6 +229,7 @@ public final class Golden {
             case "conv_transpose2d" -> F.convTranspose2d(in[0], in[1], in[2], c.iattr(0), c.iattr(1), c.iattr(2), c.iattr(3), c.iattr(4));
             case "conv_transpose2d_nobias" -> F.convTranspose2d(in[0], in[1], null, c.iattr(0), c.iattr(1), c.iattr(2), c.iattr(3), c.iattr(4));
             case "upsample" -> c.iattr(0) == 0 ? F.upsampleNearest(in[0], c.fattr(2)) : F.upsampleBilinear(in[0], c.fattr(2), c.iattr(1) != 0);
+            case "grid_sample" -> F.gridSample(in[0], in[1], c.iattr(0) != 0, F.GridPadding.values()[c.iattr(1)], c.iattr(2) != 0);
             case "interpolate" -> F.interpolate(in[0], c.iattr(2), c.iattr(3), c.iattr(0) != 0, c.iattr(1) != 0);
             case "lstm" -> F.lstm(in[0], in[1], in[2], in[3], in[4], in[5], in[6])[0];
             case "gru" -> F.gru(in[0], in[1], in[2], in[3], in[4], in[5])[0];
@@ -482,7 +484,7 @@ public final class Golden {
     /** Tolerance class: exact-ish element-wise ops vs accumulating ones (reductions, GEMM, softmax). */
     public static double[] tolerance(Case c, boolean gradient) {
         boolean accumulates = switch (c.op()) {
-            case "sum", "mean", "sum_all", "mean_all", "matmul", "softmax", "log_softmax", "cross_entropy", "linear", "linear_relu", "linear_nobias", "conv2d", "conv2d_nobias", "batch_norm", "global_avg_pool", "avg_pool2d", "embedding", "layer_norm", "layer_norm_nobias", "rms_norm", "sdpa", "sdpa_mask", "mha", "mha_mask", "sdpa_bthd", "sdpa_bthd_mask", "matmul_half", "linear_half", "mse", "mse_sum", "bce", "bce_logits", "gaussian_kl", "conv_transpose2d", "conv_transpose2d_nobias", "upsample", "interpolate", "lstm", "gru", "prelu", "l1", "huber", "smooth_l1", "nll_mean", "hinge", "squared_hinge", "cosine_similarity", "cosine_proximity", "poisson_log", "poisson", "msle", "mape", "group_norm", "instance_norm", "lrn", "weight_norm", "conv1d", "conv3d", "avg_pool1d", "avg_pool3d", "adaptive_avg", "cumsum", "cumprod", "index_select", "scatter_add", "embedding_bag", "rnn_lstm", "rnn_gru", "triplet_margin", "contrastive", "cosine_embedding", "margin_ranking", "ctc", "sparsemax", "lu_factor", "solve_triangular", "solve", "inv", "det", "slogdet", "cholesky", "qr", "eigh", "svd", "fft", "ifft", "rfft", "irfft", "fft2", "rfft2", "stft", "istft", "spmm", "gcn", "negative_sampling", "glove_loss", "fp8_linear", "fp8_scaled_mm", "gguf_linear", "gguf_dequant", "prod", "norm", "lp_normalize", "fold", "scatter_nd" -> true;
+            case "sum", "mean", "sum_all", "mean_all", "matmul", "softmax", "log_softmax", "cross_entropy", "linear", "linear_relu", "linear_nobias", "conv2d", "conv2d_nobias", "batch_norm", "global_avg_pool", "avg_pool2d", "embedding", "layer_norm", "layer_norm_nobias", "rms_norm", "sdpa", "sdpa_mask", "mha", "mha_mask", "sdpa_bthd", "sdpa_bthd_mask", "matmul_half", "linear_half", "mse", "mse_sum", "bce", "bce_logits", "gaussian_kl", "conv_transpose2d", "conv_transpose2d_nobias", "upsample", "interpolate", "grid_sample", "lstm", "gru", "prelu", "l1", "huber", "smooth_l1", "nll_mean", "hinge", "squared_hinge", "cosine_similarity", "cosine_proximity", "poisson_log", "poisson", "msle", "mape", "group_norm", "instance_norm", "lrn", "weight_norm", "conv1d", "conv3d", "avg_pool1d", "avg_pool3d", "adaptive_avg", "cumsum", "cumprod", "index_select", "scatter_add", "embedding_bag", "rnn_lstm", "rnn_gru", "triplet_margin", "contrastive", "cosine_embedding", "margin_ranking", "ctc", "sparsemax", "lu_factor", "solve_triangular", "solve", "inv", "det", "slogdet", "cholesky", "qr", "eigh", "svd", "fft", "ifft", "rfft", "irfft", "fft2", "rfft2", "stft", "istft", "spmm", "gcn", "negative_sampling", "glove_loss", "fp8_linear", "fp8_scaled_mm", "gguf_linear", "gguf_dequant", "prod", "norm", "lp_normalize", "fold", "scatter_nd" -> true;
             default -> false;
         };
         double rtol = accumulates ? 1e-4 : 2e-6;

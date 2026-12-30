@@ -102,6 +102,8 @@ public abstract class Optimizer {
         for (Tensor p : params) {
             p.zeroGrad();
         }
+        // the end of a training step: an automatic flush of a long loop runs whole steps
+        ai.beestream.jitnn.JitnnRuntime.markStep();
     }
 
     /** The current learning rate. */

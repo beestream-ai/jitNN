@@ -269,6 +269,15 @@ model("avgpool3d_rect", [N("AveragePool", ["x"], ["y"], kernel_shape=[2, 2, 3], 
 model("conv_rect", [N("Conv", ["x", "w", "b"], ["y"], strides=[1, 2], pads=[1, 0, 2, 1], dilations=[2, 1])], [("x", rnd(2, 3, 9, 10))], ["y"],
       [("w", rnd(4, 3, 3, 2)), ("b", rnd(4))])
 
+# ---- sampling at a grid (appended, with its own random stream); opset 20 renamed bilinear to linear
+grids = np.random.default_rng(13)
+for name, op, attrs in [("grid_sample_default", 16, {}), ("grid_sample_linear_align", 20, dict(mode="linear", align_corners=1)),
+                        ("grid_sample_border", 16, dict(mode="bilinear", padding_mode="border")),
+                        ("grid_sample_reflection", 20, dict(mode="linear", padding_mode="reflection")),
+                        ("grid_sample_nearest", 16, dict(mode="nearest", padding_mode="zeros"))]:
+    model(name, [N("GridSample", ["x", "grid"], ["y"], **attrs)],
+          [("x", grids.uniform(-2, 2, size=(2, 3, 5, 7)).astype(np.float32)), ("grid", grids.uniform(-1.8, 1.8, size=(2, 4, 6, 2)).astype(np.float32))], ["y"], opset=op)
+
 QUANT = {c[0] for c in cases[QUANT_FROM:]}
 offset = 0
 with open(os.path.join(OUT, "manifest.txt"), "w") as man, open(os.path.join(OUT, "data.bin"), "wb") as data:
