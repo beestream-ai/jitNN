@@ -87,6 +87,9 @@ final class CompiledTrace {
     /** With kernel printing on: the operator listing printed before the kernels on the first run. */
     String printHeader;
 
+    /** Its first run records CUDA graphs. */
+    boolean cudaGraph;
+
     TornadoExecutionPlan plan;
     TornadoExecutionResult last;
     long executions;

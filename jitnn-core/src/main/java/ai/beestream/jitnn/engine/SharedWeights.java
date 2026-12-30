@@ -134,11 +134,13 @@ final class SharedWeights {
         }
 
         private void close() {
-            try {
-                plan.close();
-            } catch (TornadoExecutionPlanException | RuntimeException ignored) {
-                // nothing is lost: the weights are on the host or in the plan that wrote them
-            }
+            PlanCache.whenNothingRecords(() -> {
+                try {
+                    plan.close();
+                } catch (TornadoExecutionPlanException | RuntimeException ignored) {
+                    // nothing is lost: the weights are on the host or in the plan that wrote them
+                }
+            });
         }
     }
 

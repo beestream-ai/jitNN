@@ -729,15 +729,17 @@ public final class Tensor implements AutoCloseable {
         return out;
     }
 
-    /** Overwrites a persistent tensor's contents from the host (e.g. loading weights). */
+    /**
+     * Overwrites a persistent tensor's contents from the host (e.g. loading weights). Other threads
+     * may be running operators that read the tensor: this waits for them, and each run sees either the
+     * old contents or the new. Tensors overwritten one after the other do not change together: a run
+     * in between sees the new contents of some of them only.
+     */
     public void copyFrom(float[] values) {
         if (values.length != numel() || storage.dtype() != DType.F32) {
             throw new IllegalArgumentException("expected " + numel() + " floats");
         }
-        Engine.sync();
-        FloatArray a = (FloatArray) storage.host();
-        java.lang.foreign.MemorySegment.copy(values, 0, a.getSegment(), java.lang.foreign.ValueLayout.JAVA_FLOAT, 0, values.length);
-        storage.hostWritten();
+        storage.overwrite(a -> java.lang.foreign.MemorySegment.copy(values, 0, a.getSegment(), java.lang.foreign.ValueLayout.JAVA_FLOAT, 0, values.length));
     }
 
     // ---------------------------------------------------------------- element-wise

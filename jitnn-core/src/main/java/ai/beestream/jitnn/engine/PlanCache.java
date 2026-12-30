@@ -194,11 +194,13 @@ final class PlanCache {
 
     /** Releases a plan that failed before it ran (nothing of it is on the host to save). */
     static void closeQuietly(CompiledTrace ct) {
-        try {
-            ct.plan.close();
-        } catch (TornadoExecutionPlanException | RuntimeException ignored) {
-            // the plan is unusable either way
-        }
+        whenNothingRecords(() -> {
+            try {
+                free(ct);
+            } catch (RuntimeException ignored) {
+                // the plan is unusable either way
+            }
+        });
     }
 
     /**
@@ -254,12 +256,74 @@ final class PlanCache {
                 s.boundTrace = null;
             }
         }
+        whenNothingRecords(() -> free(ct));
+    }
+
+    /** Runs {@code free}, which releases device buffers: now, or when the last CUDA graph being recorded is complete. */
+    static void whenNothingRecords(Runnable free) {
+        if (CAPTURES.isEmpty()) {
+            free.run();
+        } else {
+            CLOSING.add(free);
+        }
+    }
+
+    private static void free(CompiledTrace ct) {
         try {
             ct.plan.close();
         } catch (TornadoExecutionPlanException e) {
             throw new ai.beestream.jitnn.JitnnException("closing plan " + ct.name + " failed", e);
         } finally {
             SharedWeights.detach(ct);
+        }
+    }
+
+    /**
+     * First runs in progress that record a CUDA graph, per device. Freeing a plan's buffers waits for
+     * all work of the device, which CUDA does not allow while a graph is recorded: the recording
+     * fails. What is closed meanwhile is in {@link #CLOSING}, freed once no graph is being recorded.
+     */
+    private static final Map<String, Integer> CAPTURES = new java.util.HashMap<>();
+    private static final List<Runnable> CLOSING = new ArrayList<>();
+
+    /** A plan's first run is about to record its CUDA graphs. Called with LOCK held. */
+    static void captureBegins() {
+        CAPTURES.merge(Devices.key(), 1, Integer::sum);
+    }
+
+    /** Ends {@link #captureBegins}: the last one frees the plans closed meanwhile. */
+    static void captureEnded() {
+        CAPTURES.computeIfPresent(Devices.key(), (k, n) -> n == 1 ? null : n - 1);
+        if (!CAPTURES.isEmpty()) {
+            return;
+        }
+        List<Runnable> closing = List.copyOf(CLOSING);
+        CLOSING.clear();
+        for (Runnable free : closing) {
+            try {
+                free.run();
+            } catch (RuntimeException e) {
+                // not a failure of the run that ends here; what the plan held was saved when it was closed
+                if (VERBOSE) {
+                    System.err.printf("[jitnn] %s%n", e.getMessage());
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether a run about to record waits until closed plans are freed, so that recordings that
+     * overlap without end do not keep their memory. Not while another device records: that run may be
+     * waiting for this one (collectives).
+     */
+    static boolean closingFirst() {
+        return !CLOSING.isEmpty() && CAPTURES.size() == 1 && CAPTURES.containsKey(Devices.key());
+    }
+
+    /** Waits until the plans closed so far are freed (after an out-of-memory error, before the retry). */
+    private static void awaitClosed() {
+        while (!CLOSING.isEmpty()) {
+            WRITTEN.awaitUninterruptibly();
         }
     }
 
@@ -332,6 +396,8 @@ final class PlanCache {
                 any = true;
             }
         }
+        any |= !CLOSING.isEmpty();
+        awaitClosed();
         return any;
     }
 
@@ -348,6 +414,7 @@ final class PlanCache {
             CACHE.clear();
             MEMOS.clear();
             memoCount = 0;
+            awaitClosed();
         } finally {
             LOCK.unlock();
         }

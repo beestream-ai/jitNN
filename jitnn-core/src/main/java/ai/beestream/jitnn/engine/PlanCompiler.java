@@ -447,6 +447,7 @@ final class PlanCompiler {
         }
         if (CUDA_GRAPH && Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA) {
             plan.withCUDAGraph();
+            ct.cudaGraph = true;
         }
         if (Engine.kernelSink() != null) {
             plan.withPrintKernel();

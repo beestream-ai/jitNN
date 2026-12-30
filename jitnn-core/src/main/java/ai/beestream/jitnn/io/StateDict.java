@@ -193,21 +193,20 @@ public final class StateDict {
      */
     public void copyInto(String name, Tensor target) {
         check(name, target);
-        // operators recorded so far may still read or write the target
-        Engine.sync();
-        Storage s = target.storage();
-        MemorySegment dst = s.host().getSegment();
         Tensor source = live.get(name);
-        if (source != null) {
-            MemorySegment.copy(bytes(source), 0, dst, 0, byteSize(target));
-        } else {
+        MemorySegment from = source == null ? null : bytes(source);
+        target.storage().overwrite(a -> {
+            MemorySegment dst = a.getSegment();
+            if (from != null) {
+                MemorySegment.copy(from, 0, dst, 0, byteSize(target));
+                return;
+            }
             try {
                 SafeTensors.read(file, entry(name), dst);
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-        }
-        s.hostWritten();
+        });
     }
 
     /** Throws unless tensor {@code name} can be copied into {@code target} (see {@link #copyInto}). */
