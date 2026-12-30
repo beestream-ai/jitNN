@@ -1342,6 +1342,25 @@ final class OnnxOps {
             }
             throw unsupported(n, "resize mode " + mode);
         });
+        HANDLERS.put("GridSample", (n, in) -> {
+            Tensor x = t(in, 0);
+            if (x.rank() != 4) {
+                throw unsupported(n, "sampling a non-4-D tensor");
+            }
+            // opset 20 renamed bilinear to linear
+            String mode = n.attrString("mode", "linear");
+            boolean bilinear = mode.equals("linear") || mode.equals("bilinear");
+            if (!bilinear && !mode.equals("nearest")) {
+                throw unsupported(n, "grid sample mode " + mode);
+            }
+            F.GridPadding padding = switch (n.attrString("padding_mode", "zeros")) {
+                case "zeros" -> F.GridPadding.ZEROS;
+                case "border" -> F.GridPadding.BORDER;
+                case "reflection" -> F.GridPadding.REFLECTION;
+                default -> throw unsupported(n, "grid sample padding " + n.attrString("padding_mode", ""));
+            };
+            return one(F.gridSample(x, t(in, 1), bilinear, padding, n.attrInt("align_corners", 0) != 0));
+        });
         HANDLERS.put("NonZero", (n, in) -> one(Value.of(t(in, 0).nonzero().transpose(0, 1), OnnxModel.INT64)));
     }
 

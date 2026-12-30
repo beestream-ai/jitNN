@@ -72,6 +72,7 @@ Modules: `Conv2d`, `BatchNorm2d`, `MaxPool2d`, `AvgPool2d`, `GlobalAvgPool2d`, `
 | MSE; binary cross-entropy on probabilities (logs clamped at -100, as PyTorch) and on logits; Gaussian KL | `binary` codes `BCE`, `BCE_LOGITS`; MSE and KL composed | `BCE_DX`, `BCE_DY`, `BCE_LOGITS_DX`: finite at p = 0 and 1 |
 | Transposed 2-D convolution: stride, padding, output padding, dilation, groups, bias | the convolution kernels: forward is `conv2dBackwardData` of the matching convolution | data gradient by `conv2dForward`, weight gradient by `conv2dBackwardWeight` |
 | Nearest and bilinear upsampling (align_corners either way), by scale or to a size | `ResizeKernels.forward` | `ResizeKernels.backward`, one thread per input pixel gathering the outputs that read it (deterministic) |
+| Grid sampling (`F.gridSample`, PyTorch's grid_sample): bilinear or nearest; zeros, border or reflection padding; align_corners either way | `GridSampleKernels.forward` | image: `backwardInput`, one thread per input element over the points of its image (deterministic, no atomics; H x W x points per channel); grid: `backwardGrid`, zero for nearest |
 | LSTM and GRU layers (PyTorch's equations and gate order), any number of layers, initial states | input projection for the whole sequence as one GEMM, then for LSTM up to 512 hidden units and 256 rows `RnnKernels.lstmFusedForward`, the whole sequence in one launch (a work-group per batch row, W_hh transposed once); otherwise `lstmStep`/`gruStep`, one kernel per timestep | `lstmFusedBackward` in one launch, or per timestep in reverse; dW_hh as one GEMM over the sequence |
 | Random fills seeded from a tensor | `RandomKernels.philoxSeeded` | |
 
@@ -280,6 +281,7 @@ its own protobuf reader and no third-party dependencies; external weight data ar
 | Products | `MatMul`, `Gemm`, `Einsum` (one or two operands, no ellipsis or diagonals) |
 | Convolution | `Conv` 1-D, 2-D and 3-D, grouped, sizes per axis, `ConvTranspose` (2-D, symmetric padding); asymmetric and `SAME` padding |
 | Pooling | `MaxPool`, `AveragePool`, `LpPool` (sizes per axis, asymmetric pads, dilation, ceil mode, padding excluded or counted), `GlobalAveragePool`, `GlobalMaxPool` |
+| Sampling | `GridSample` (4-D; linear or nearest; zeros, border or reflection padding) |
 | Normalisation | `BatchNormalization`, `LayerNormalization`, `InstanceNormalization`, `GroupNormalization`, `LRN`, `LpNormalization` |
 | Softmax and reductions | `Softmax`, `LogSoftmax`, `ReduceSum`/`Mean`/`Max`/`Min`/`Prod`/`SumSquare`/`L2`, `ArgMax`, `ArgMin`, `CumSum`, `TopK` |
 | Quantisation | `QuantizeLinear`, `DequantizeLinear`, `DynamicQuantizeLinear`, `MatMulInteger`, `ConvInteger`, `QLinearMatMul`, `QLinearConv` |

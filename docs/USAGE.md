@@ -113,7 +113,7 @@ grouped-query attention) and `Bert` (encoder with MLM head). Functional forms in
 
 `ConvTranspose2d(in, out, kernel, stride, padding, outputPadding, dilation, groups, bias, seed)`
 (PyTorch weight layout [in, out/groups, k, k]), `Upsample(scale, bilinear, alignCorners)`
-(`F.interpolate` resizes to a given size), `LeakyReLU(slope)`, `Sigmoid`, `Tanh`, and
+(`F.interpolate` resizes to a given size, `F.gridSample` samples at arbitrary positions), `LeakyReLU(slope)`, `Sigmoid`, `Tanh`, and
 `LSTM(input, hidden, layers, seed)` and `GRU(...)` (time-first [T, B, I]; `forward(x)` returns the
 sequence; `LSTM.forward(x, h0, c0, lengths)` and `GRU.forward(x, h0, lengths)` return an `Output`
 record with the sequence `y` and the final states `h` (and `c`), where null initial states are zeros

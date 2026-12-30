@@ -447,6 +447,33 @@ class OpsAccelTest {
         }
     }
 
+    /** Every mode and padding, more than one work-group, both gradients; and values far outside the image. */
+    @Test
+    void gridSample() {
+        for (F.GridPadding pad : F.GridPadding.values()) {
+            for (int k = 0; k < 4; k++) {
+                boolean bilinear = (k & 1) != 0;
+                boolean align = (k & 2) != 0;
+                String what = "grid sample " + pad + (bilinear ? " bilinear" : " nearest") + (align ? " align" : "");
+                Supplier<Tensor> x = () -> Tensor.uniform(61, -1, 1, 2, 5, 23, 31);
+                Supplier<Tensor> grid = () -> Tensor.uniform(62, -1.6f, 1.6f, 2, 19, 27, 2);
+                same(what, () -> F.gridSample(x.get(), grid.get(), bilinear, pad, align), 1e-5, 2e-5);
+                for (int wrt = 0; wrt < 2; wrt++) {
+                    int which = wrt;
+                    same(what + " gradient " + wrt, () -> {
+                        Tensor[] in = { x.get().requiresGrad(true), grid.get().requiresGrad(true) };
+                        F.gridSample(in[0], in[1], bilinear, pad, align).square().sum().backward();
+                        return in[which].grad();
+                    }, 1e-4, 1e-3);
+                }
+            }
+        }
+        for (F.GridPadding pad : new F.GridPadding[] { F.GridPadding.ZEROS, F.GridPadding.BORDER }) {
+            same("grid sample far outside " + pad, () -> F.gridSample(Tensor.uniform(63, -1, 1, 1, 1, 4, 4),
+                    Tensor.of(new float[] { 1e12f, 0, -1e12f, 0.2f, 0.1f, 3e12f, 0.3f, -3e12f }, 1, 1, 4, 2), true, pad, false));
+        }
+    }
+
     @Test
     void topkIndicesMatchReference() {
         Supplier<int[]> f = () -> Tensor.uniform(5, -1.0f, 1.0f, 3, 700).topk(10)[1].toIntArray();
