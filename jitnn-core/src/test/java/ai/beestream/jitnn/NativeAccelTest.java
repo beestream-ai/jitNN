@@ -223,6 +223,14 @@ class NativeAccelTest {
         assertTrue(Native.emittedTasks().getOrDefault(Native.Lib.MLX, 0L) > before, "the product after a batch of one compiled no MLX task");
     }
 
+    /** A linear layer's bias must not call a function the library lacks: that turns its products off too. */
+    @Test
+    void linearLayersKeepTheLibrary() {
+        Assumptions.assumeTrue(Native.use("gemm", Native.Lib.CUBLAS), "no matrix library on this device");
+        linearLayers();
+        assertTrue(Native.use("gemm", Native.Lib.CUBLAS), "a linear layer turned the library's products off (see the [jitnn] native lines)");
+    }
+
     @Test
     void librariesWereCalled() {
         matmuls();

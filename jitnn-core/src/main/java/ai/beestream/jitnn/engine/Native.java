@@ -40,10 +40,10 @@ public final class Native {
 
     /** The libraries jitNN can call. */
     public enum Lib {
-        /** NVIDIA cuBLAS (CUDA): matrix products. */
-        CUBLAS(TornadoVMBackendType.CUDA),
-        /** NVIDIA cuDNN (CUDA): convolutions, softmax and attention. */
-        CUDNN(TornadoVMBackendType.CUDA),
+        /** NVIDIA cuBLAS (CUDA), or AMD hipBLAS and hipBLASLt (HIP): matrix products. */
+        CUBLAS(TornadoVMBackendType.CUDA, true),
+        /** NVIDIA cuDNN (CUDA), or AMD MIOpen (HIP): convolutions, softmax and attention. */
+        CUDNN(TornadoVMBackendType.CUDA, true),
         /** NVIDIA cuFFT (CUDA): Fourier transforms. */
         CUFFT(TornadoVMBackendType.CUDA),
         /** NVIDIA cuSPARSE (CUDA): sparse products. */
@@ -57,8 +57,21 @@ public final class Native {
 
         final TornadoVMBackendType backend;
 
+        /** Whether TornadoVM runs this library's calls on AMD's counterpart under HIP. */
+        private final boolean hip;
+
         Lib(TornadoVMBackendType backend) {
+            this(backend, false);
+        }
+
+        Lib(TornadoVMBackendType backend, boolean hip) {
             this.backend = backend;
+            this.hip = hip;
+        }
+
+        /** Whether TornadoVM can call this library on {@code b} (HIP by name: TornadoVM before 8.2.0 has no constant for it). */
+        boolean runsOn(TornadoVMBackendType b) {
+            return b == backend || hip && b.name().equals("HIP");
         }
     }
 
@@ -129,7 +142,7 @@ public final class Native {
      * backend, not disabled, and available (probed once per device).
      */
     public static synchronized boolean use(String function, Lib lib) {
-        if (Engine.backend() != Backend.TORNADO || !WANTED.contains(lib) || DISABLED.contains(feature(lib, function)) || Devices.backend() != lib.backend) {
+        if (Engine.backend() != Backend.TORNADO || !WANTED.contains(lib) || DISABLED.contains(feature(lib, function)) || !lib.runsOn(Devices.backend())) {
             return false;
         }
         if (!use(lib)) {

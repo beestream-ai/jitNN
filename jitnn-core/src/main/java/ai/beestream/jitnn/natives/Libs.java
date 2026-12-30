@@ -212,7 +212,8 @@ public final class Libs {
         if (rest != 0 && !relu && !tanh && rest != GemmKernels.GELU) {
             return false;
         }
-        if (!Native.use("gemmBias", Lib.CUBLAS)) {
+        // TornadoVM's hipBLASLt binding has the FP16 epilogues only
+        if (e.isHip() || !Native.use("gemmBias", Lib.CUBLAS)) {
             return false;
         }
         Cuda.sgemmBias(e, a, b, c, bias, m, n, k, ta, tb, relu, tanh);
@@ -365,11 +366,12 @@ public final class Libs {
      * Whether FP32 convolutions (forward and backward) may go to cuDNN: always when cuDNN is named in
      * {@code -Djitnn.native}, but under {@code auto} only with TF32 on ({@code -Djitnn.native.tf32=true}).
      * In strict FP32 jitNN's convolution kernels beat cuDNN's (ResNet-50 on an A10: 174 vs 240 ms at
-     * batch 128, 52 vs 69 ms per training step).
+     * batch 128, 52 vs 69 ms per training step). They beat MIOpen's too, and AMD GPUs have no TF32, so on
+     * HIP only naming cuDNN counts.
      */
     private static boolean cudnnFp32Conv() {
         // the option, not Cuda.TF32: loading Cuda needs TornadoVM's CUDA libraries, absent on the CPU backend
-        return JitnnConfig.current().get(JitnnConfig.NATIVE_TF32) || !Native.auto();
+        return JitnnConfig.current().get(JitnnConfig.NATIVE_TF32) && !ai.beestream.jitnn.engine.Engine.onHip() || !Native.auto();
     }
 
     private static boolean convBackward(int n, int cin, int cout, int oh, int ow, int r, int dil, int groups) {

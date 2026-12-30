@@ -137,7 +137,7 @@ See [NATIVE.md](NATIVE.md) for what each library takes and how jitNN falls back 
 <!-- generated: NATIVE -->
 | Property | Default | Meaning |
 |---|---|---|
-| `jitnn.native` | `off` | vendor libraries in place of jitNN kernels: `auto` (every library available on the device) or a list of `cublas`, `cudnn`, `cufft`, `cusparse`, `cutlass`, `mlx`; anything missing falls back to jitNN kernels. Under `auto`, FP32 convolutions use cuDNN only with `jitnn.native.tf32=true`; naming `cudnn` uses it for them regardless |
+| `jitnn.native` | `off` | vendor libraries in place of jitNN kernels: `auto` (every library available on the device) or a list of `cublas`, `cudnn`, `cufft`, `cusparse`, `cutlass`, `mlx`; on AMD GPUs `cublas` is hipBLAS and hipBLASLt, `cudnn` is MIOpen; anything missing falls back to jitNN kernels. Under `auto`, FP32 convolutions use cuDNN only with `jitnn.native.tf32=true`; naming `cudnn` uses it for them regardless |
 | `jitnn.withNative` | `false` | `true` is the same as `jitnn.native=auto` |
 | `jitnn.tf32Attention` | `auto` | FP32 attention in inference on the FP16 tensor-core FlashAttention kernel (CUDA, compute capability 8.0+): q, k and v rounded to FP16 (TF32's 10-bit mantissa, a smaller range), softmax and sums in FP32; `auto` does so with `jitnn.native.tf32=true`, `on` always, `off` never (can change at run time) |
 | `jitnn.halfAttention` | `auto` | attention in FP16 inference (`Autocast.enableHalf`): `auto` uses cuDNN's fused attention, else CUTLASS's batched FP16 GEMMs when `jitnn.native` allows them, else the FP16 FlashAttention kernel; `cudnn`, `cutlass` or `flash` forces one |
