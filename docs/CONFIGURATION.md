@@ -176,7 +176,11 @@ except where the table says otherwise.
 |---|---|
 | a vendor library is enabled and takes the product | cuBLAS or MLX (see [NATIVE.md](NATIVE.md)) |
 | one row (M = 1, batch-one inference) and B stored [N, K] (a linear layer's weight) | `gemv`: one work-group of 64 threads per output, which stride over K and sum in local memory; the epilogue in the same kernel |
-| Metal, M and N multiples of 8, output at least 64x64 and K at least 16 | `gemmSimdgroup`: simdgroup 8x8 matrix units, 64x64 per 128 threads; the bias/ReLU epilogue is a second kernel |
+| Metal, output smaller than 64x64 or K below 16 | `gemm`: 16x16 tiles, one output per thread |
+| Metal, M and N multiples of 8 and at least 24, output of at least 96 blocks of 64x64 (64 blocks when M or N is below 32) | `gemmSimdgroup`: simdgroup 8x8 matrix units, 64x64 per 128 threads; the bias/ReLU epilogue is a second kernel |
+| Metal, M or N below 32 | `gemm`: 16x16 tiles, one output per thread |
+| Metal, output of fewer than 32 blocks of 64x64 and K at least 128 | `gemm64SplitK`: K split into slices, summed in order with the epilogue |
+| Metal, otherwise | `gemm64pd`: 64x64 per 256 threads, padded local memory, next tile prefetched into registers |
 | output at least 64x64 but too few 64x64 tiles to fill the GPU | `gemm64SplitK`: K split into slices (up to `jitnn.splitK.groups` work-groups, at least 64 of K each), summed in order with the epilogue |
 | the device's tuning table has an entry for the shape, or for its class (ceiling log2 of M, N and K, and the transposes) | that variant |
 | output at least 64x64 and K at least 16 | `gemm64pd`: 64x64 per 256 threads, padded local memory, next tile prefetched into registers |
