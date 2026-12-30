@@ -58,7 +58,8 @@ with `-Djitnn.docs.write=true` to rewrite them).
 | `jitnn.dynamicShapes` | `true` | share kernels across array sizes (TornadoVM `withDynamicShapes()`), so a new batch or sequence size reuses compiled kernels |
 | `jitnn.graph.maxTasks` | `40`; `240` on CUDA with CUDA graphs | tasks per TornadoVM task graph; longer traces become a chain of graphs, each its own CUDA graph launch and wait (a graph holds at most 256 tasks) |
 | `jitnn.hostPool.bytes` | `268435456` (256 MiB) | host arrays kept for reuse: outputs that outlive their plan's next run are copied into one, returned on `Tensor.release` or collection |
-| `jitnn.parallelCopyBytes` | `33554432` (32 MiB) | host inputs at least this large are copied into a plan's buffers by up to eight threads |
+| `jitnn.parallelCopyBytes` | `2097152` (2 MiB) | host inputs at least this large are copied into a plan's buffers by up to eight threads |
+| `jitnn.overlapUploadBytes` | `4194304` (4 MiB) | on CUDA, host inputs at least this large are uploaded in chunks, each copied while the GPU fetches the one before; `0` turns this off, which can give more throughput when several threads keep the GPU busy |
 | `jitnn.reuseBuffers` | `true` | reuse dead backward-pass and inference buffers inside a compiled step |
 | `jitnn.reuseBuffers.exact` | `auto` | reuse only dead buffers of exactly the same size, so vendor-library operands need no copies: `auto` (on Metal with MLX), `true`, `false` |
 | `jitnn.verbose` | `false` | log every compiled plan (device, nodes, tasks, build time) and the vendor libraries found |

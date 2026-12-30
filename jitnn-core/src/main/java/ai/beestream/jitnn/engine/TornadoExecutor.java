@@ -101,6 +101,8 @@ final class TornadoExecutor {
     static final String EXACT_REUSE = JitnnConfig.current().get(JitnnConfig.REUSE_BUFFERS_EXACT);
     /** On CUDA, capture each plan as a CUDA graph and replay it (default on). */
     static final boolean CUDA_GRAPH = JitnnConfig.current().get(JitnnConfig.CUDA_GRAPH);
+    /** Inputs from this size are uploaded by {@link CudaUpload} on CUDA; 0: none. */
+    static final long OVERLAP_UPLOAD_BYTES = JitnnConfig.current().get(JitnnConfig.OVERLAP_UPLOAD_BYTES);
     /**
      * Ask TornadoVM to share kernels across array sizes (default on): a new batch or sequence size
      * then reuses the kernels compiled for earlier sizes instead of compiling every one again.

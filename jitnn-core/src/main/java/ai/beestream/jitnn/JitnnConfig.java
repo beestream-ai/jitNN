@@ -328,7 +328,10 @@ public final class JitnnConfig {
     public static final Option<Long> HOST_POOL_BYTES = longValue("jitnn.hostPool.bytes", 256L << 20, RUNTIME, "`268435456` (256 MiB)", "host arrays kept for reuse: outputs that outlive their plan's next run are copied into one, returned on `Tensor.release` or collection");
 
     /** {@code jitnn.parallelCopyBytes}. */
-    public static final Option<Long> PARALLEL_COPY_BYTES = longValue("jitnn.parallelCopyBytes", 32L << 20, RUNTIME, "`33554432` (32 MiB)", "host inputs at least this large are copied into a plan's buffers by up to eight threads");
+    public static final Option<Long> PARALLEL_COPY_BYTES = longValue("jitnn.parallelCopyBytes", 2L << 20, RUNTIME, "`2097152` (2 MiB)", "host inputs at least this large are copied into a plan's buffers by up to eight threads");
+
+    /** {@code jitnn.overlapUploadBytes}. */
+    public static final Option<Long> OVERLAP_UPLOAD_BYTES = longValue("jitnn.overlapUploadBytes", 4L << 20, RUNTIME, "`4194304` (4 MiB)", "on CUDA, host inputs at least this large are uploaded in chunks, each copied while the GPU fetches the one before; `0` turns this off, which can give more throughput when several threads keep the GPU busy");
 
     /** {@code jitnn.reuseBuffers}. */
     public static final Option<Boolean> REUSE_BUFFERS = bool("jitnn.reuseBuffers", true, RUNTIME, "`true`", "reuse dead backward-pass and inference buffers inside a compiled step");

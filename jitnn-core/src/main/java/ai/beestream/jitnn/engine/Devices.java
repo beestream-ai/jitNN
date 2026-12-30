@@ -127,6 +127,19 @@ final class Devices {
         return BACKENDS.computeIfAbsent(key(), k -> device().getTornadoVMBackend());
     }
 
+    private static final java.util.Map<String, Boolean> UPLOADS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Whether {@link CudaUpload} can upload inputs to the device plans run on. */
+    static boolean uploads() {
+        return backend() == TornadoVMBackendType.CUDA && UPLOADS.computeIfAbsent(key(), k -> {
+            try {
+                return uk.ac.manchester.tornado.runtime.library.LibraryRegistry.isSupported(CudaUpload.LIBRARY, device());
+            } catch (LinkageError e) {
+                return false;
+            }
+        });
+    }
+
     private static final java.util.Map<String, Long> LOCAL_MEMORY = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Bytes of local (shared, threadgroup) memory a work-group may use on the device plans run on. */
