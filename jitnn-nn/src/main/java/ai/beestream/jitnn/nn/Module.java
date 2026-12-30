@@ -84,6 +84,8 @@ public abstract class Module implements AutoCloseable {
         for (Tensor p : parameters()) {
             p.zeroGrad();
         }
+        // the end of a training step: an automatic flush of a long loop runs whole steps
+        ai.beestream.jitnn.JitnnRuntime.markStep();
     }
 
     /**
