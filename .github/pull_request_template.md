@@ -70,6 +70,13 @@ Mark the OS where this PR was tested.
 
 Give the commands, models or data needed to test the patch.
 
+#### AI-generated contributions
+
+Declare whether AI was used to generate any part of this PR (code, tests, documentation). Mark one.
+
+- [ ] AI was used.
+- [ ] AI was not used.
+
 #### Checklist
 
 - [ ] The PR targets the `develop` branch.
