@@ -155,6 +155,16 @@ final class PlanRunner {
     }
 
     static void execute(CompiledTrace ct, List<Storage> slots) {
+        ct.starting = true;
+        try {
+            executeStarted(ct, slots);
+        } finally {
+            ct.starting = false;
+            WRITTEN.signalAll();
+        }
+    }
+
+    private static void executeStarted(CompiledTrace ct, List<Storage> slots) {
         LAST.set(new java.lang.ref.WeakReference<>(ct));
         List<Copy> copies = new java.util.ArrayList<>();
         // persistent storages another thread's plan is writing are read or written only after it
@@ -204,7 +214,7 @@ final class PlanRunner {
         }
         for (int i = 0; i < slots.size(); i++) {
             Storage s = slots.get(i);
-            if (ct.kinds[i] == CompiledTrace.PERSISTENT && !s.validOn.contains(ct)) {
+            if (ct.kinds[i] == CompiledTrace.PERSISTENT && !s.validOn.contains(ct) && !SharedWeights.shared(ct, i)) {
                 if (!s.hostValid) {
                     fetch(s);
                 }
@@ -218,8 +228,11 @@ final class PlanRunner {
         // A fetch from this plan (another thread reading an output) finishes before the slots are
         // rebound: a fetched output is then host-valid and detached below, before this execution
         // reuses its buffer. The lock is held from here until the plan is marked busy.
-        while (ct.busy) {
-            WRITTEN.awaitUninterruptibly();
+        // Shared weights are brought up to date last, so that no other plan changes them in between.
+        while (!SharedWeights.refresh(ct, slots) || ct.busy) {
+            if (ct.busy) {
+                WRITTEN.awaitUninterruptibly();
+            }
         }
         for (int i = 0; i < slots.size(); i++) {
             if (ct.kinds[i] != CompiledTrace.INTERMEDIATE) {

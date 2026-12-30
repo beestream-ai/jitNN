@@ -31,6 +31,18 @@ final class CompiledTrace {
     boolean closed;
     /** Being run by a thread that released the executor's lock: not closed, evicted or reused meanwhile. */
     volatile boolean busy;
+    /** Picked by a thread that is preparing or running it, perhaps waiting with the lock released: not closed or evicted meanwhile. */
+    boolean starting;
+    /** {@link PlanCache#close} has released it ({@link #closed} alone: only taken out of the indexes). */
+    boolean released;
+    /** Per slot, the plan whose device copy of a weight this plan reads (null: its own); null when there is none ({@link SharedWeights}). */
+    CompiledTrace[] sharedFrom;
+    /** The plans that read this plan's device copies of weights: closed before it. */
+    final java.util.List<CompiledTrace> readers = new java.util.ArrayList<>();
+    /** Compilations in progress of plans that will read this plan's device copies. */
+    int holds;
+    /** The task graph that holds each device copy other plans may read (by array). */
+    java.util.Map<Object, uk.ac.manchester.tornado.api.ImmutableTaskGraph> graphOf = java.util.Map.of();
     /** The vendor libraries its library tasks call (none for a plan of jitNN kernels only). */
     java.util.Set<String> libraries = java.util.Set.of();
     /** Kernel tasks, library-call tasks, and the bytes its operators read and write at least ({@link TornadoExecutor#tensorBytes}). */

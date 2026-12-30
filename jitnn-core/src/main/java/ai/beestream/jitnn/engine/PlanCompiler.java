@@ -155,11 +155,16 @@ final class PlanCompiler {
     }
 
     static CompiledTrace compile(String key, TraceLayout l, int[] carry) {
-        return compile(key, l.nodes(), l.slots(), l.slotOf(), l.kinds(), l.written(), l.recyclable(), l.lastUse(), l.unread(), carry, l.wanted());
+        return compile(key, l, carry, null);
+    }
+
+    /** With {@code sharedFrom}, the slots it names a plan for read that plan's device copy ({@link SharedWeights}). */
+    static CompiledTrace compile(String key, TraceLayout l, int[] carry, CompiledTrace[] sharedFrom) {
+        return compile(key, l.nodes(), l.slots(), l.slotOf(), l.kinds(), l.written(), l.recyclable(), l.lastUse(), l.unread(), carry, l.wanted(), sharedFrom);
     }
 
     static CompiledTrace compile(String key, List<Node> nodes, List<Storage> slots, IdentityHashMap<Storage, Integer> slotOf, int[] kinds, boolean[] written, boolean[] recyclable,
-            int[] lastUse, Set<Storage> unread, int[] carry, Set<Storage> wanted) {
+            int[] lastUse, Set<Storage> unread, int[] carry, Set<Storage> wanted, CompiledTrace[] sharedFrom) {
         long t0 = System.nanoTime();
         String name = "jitnn" + GRAPHS.incrementAndGet();
         Object[] arrays = new Object[slots.size()];
@@ -271,6 +276,16 @@ final class PlanCompiler {
             }
         }
 
+        // Weights read from another plan's device copy, with the task graph that holds it.
+        IdentityHashMap<Object, uk.ac.manchester.tornado.api.ImmutableTaskGraph> shared = new IdentityHashMap<>();
+        if (sharedFrom != null) {
+            for (int i = 0; i < slots.size(); i++) {
+                if (sharedFrom[i] != null) {
+                    shared.put(arrays[i], sharedFrom[i].graphOf.get(arrays[i]));
+                }
+            }
+        }
+
         IdentityHashMap<Object, String> owner = new IdentityHashMap<>();
         List<TaskGraph> graphs = new ArrayList<>();
         boolean[] toHost = null;
@@ -287,8 +302,13 @@ final class PlanCompiler {
             List<Object> uploaded = new ArrayList<>();
             List<Object> keep = new ArrayList<>();
             java.util.Map<String, List<Object>> consumed = new LinkedHashMap<>();
+            java.util.Map<uk.ac.manchester.tornado.api.ImmutableTaskGraph, Set<Object>> borrowed = new IdentityHashMap<>();
             for (int ni = ranges.get(gi)[0]; ni < ranges.get(gi)[1]; ni++) {
                 for (Object a : e.uses.get(ni)) {
+                    if (shared.containsKey(a)) {
+                        borrowed.computeIfAbsent(shared.get(a), g -> Collections.newSetFromMap(new IdentityHashMap<>())).add(a);
+                        continue;
+                    }
                     String o = owner.get(a);
                     if (o == null) {
                         owner.put(a, gname);
@@ -320,6 +340,9 @@ final class PlanCompiler {
             }
             for (var c : consumed.entrySet()) {
                 graph.consumeFromDevice(c.getKey(), c.getValue().toArray());
+            }
+            for (var b : borrowed.entrySet()) {
+                graph.consumeFromDevice(b.getKey(), b.getValue().toArray());
             }
             GraphFill fill = new GraphFill(CUDA_GRAPH);
             while (specIndex < e.tasks.size() && e.tasks.get(specIndex).node() < ranges.get(gi)[1]) {
@@ -402,13 +425,22 @@ final class PlanCompiler {
         ct.intermediateBytes = freshBytes;
         ct.heldBytes = freshBytes;
         for (int i = 0; i < slots.size(); i++) {
-            if (kinds[i] != CompiledTrace.INTERMEDIATE) {
+            if (kinds[i] != CompiledTrace.INTERMEDIATE && !shared.containsKey(arrays[i])) {
                 ct.heldBytes += ((TornadoNativeArray) arrays[i]).getNumBytesOfSegment();
             }
         }
         uk.ac.manchester.tornado.api.ImmutableTaskGraph[] snapshots = new uk.ac.manchester.tornado.api.ImmutableTaskGraph[graphs.size()];
         for (int i = 0; i < snapshots.length; i++) {
             snapshots[i] = graphs.get(i).snapshot();
+        }
+        ct.graphOf = new IdentityHashMap<>();
+        for (int i = 0; i < slots.size(); i++) {
+            String holder = kinds[i] == CompiledTrace.PERSISTENT && !written[i] ? owner.get(arrays[i]) : null;
+            for (int g = 0; holder != null && g < snapshots.length; g++) {
+                if (graphs.get(g).getTaskGraphName().equals(holder)) {
+                    ct.graphOf.put(arrays[i], snapshots[g]);
+                }
+            }
         }
         TornadoExecutionPlan plan = new TornadoExecutionPlan(snapshots);
         if (e.tasks.stream().anyMatch(t -> t.grid() != null)) {

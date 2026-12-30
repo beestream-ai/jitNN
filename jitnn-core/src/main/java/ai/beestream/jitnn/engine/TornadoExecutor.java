@@ -137,7 +137,7 @@ final class TornadoExecutor {
 
     /**
      * Concurrent executions ({@code -Djitnn.concurrency}, default 1): threads are spread over this
-     * many slots, each with its own compiled plans (and device buffers, weights included), so up
+     * many slots, each with its own compiled plans and device buffers ({@link SharedWeights}: but one copy of the weights), so up
      * to this many threads run plans on the device at once. Threads of the same slot and device take
      * turns; threads on different devices (data-parallel ranks) do not wait for each other.
      */
@@ -160,6 +160,7 @@ final class TornadoExecutor {
                 if (sg != null) {
                     Arrays.fill(sg.locals, null);
                 }
+                SharedWeights.traceDone();
                 LOCK.unlock();
             }
         } finally {
@@ -184,16 +185,30 @@ final class TornadoExecutor {
                 layout.slots().get(i).allocate();
             }
         }
-        int holds = LOCK.getHoldCount();
-        for (int h = 0; h < holds; h++) {
-            LOCK.unlock();
-        }
-        try {
-            return compile(k, layout, carry);
-        } finally {
+        while (true) {
+            // a plan that carries values replaces one that may own the weights and is closed next: it takes copies of its own
+            SharedWeights.Claim claim = carry == null ? SharedWeights.claim(layout) : null;
+            CompiledTrace ct = null;
+            boolean usable = true;
+            int holds = LOCK.getHoldCount();
             for (int h = 0; h < holds; h++) {
-                LOCK.lock();
+                LOCK.unlock();
             }
+            try {
+                ct = compile(k, layout, carry, claim == null ? null : claim.from);
+            } finally {
+                for (int h = 0; h < holds; h++) {
+                    LOCK.lock();
+                }
+                if (claim != null) {
+                    usable = SharedWeights.compiled(claim, ct);
+                }
+            }
+            if (usable) {
+                return ct;
+            }
+            // a plan whose weights it was to read was closed meanwhile
+            closeQuietly(ct);
         }
     }
 
