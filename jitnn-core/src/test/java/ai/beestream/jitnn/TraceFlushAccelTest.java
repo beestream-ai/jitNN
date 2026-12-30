@@ -33,6 +33,11 @@ class TraceFlushAccelTest {
         TraceFlushTest.trainWithoutReading(backend(), false);
     }
 
+    @Test
+    void deviceRunsTwoBackwardPassesPerStep() {
+        TraceFlushTest.twoBackwardPassesPerStep(backend());
+    }
+
     private static Backend backend() {
         return "cpu".equals(System.getProperty("jitnn.test.backend")) ? Backend.CPU : Backend.TORNADO;
     }

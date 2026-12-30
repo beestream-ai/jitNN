@@ -255,14 +255,22 @@ public final class Engine {
             return;
         }
         java.util.Set<Storage> later = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-        List<Node> pending = Trace.pending();
-        for (Node n : pending.subList(mark, pending.size())) {
+        int sinceMark = Trace.steps()[1];
+        List<Node> pending = Trace.drain();
+        List<Node> prefix = pending.subList(0, mark);
+        List<Node> rest = pending.subList(mark, pending.size());
+        for (Node n : rest) {
             for (Tensor t : n.inputs) {
                 later.add(t.storage());
             }
         }
-        List<Node> prefix = Trace.drainPrefix(mark);
-        run(prefix, scalars(prefix, later));
+        // The operators after the mark are held back until the run is over: a value the run needs on the
+        // host is fetched by ensureHost, which runs whatever is pending first.
+        try {
+            run(prefix, scalars(prefix, later));
+        } finally {
+            Trace.restore(rest, sinceMark, sinceMark, -1);
+        }
     }
 
     /** The one-element non-persistent outputs of {@code nodes}, and those in {@code alsoWanted}. */
@@ -339,6 +347,8 @@ public final class Engine {
         java.util.ArrayDeque<Node> rest = new java.util.ArrayDeque<>();
         java.util.Set<Storage> readLater = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
         List<Tensor> wanted = new java.util.ArrayList<>(List.of(t));
+        int[] steps = Trace.steps();
+        int mark = steps[2] < 0 ? -1 : 0;
         for (int i = nodes.size() - 1; i >= 0; i--) {
             Node n = nodes.get(i);
             boolean runs = false;
@@ -346,6 +356,9 @@ public final class Engine {
                 runs |= needed.contains(o.storage());
             }
             (runs ? run : rest).addFirst(n);
+            if (!runs && i < steps[2]) {
+                mark++;
+            }
             for (Tensor in : n.inputs) {
                 (runs ? needed : readLater).add(in.storage());
             }
@@ -366,7 +379,8 @@ public final class Engine {
         try {
             sync(wanted.toArray(new Tensor[0]));
         } finally {
-            rest.forEach(Trace::record);
+            // the backward passes and the step mark still count, or a long loop would never be flushed
+            Trace.restore(new java.util.ArrayList<>(rest), steps[0], steps[1], mark);
         }
     }
 

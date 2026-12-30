@@ -49,24 +49,21 @@ final class Trace {
         return nodes;
     }
 
+    /** The step counters, for {@link #restore}: backward passes since the last sync, those since the mark, and the mark. */
+    static int[] steps() {
+        return STEPS.get().clone();
+    }
+
     /**
-     * Takes the first {@code n} pending operators out, leaving the rest pending; for a step mark,
-     * so the backward passes recorded since the mark stay counted.
+     * Records {@code nodes} again after a run of the operators they were pending with, and sets the step
+     * counters {@link #drain} cleared.
      */
-    static List<Node> drainPrefix(int n) {
-        List<Node> nodes = PENDING.get();
-        List<Node> prefix = new ArrayList<>(nodes.subList(0, n));
-        List<Node> rest = new ArrayList<>(nodes.subList(n, nodes.size()));
-        PENDING.set(rest);
-        long b = 0;
-        for (Node node : rest) {
-            b += outputBytes(node);
-        }
-        BYTES.get()[0] = b;
+    static void restore(List<Node> nodes, int backward, int sinceMark, int mark) {
+        nodes.forEach(Trace::record);
         int[] st = STEPS.get();
-        st[0] = st[1];
-        st[2] = -1;
-        return prefix;
+        st[0] = backward;
+        st[1] = sinceMark;
+        st[2] = mark;
     }
 
     /** Counts a finished backward pass; returns how many this thread has recorded since the last sync. */

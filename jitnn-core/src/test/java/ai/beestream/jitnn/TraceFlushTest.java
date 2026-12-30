@@ -61,6 +61,11 @@ class TraceFlushTest {
     }
 
     @Test
+    void cpuRunsTwoBackwardPassesPerStep() {
+        twoBackwardPassesPerStep(Backend.CPU);
+    }
+
+    @Test
     void aLoopThatReadsEveryStepIsNotFlushed() {
         withLimit(1, () -> JitnnRuntime.with(Backend.CPU, () -> {
             Tensor w = Tensor.parameter(Tensor.of(new float[N], N));
@@ -144,6 +149,45 @@ class TraceFlushTest {
             }
             return null;
         }));
+    }
+
+    /**
+     * A GAN-style loop on {@code backend}: two backward passes and two step marks per step, the second
+     * pass reading a value of the first part. Flushed after every second pass, it gives the losses and
+     * gradients of the same loop without flushes.
+     */
+    static void twoBackwardPassesPerStep(Backend backend) {
+        float[][] expected = new float[1][];
+        withLimit(0, () -> expected[0] = JitnnRuntime.with(backend, TraceFlushTest::twoPlayerLosses));
+        withLimit(0, () -> {
+            JitnnConfig.change(JitnnConfig.TRACE_FLUSH_BYTES, 1024L);
+            float[] flushed = JitnnRuntime.with(backend, TraceFlushTest::twoPlayerLosses);
+            for (int i = 0; i < flushed.length; i++) {
+                assertEquals(expected[0][i], flushed[i], 1e-4 * (1 + Math.abs(expected[0][i])), "loss " + i);
+            }
+        });
+    }
+
+    private static float[] twoPlayerLosses() {
+        int n = 64;
+        int steps = 6;
+        Tensor g = Tensor.parameter(Tensor.uniform(1, -1, 1, n, n));
+        Tensor d = Tensor.parameter(Tensor.uniform(2, -1, 1, n, n));
+        float[] losses = new float[2 * steps];
+        for (int s = 0; s < steps; s++) {
+            Tensor fake = Tensor.uniform(3 + s, -1, 1, n, n).matmul(g);
+            Tensor dl = fake.detach().matmul(d).mean();
+            dl.backward();
+            d.zeroGrad();
+            JitnnRuntime.markStep();
+            Tensor gl = fake.matmul(d).mean();
+            gl.backward();
+            g.zeroGrad();
+            JitnnRuntime.markStep();
+            losses[2 * s] = dl.item();
+            losses[2 * s + 1] = gl.item();
+        }
+        return losses;
     }
 
     static float[] x(int step) {
