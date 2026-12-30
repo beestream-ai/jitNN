@@ -283,7 +283,7 @@ its own protobuf reader and no third-party dependencies; external weight data ar
 | Normalisation | `BatchNormalization`, `LayerNormalization`, `InstanceNormalization`, `GroupNormalization`, `LRN`, `LpNormalization` |
 | Softmax and reductions | `Softmax`, `LogSoftmax`, `ReduceSum`/`Mean`/`Max`/`Min`/`Prod`/`SumSquare`/`L2`, `ArgMax`, `ArgMin`, `CumSum`, `TopK` |
 | Quantisation | `QuantizeLinear`, `DequantizeLinear`, `DynamicQuantizeLinear`, `MatMulInteger`, `ConvInteger`, `QLinearMatMul`, `QLinearConv` |
-| Shapes and indexing | `Reshape`, `Transpose`, `Squeeze`, `Unsqueeze`, `Flatten`, `Concat`, `Split`, `Slice`, `Gather`, `GatherND` (first axis), `ScatterND`, `Expand`, `Tile`, `Cast`, `Range`, `ConstantOfShape`, `EyeLike`, `Shape`, `Size`, `Pad`, `Resize`, `DepthToSpace`, `SpaceToDepth`, `Col2Im`, `NonZero`, `Identity`, `Dropout` |
+| Shapes and indexing | `Reshape`, `Transpose`, `Squeeze`, `Unsqueeze`, `Flatten`, `Concat`, `Split`, `Slice`, `Gather`, `GatherElements`, `GatherND` (first axis), `ScatterND`, `Expand`, `Tile`, `Cast`, `Range`, `ConstantOfShape`, `EyeLike`, `Shape`, `Size`, `Pad`, `Resize`, `DepthToSpace`, `SpaceToDepth`, `Col2Im`, `NonZero`, `Identity`, `Dropout` |
 
 Integer shape arithmetic (`Shape` -> `Gather` -> `Concat` -> `Reshape`) is folded on the host.
 Unsupported operators are reported by name at load. Integer tensors become INT32 on the device,
