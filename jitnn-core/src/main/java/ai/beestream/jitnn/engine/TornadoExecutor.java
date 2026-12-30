@@ -160,7 +160,6 @@ final class TornadoExecutor {
                 if (sg != null) {
                     Arrays.fill(sg.locals, null);
                 }
-                SharedWeights.traceDone();
                 LOCK.unlock();
             }
         } finally {
@@ -185,30 +184,20 @@ final class TornadoExecutor {
                 layout.slots().get(i).allocate();
             }
         }
-        while (true) {
-            // a plan that carries values replaces one that may own the weights and is closed next: it takes copies of its own
-            SharedWeights.Claim claim = carry == null ? SharedWeights.claim(layout) : null;
-            CompiledTrace ct = null;
-            boolean usable = true;
-            int holds = LOCK.getHoldCount();
+        SharedWeights.Holder[] sharedFrom = SharedWeights.claim(layout);
+        CompiledTrace ct = null;
+        int holds = LOCK.getHoldCount();
+        for (int h = 0; h < holds; h++) {
+            LOCK.unlock();
+        }
+        try {
+            ct = compile(k, layout, carry, sharedFrom);
+            return ct;
+        } finally {
             for (int h = 0; h < holds; h++) {
-                LOCK.unlock();
+                LOCK.lock();
             }
-            try {
-                ct = compile(k, layout, carry, claim == null ? null : claim.from);
-            } finally {
-                for (int h = 0; h < holds; h++) {
-                    LOCK.lock();
-                }
-                if (claim != null) {
-                    usable = SharedWeights.compiled(claim, ct);
-                }
-            }
-            if (usable) {
-                return ct;
-            }
-            // a plan whose weights it was to read was closed meanwhile
-            closeQuietly(ct);
+            SharedWeights.compiled(sharedFrom, ct);
         }
     }
 

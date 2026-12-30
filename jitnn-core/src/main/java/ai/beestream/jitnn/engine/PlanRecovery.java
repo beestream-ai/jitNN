@@ -54,14 +54,12 @@ final class PlanRecovery {
      * outputs) is saved to the host when TornadoVM still can, and no storage refers to it after.
      */
     static void closeFailed(CompiledTrace ct) {
-        // no new plan reads its weights from here on; those that do finish their run first
-        forget(ct);
-        SharedWeights.awaitReaders(ct);
         try {
             close(ct);
         } catch (RuntimeException e) {
             forget(ct);
             closeQuietly(ct);
+            SharedWeights.detach(ct);
             for (Storage s : ct.bound) {
                 if (s != null) {
                     s.validOn.remove(ct);
@@ -72,7 +70,6 @@ final class PlanRecovery {
                 }
             }
         }
-        dropReleased();
     }
 
     /** Executes a plan just compiled for a retry; if it fails as well it is closed and the error stands. */

@@ -33,16 +33,8 @@ final class CompiledTrace {
     volatile boolean busy;
     /** Picked by a thread that is preparing or running it, perhaps waiting with the lock released: not closed or evicted meanwhile. */
     boolean starting;
-    /** {@link PlanCache#close} has released it ({@link #closed} alone: only taken out of the indexes). */
-    boolean released;
-    /** Per slot, the plan whose device copy of a weight this plan reads (null: its own); null when there is none ({@link SharedWeights}). */
-    CompiledTrace[] sharedFrom;
-    /** The plans that read this plan's device copies of weights: closed before it. */
-    final java.util.List<CompiledTrace> readers = new java.util.ArrayList<>();
-    /** Compilations in progress of plans that will read this plan's device copies. */
-    int holds;
-    /** The task graph that holds each device copy other plans may read (by array). */
-    java.util.Map<Object, uk.ac.manchester.tornado.api.ImmutableTaskGraph> graphOf = java.util.Map.of();
+    /** Per slot, the holder whose device copy of a weight this plan reads (null: its own); null when there is none ({@link SharedWeights}). */
+    SharedWeights.Holder[] sharedFrom;
     /** The vendor libraries its library tasks call (none for a plan of jitNN kernels only). */
     java.util.Set<String> libraries = java.util.Set.of();
     /** Kernel tasks, library-call tasks, and the bytes its operators read and write at least ({@link TornadoExecutor#tensorBytes}). */
@@ -64,7 +56,7 @@ final class CompiledTrace {
     /** Per slot: an intermediate whose buffer is reused inside the trace (stale after execution). */
     boolean[] recyclable;
     long intermediateBytes;
-    /** Bytes of the plan's buffers: its intermediates, its inputs and its copies of persistent storages. */
+    /** Bytes of the plan's buffers: its intermediates, its inputs and the persistent storages it uses, shared or not. */
     long heldBytes;
     /** The arrays some task of the plan reads or writes (identity): only these have device copies. */
     java.util.Set<Object> deviceArrays;
@@ -108,5 +100,10 @@ final class CompiledTrace {
         this.written = written;
         this.bound = bound;
         this.tasks = tasks;
+    }
+
+    /** Whether no thread is running this plan or about to: it can be closed. */
+    boolean idle() {
+        return !busy && !starting;
     }
 }

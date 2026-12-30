@@ -49,6 +49,7 @@ public final class CudaUpload implements TornadoLibraryProvider {
 
     static final String LIBRARY = "jitnn/upload";
     private static final String FUNCTION = "address";
+    private static final String HOLD = "hold";
 
     /** Four slots of 2 MiB: on an A100 (PCIe 4.0), smaller or fewer slots left the GPU waiting for the copy. */
     private static final long SLOT_BYTES = 2L << 20;
@@ -165,6 +166,13 @@ public final class CudaUpload implements TornadoLibraryProvider {
                 .withAccess(new uk.ac.manchester.tornado.api.common.Access[] { uk.ac.manchester.tornado.api.common.Access.READ_ONLY }).withTuning(target);
     }
 
+    /** A task that does nothing but use {@code arrays}, so that its plan has them on the device ({@link SharedWeights}). */
+    static LibraryTaskDescriptor hold(Object[] arrays) {
+        var access = new uk.ac.manchester.tornado.api.common.Access[arrays.length];
+        java.util.Arrays.fill(access, uk.ac.manchester.tornado.api.common.Access.READ_ONLY);
+        return new LibraryTaskDescriptor().withLibrary(LIBRARY).withFunction(HOLD).withParameters(arrays).withAccess(access);
+    }
+
     @Override
     public String libraryName() {
         return LIBRARY;
@@ -183,6 +191,9 @@ public final class CudaUpload implements TornadoLibraryProvider {
 
     @Override
     public void dispatch(String functionName, LibraryInvocation invocation) {
+        if (functionName.equals(HOLD)) {
+            return;
+        }
         ((Target) invocation.getTuning()).place = new Target.Place(invocation.getDevicePointer(0), invocation.getDevice(), invocation.getExecutionPlanId());
     }
 

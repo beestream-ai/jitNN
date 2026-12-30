@@ -15,28 +15,37 @@
  */
 package ai.beestream.jitnn.engine;
 
+import static ai.beestream.jitnn.engine.PlanCompiler.GRAPHS;
 import static ai.beestream.jitnn.engine.PlanRunner.awaitWritten;
 import static ai.beestream.jitnn.engine.PlanRunner.fetch;
 import static ai.beestream.jitnn.engine.Telemetry.transfers;
-import static ai.beestream.jitnn.engine.TornadoExecutor.LOCK;
 import static ai.beestream.jitnn.engine.TornadoExecutor.SLOTS;
 import static ai.beestream.jitnn.engine.TornadoExecutor.WRITTEN;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
+import java.util.Map;
+import java.util.Set;
 
 import ai.beestream.jitnn.JitnnConfig;
+import uk.ac.manchester.tornado.api.ImmutableTaskGraph;
+import uk.ac.manchester.tornado.api.TaskGraph;
+import uk.ac.manchester.tornado.api.TornadoExecutionPlan;
+import uk.ac.manchester.tornado.api.enums.DataTransferMode;
 import uk.ac.manchester.tornado.api.enums.TornadoVMBackendType;
+import uk.ac.manchester.tornado.api.exceptions.TornadoExecutionPlanException;
+import uk.ac.manchester.tornado.api.exceptions.TornadoOutOfMemoryException;
 
 /**
  * One device copy of the weights for the plans of all concurrency slots.
  *
- * <p>The first plan that reads a persistent storage on a device owns the device copy; plans compiled
- * later that only read the storage use the owner's buffer. A plan that writes the storage (training)
- * keeps a copy of its own. The owner stays open while other plans read its buffers, and new contents
- * are uploaded into a shared buffer only while none of its plans is running.
+ * <p>The device copies belong to a {@link Holder}, a TornadoVM plan that only uploads weights, and the
+ * plans that read a weight without writing it use the holder's buffer. A plan that writes the weight
+ * (training) keeps a copy of its own. A holder is closed after the last plan that reads from it, and
+ * new contents are uploaded into it only while none of those plans is running.
  *
  * <p>Everything here is called with {@code LOCK} held.
  */
@@ -44,209 +53,230 @@ final class SharedWeights {
 
     private static final boolean ENABLED = SLOTS > 1 && JitnnConfig.current().get(JitnnConfig.SHARE_WEIGHTS);
 
-    /** How long a plan waits for another thread to compile and first run the plan that owns a buffer, before it takes copies of its own. */
-    private static final long WAIT_NANOS = TimeUnit.SECONDS.toNanos(60);
+    /** Weights per task of a holder's graph. */
+    private static final int TASK_WEIGHTS = 64;
 
     private SharedWeights() {
     }
 
-    /** The device copy of one storage on one device; its plan is null while the owning thread compiles it. */
-    static final class Copy {
-        private CompiledTrace plan;
+    /**
+     * Device copies of some weights. No request runs this plan: a plan that reads another's buffers
+     * waits at the start of every run for that plan's run to end (TornadoVM takes the lock it runs
+     * under), so readers of a plan that served requests would keep losing their turn to it.
+     */
+    static final class Holder {
+        private final String device;
+        final ImmutableTaskGraph graph;
+        private final TornadoExecutionPlan plan;
+        /** The storage each device copy is of, by host array. */
+        private final Map<Object, Storage> weights = new IdentityHashMap<>();
+        /** The storages whose current contents are on the device. */
+        private final Set<Storage> valid = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final List<CompiledTrace> readers = new ArrayList<>();
+        /** Compilations in progress of plans that will read from it. */
+        private int holds;
 
-        /** The owner's buffer holds the weights only once the owner has run. */
-        private boolean ready() {
-            return plan != null && plan.executions > 0;
+        private Holder(String device, List<Storage> storages) {
+            this.device = device;
+            String name = "jitnn" + GRAPHS.incrementAndGet();
+            Devices.pin(name);
+            TaskGraph g = new TaskGraph(name);
+            Object[] arrays = storages.stream().map(s -> (Object) s.array).toArray();
+            g.transferToDevice(DataTransferMode.FIRST_EXECUTION, arrays);
+            for (int from = 0; from < arrays.length; from += TASK_WEIGHTS) {
+                Object[] some = java.util.Arrays.copyOfRange(arrays, from, Math.min(from + TASK_WEIGHTS, arrays.length));
+                g.libraryTask("hold" + from / TASK_WEIGHTS, a -> CudaUpload.hold(some), some[0]);
+            }
+            g.persistOnDevice(arrays);
+            graph = g.snapshot();
+            plan = new TornadoExecutionPlan(graph);
+            Devices.apply(plan);
+            try {
+                plan.execute();
+            } catch (RuntimeException e) {
+                close();
+                throw e;
+            }
+            for (Storage s : storages) {
+                weights.put(s.array, s);
+                s.planBound = true;
+                if (s.hostValid && s.writer == null) {
+                    valid.add(s);
+                }
+                own(s);
+            }
+        }
+
+        private void own(Storage s) {
+            if (s.deviceCopies == null) {
+                s.deviceCopies = new HashMap<>();
+            }
+            s.deviceCopies.put(device, this);
+        }
+
+        private boolean idle() {
+            return holds == 0 && readers.stream().allMatch(CompiledTrace::idle);
+        }
+
+        private void closeUnused() {
+            if (holds == 0 && readers.isEmpty()) {
+                weights.values().forEach(s -> {
+                    if (s.deviceCopies != null) {
+                        s.deviceCopies.remove(device, this);
+                    }
+                });
+                close();
+            }
+        }
+
+        private void close() {
+            try {
+                plan.close();
+            } catch (TornadoExecutionPlanException | RuntimeException ignored) {
+                // nothing is lost: the weights are on the host or in the plan that wrote them
+            }
         }
     }
-
-    /** What the plan being compiled for one trace takes from other plans, and what it will own. */
-    static final class Claim {
-        private final String device = Devices.key();
-        /** Per slot, the plan whose buffer the new plan reads (null: its own). */
-        final CompiledTrace[] from;
-        private final List<Storage> owned = new ArrayList<>();
-        private final List<Copy> copies = new ArrayList<>();
-
-        private Claim(int slots) {
-            from = new CompiledTrace[slots];
-        }
-    }
-
-    /** The claims this thread made in the trace it is running. */
-    private static final ThreadLocal<List<Claim>> CLAIMS = ThreadLocal.withInitial(ArrayList::new);
 
     /**
-     * Finds the buffers a plan for {@code layout} can read and claims those no plan has yet; null when
-     * weights are not shared. Waits (releasing the lock) for owners that have not run yet, and claims
-     * nothing until then, so two threads never wait for each other.
+     * Per slot of a plan about to be compiled for {@code layout}, the holder it reads the weight from
+     * (null: a copy of its own); null when nothing is shared. Weights no holder has yet are uploaded.
+     * {@link #compiled} must follow.
      */
-    static Claim claim(TraceLayout layout) {
+    static Holder[] claim(TraceLayout layout) {
         if (!ENABLED || Devices.backend() != TornadoVMBackendType.CUDA) {
             return null;
         }
-        Claim claim = new Claim(layout.slots().size());
-        long left = WAIT_NANOS;
-        while (pending(layout, claim.device)) {
-            if (left <= 0) {
-                return null;
+        String device = Devices.key();
+        try {
+            hold(layout, device);
+        } catch (TornadoOutOfMemoryException oom) {
+            // as when a plan runs out of memory: this device's other plans are closed first
+            if (!PlanCache.evictAllExcept(null)) {
+                throw oom;
             }
-            try {
-                left = WRITTEN.awaitNanos(left);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return null;
-            }
+            hold(layout, device);
         }
-        for (int i = 0; i < claim.from.length; i++) {
-            if (!readOnly(layout.kinds(), layout.written(), i)) {
-                continue;
-            }
-            Storage s = layout.slots().get(i);
-            Copy copy = copy(s, claim.device);
-            if (copy == null) {
-                copy = new Copy();
-                if (s.deviceCopies == null) {
-                    s.deviceCopies = new HashMap<>();
-                }
-                s.deviceCopies.put(claim.device, copy);
-                claim.owned.add(s);
-                claim.copies.add(copy);
-            } else if (copy.plan.graphOf.containsKey(s.array)) {
-                claim.from[i] = copy.plan;
-                copy.plan.holds++;
-            }
-        }
-        CLAIMS.get().add(claim);
-        return claim;
-    }
-
-    private static boolean pending(TraceLayout layout, String device) {
-        for (int i = 0; i < layout.kinds().length; i++) {
+        Holder[] from = new Holder[layout.slots().size()];
+        for (int i = 0; i < from.length; i++) {
             if (readOnly(layout.kinds(), layout.written(), i)) {
-                Copy copy = copy(layout.slots().get(i), device);
-                if (copy != null && !copy.ready()) {
-                    return true;
-                }
+                from[i] = holder(layout.slots().get(i), device);
+                from[i].holds++;
             }
         }
-        return false;
+        return from;
     }
 
-    /** The copy of {@code s} on {@code device}; null when there is none or its plan was closed. */
-    private static Copy copy(Storage s, String device) {
-        Copy copy = s.deviceCopies == null ? null : s.deviceCopies.get(device);
-        return copy == null || copy.plan != null && copy.plan.closed ? null : copy;
+    private static void hold(TraceLayout layout, String device) {
+        List<Storage> missing = new ArrayList<>();
+        for (int i = 0; i < layout.slots().size(); i++) {
+            if (readOnly(layout.kinds(), layout.written(), i) && holder(layout.slots().get(i), device) == null) {
+                missing.add(layout.slots().get(i));
+            }
+        }
+        if (!missing.isEmpty()) {
+            new Holder(device, missing);
+        }
+    }
+
+    /** What holds the device copy of {@code s} on {@code device}; null when nothing does. */
+    private static Holder holder(Storage s, String device) {
+        Holder h = s.deviceCopies == null ? null : s.deviceCopies.get(device);
+        return h != null && h.weights.get(s.array) == s ? h : null;
     }
 
     private static boolean readOnly(int[] kinds, boolean[] written, int i) {
         return kinds[i] == CompiledTrace.PERSISTENT && !written[i];
     }
 
-    /**
-     * Ends the compilation of a claim's plan ({@code ct}; null when it failed). False when a plan it
-     * reads from was closed meanwhile: {@code ct} must not run.
-     */
-    static boolean compiled(Claim claim, CompiledTrace ct) {
-        boolean usable = ct != null;
-        for (CompiledTrace owner : claim.from) {
-            if (owner != null) {
-                owner.holds--;
-                usable &= !owner.closed;
-            }
-        }
-        if (usable) {
-            for (Copy copy : claim.copies) {
-                copy.plan = ct;
-            }
-            for (CompiledTrace owner : claim.from) {
-                if (owner != null) {
-                    ct.sharedFrom = claim.from;
-                    if (!owner.readers.contains(ct)) {
-                        owner.readers.add(ct);
-                    }
-                }
-            }
-        } else {
-            abandon(claim);
-        }
-        WRITTEN.signalAll();
-        return usable;
-    }
-
-    /** Ends the trace this thread ran: claims whose plan never ran are given up, and waiting threads go on. */
-    static void traceDone() {
-        if (!ENABLED) {
+    /** Ends the compilation that {@link #claim} began; {@code ct} is the plan, null when it failed. */
+    static void compiled(Holder[] from, CompiledTrace ct) {
+        if (from == null) {
             return;
         }
-        List<Claim> claims = CLAIMS.get();
-        if (!claims.isEmpty()) {
-            claims.forEach(SharedWeights::abandon);
-            claims.clear();
-            WRITTEN.signalAll();
-        }
-    }
-
-    private static void abandon(Claim claim) {
-        for (int i = 0; i < claim.owned.size(); i++) {
-            if (!claim.copies.get(i).ready()) {
-                claim.owned.get(i).deviceCopies.remove(claim.device, claim.copies.get(i));
+        for (Holder h : from) {
+            if (h != null) {
+                h.holds--;
+                if (ct != null && !h.readers.contains(ct)) {
+                    h.readers.add(ct);
+                }
             }
         }
+        if (ct != null) {
+            ct.sharedFrom = from;
+        } else {
+            closeUnused(from);
+        }
+        WRITTEN.signalAll();
     }
 
-    /** The slot of {@code owner} whose buffer is {@code array}. */
-    private static int slotOf(CompiledTrace owner, Object array) {
-        for (int i = 0; i < owner.arrays.length; i++) {
-            if (owner.arrays[i] == array && readOnly(owner.kinds, owner.written, i)) {
-                return i;
+    /** Each holder in {@code from} that no plan reads is closed. */
+    private static void closeUnused(Holder[] from) {
+        Set<Holder> holders = Collections.newSetFromMap(new IdentityHashMap<>());
+        Collections.addAll(holders, from);
+        holders.remove(null);
+        holders.forEach(Holder::closeUnused);
+    }
+
+    /** {@code ct} was closed: it reads from no holder any more. */
+    static void detach(CompiledTrace ct) {
+        Holder[] from = ct.sharedFrom;
+        if (from == null) {
+            return;
+        }
+        ct.sharedFrom = null;
+        for (Holder h : from) {
+            if (h != null) {
+                h.readers.remove(ct);
             }
         }
-        throw new IllegalStateException("plan " + owner.name + " does not hold the weights read from it");
+        closeUnused(from);
+    }
+
+    /** Whether slot {@code i} of {@code ct} is read from a holder. */
+    static boolean shared(CompiledTrace ct, int i) {
+        return ct.sharedFrom != null && ct.sharedFrom[i] != null;
     }
 
     /**
      * Whether slot {@code i} of {@code ct}, bound to a released storage, can take {@code s} instead
-     * ({@link PlanCache#reuse}): if the buffer is shared, no plan may be running on it or need it for a storage still in use.
+     * ({@link PlanCache#reuse}): a shared buffer can when it has {@code s} already, or when its storage
+     * was released and no plan is running on it.
      */
     static boolean rebindable(CompiledTrace ct, int i, Storage s) {
-        Copy copy = ENABLED ? copy(s, Devices.key()) : null;
-        CompiledTrace owner = ct.sharedFrom == null || ct.sharedFrom[i] == null ? ct : ct.sharedFrom[i];
-        if (copy != null && copy.plan != owner) {
-            // another plan has, or is being compiled to have, the device copy
+        if (!shared(ct, i)) {
+            return true;
+        }
+        Holder h = ct.sharedFrom[i];
+        Holder other = holder(s, h.device);
+        if (other != null && other != h) {
             return false;
         }
-        if (owner == ct) {
-            return idle(ct);
-        }
-        Storage held = owner.bound[slotOf(owner, ct.arrays[i])];
-        return held == s || held.released && idle(owner);
+        Storage held = h.weights.get(ct.arrays[i]);
+        return held == s || held.released && h.idle();
     }
 
-    /** Slot {@code i} of {@code ct} took {@code s}: so does the plan that owns the buffer, and later plans read it there. */
+    /** Slot {@code i} of {@code ct} took {@code s}: so does the buffer it reads, for later plans too. */
     static void rebound(CompiledTrace ct, int i, Storage s) {
-        if (!ENABLED || Devices.backend() != TornadoVMBackendType.CUDA || !readOnly(ct.kinds, ct.written, i)) {
+        if (!shared(ct, i)) {
             return;
         }
-        CompiledTrace owner = ct.sharedFrom == null || ct.sharedFrom[i] == null ? ct : ct.sharedFrom[i];
-        int slot = slotOf(owner, ct.arrays[i]);
-        if (owner.bound[slot] != s) {
-            owner.bound[slot].validOn.remove(owner);
-            owner.bound[slot] = s;
-        }
-        if (copy(s, Devices.key()) == null && owner.graphOf.containsKey(s.array)) {
-            Copy copy = new Copy();
-            copy.plan = owner;
-            if (s.deviceCopies == null) {
-                s.deviceCopies = new HashMap<>();
+        Holder h = ct.sharedFrom[i];
+        Storage held = h.weights.put(ct.arrays[i], s);
+        if (held != s) {
+            h.valid.remove(held);
+            if (held.deviceCopies != null) {
+                held.deviceCopies.remove(h.device, h);
             }
-            s.deviceCopies.put(Devices.key(), copy);
+            h.own(s);
         }
     }
 
-    /** Whether other plans may use the buffer of slot {@code i} of {@code ct}, or it is another plan's. */
-    static boolean shared(CompiledTrace ct, int i) {
-        return ct.sharedFrom != null && ct.sharedFrom[i] != null || !ct.readers.isEmpty() && readOnly(ct.kinds, ct.written, i);
+    /** The contents of {@code s} changed: what is on the device is old. */
+    static void changed(Storage s) {
+        if (s.deviceCopies != null) {
+            s.deviceCopies.values().forEach(h -> h.valid.remove(s));
+        }
     }
 
     /**
@@ -254,31 +284,24 @@ final class SharedWeights {
      * released to wait, so that something may have changed: call it again.
      */
     static boolean refresh(CompiledTrace ct, List<Storage> slots) {
-        if (ct.sharedFrom == null && ct.readers.isEmpty()) {
+        if (ct.sharedFrom == null) {
             return true;
         }
         for (int i = 0; i < slots.size(); i++) {
-            if (!shared(ct, i)) {
+            Holder h = ct.sharedFrom[i];
+            if (h == null) {
                 continue;
             }
             Storage s = slots.get(i);
-            CompiledTrace owner = ct.sharedFrom != null && ct.sharedFrom[i] != null ? ct.sharedFrom[i] : ct;
-            if (owner.closed) {
-                throw new IllegalStateException("plan " + owner.name + ", whose weights " + ct.name + " reads, was closed");
-            }
-            if (s.writer != null && s.writer != ct) {
+            if (s.writer != null) {
                 awaitWritten(s, ct);
                 return false;
             }
-            if (s.validOn.contains(ct)) {
-                continue;
-            }
-            if (s.validOn.contains(owner)) {
-                s.validOn.add(ct);
+            if (h.valid.contains(s)) {
                 continue;
             }
             // new contents: no plan may be reading the buffer while they are uploaded
-            if (owner != ct && owner.busy || owner.readers.stream().anyMatch(r -> r != ct && r.busy)) {
+            if (h.readers.stream().anyMatch(r -> r.busy)) {
                 WRITTEN.awaitUninterruptibly();
                 return false;
             }
@@ -288,39 +311,9 @@ final class SharedWeights {
             }
             transfers[2]++;
             transfers[3] += s.numel;
-            owner.plan.transferToDevice(s.array);
-            s.validOn.add(owner);
-            for (CompiledTrace r : owner.readers) {
-                for (int j = 0; j < r.bound.length; j++) {
-                    if (r.bound[j] == s && r.sharedFrom[j] == owner) {
-                        s.validOn.add(r);
-                    }
-                }
-            }
+            h.plan.transferToDevice(s.array);
+            h.valid.add(s);
         }
         return true;
-    }
-
-    /** Whether {@code ct} and every plan reading its buffers can be closed now. */
-    static boolean idle(CompiledTrace ct) {
-        return !ct.busy && !ct.starting && ct.holds == 0 && ct.readers.stream().allMatch(SharedWeights::idle);
-    }
-
-    /** Waits until no other thread runs a plan that reads the buffers of {@code ct}, which is about to be closed. */
-    static void awaitReaders(CompiledTrace ct) {
-        while (!ct.readers.stream().allMatch(SharedWeights::idle)) {
-            WRITTEN.awaitUninterruptibly();
-        }
-    }
-
-    /** Takes a plan that is closing out of its owners' lists. */
-    static void detach(CompiledTrace ct) {
-        if (ct.sharedFrom != null) {
-            for (CompiledTrace owner : ct.sharedFrom) {
-                if (owner != null) {
-                    owner.readers.remove(ct);
-                }
-            }
-        }
     }
 }

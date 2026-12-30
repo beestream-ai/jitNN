@@ -90,7 +90,7 @@ public final class Storage {
     /** A persistent storage some compiled plan binds (its array is that plan's buffer). */
     boolean planBound;
     /** A persistent storage's device copy that plans share, per device ({@link SharedWeights}); null when there is none. */
-    java.util.Map<String, SharedWeights.Copy> deviceCopies;
+    java.util.Map<String, SharedWeights.Holder> deviceCopies;
     /** A non-persistent storage whose tensor was released ({@link #drop}): its contents are gone. */
     boolean dropped;
     /** The pool's claim on {@link #array} when the executor gave this storage an array of its own. */
@@ -370,6 +370,7 @@ public final class Storage {
         try {
             hostValid = true;
             validOn.clear();
+            SharedWeights.changed(this);
             boundTrace = null;
             version++;
         } finally {

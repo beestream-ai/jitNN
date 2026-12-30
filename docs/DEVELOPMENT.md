@@ -17,10 +17,11 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
   (`TornadoExecutionPlan.transferToDevice`). *Inputs* are host data, copied into the plan's arrays
   on each execution; on CUDA, large ones (`jitnn.overlapUploadBytes`) go to the device in chunks after
   the first execution, without that copy (`CudaUpload`). *Intermediates* live on the device and are fetched only when read.
-- **Shared weights.** With several concurrency slots on CUDA, the first plan that reads a persistent
-  storage owns its device copy, and other slots' plans that only read it `consumeFromDevice` that copy
-  (`SharedWeights`). An owner is closed after its readers. New contents are uploaded into a shared
-  copy only while none of its plans is running.
+- **Shared weights.** With several concurrency slots on CUDA, plans that only read a persistent
+  storage `consumeFromDevice` one device copy of it (`SharedWeights`). A plan that serves no requests
+  holds that copy, as TornadoVM makes a reader wait for a running producer at the start of every
+  run. It is closed after the last plan that reads from it. New contents are uploaded only while none
+  of those plans is running.
 - **Plan reuse.** The plan key names each persistent storage it binds. Plans are also indexed by
   structure alone: on a key miss, a plan of the same structure whose differing persistent storages
   were all released (`Storage.release`, called when a model closes) is rebound to the trace's

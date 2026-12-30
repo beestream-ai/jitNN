@@ -351,6 +351,7 @@ final class PlanRunner {
             if (ct.kinds[i] == CompiledTrace.PERSISTENT) {
                 if (ct.written[i]) {
                     s.validOn.clear();
+                    SharedWeights.changed(s);
                     s.hostValid = false;
                     s.validOn.add(ct);
                 } else if (readVersions == null || s.version == readVersions[i]) {

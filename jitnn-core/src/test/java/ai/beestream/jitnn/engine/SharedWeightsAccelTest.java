@@ -109,25 +109,30 @@ class SharedWeightsAccelTest {
         }
     }
 
-    /** {plans bound to the weight, those with a device copy of their own}. */
+    /** {plans bound to the weight, device copies of it they use}. */
     private static int[] plans(Tensor w) {
         Storage s = w.storage();
         int all = 0;
         int own = 0;
+        java.util.Set<SharedWeights.Holder> holders = new java.util.HashSet<>();
         Storage.LOCK.lock();
         try {
             for (CompiledTrace ct : PlanCache.CACHE.values()) {
                 for (int i = 0; i < ct.bound.length; i++) {
                     if (ct.bound[i] == s) {
                         all++;
-                        own += ct.sharedFrom == null || ct.sharedFrom[i] == null ? 1 : 0;
+                        if (SharedWeights.shared(ct, i)) {
+                            holders.add(ct.sharedFrom[i]);
+                        } else {
+                            own++;
+                        }
                     }
                 }
             }
         } finally {
             Storage.LOCK.unlock();
         }
-        return new int[] { all, own };
+        return new int[] { all, own + holders.size() };
     }
 
     @Test
@@ -142,6 +147,31 @@ class SharedWeightsAccelTest {
         int[] plans = plans(w);
         assertEquals(THREADS, plans[0], "a plan per slot");
         assertEquals(1, plans[1], "device copies of the weight");
+    }
+
+    @Test
+    void aModelOfManyWeightsIsShared() throws Exception {
+        int weights = 150;
+        Tensor[] w = new Tensor[weights];
+        for (int k = 0; k < weights; k++) {
+            w[k] = Tensor.persistent(Tensor.of(filled(64, k), 64));
+        }
+        together(t -> {
+            for (int r = 0; r < 5; r++) {
+                float x = r + t;
+                try (Tensor y = Grad.inference(() -> {
+                    Tensor sum = Tensor.of(filled(64, x), 64);
+                    for (Tensor weight : w) {
+                        sum = sum.add(weight);
+                    }
+                    return sum;
+                })) {
+                    assertEquals(x + weights * (weights - 1) / 2f, y.toFloatArray()[63]);
+                }
+            }
+        });
+        Assumptions.assumeTrue(JitnnConfig.current().get(JitnnConfig.SHARE_WEIGHTS));
+        assertEquals(1, plans(w[weights - 1])[1], "device copies of the last weight");
     }
 
     @Test
@@ -246,12 +276,13 @@ class SharedWeightsAccelTest {
     }
 
     @Test
-    void resetClosesOwnersAndReaders() throws Exception {
+    void resetClosesPlansAndTheirWeights() throws Exception {
         Tensor w = Tensor.persistent(Tensor.of(filled(N * N, 7), N, N));
         for (int round = 0; round < 3; round++) {
             together(t -> assertEquals(7f + t, forward(w, t)));
             JitnnRuntime.reset();
             assertEquals(0, plans(w)[0]);
+            assertTrue(w.storage().deviceCopies == null || w.storage().deviceCopies.isEmpty(), "the device copy is freed with the last plan that reads it");
         }
     }
 }

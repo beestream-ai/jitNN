@@ -80,7 +80,7 @@ final class PlanCache {
             CompiledTrace victim = null;
             CompiledTrace newest = null;
             for (CompiledTrace c : values()) {
-                if (victim == null && local(c) && SharedWeights.idle(c) && c.readers.isEmpty() && small(c) == evictSmall) {
+                if (victim == null && local(c) && c.idle() && small(c) == evictSmall) {
                     victim = c;
                 }
                 newest = c;
@@ -125,12 +125,11 @@ final class PlanCache {
                 CompiledTrace ct = it.next();
                 boolean measured = ct.key.contains("AT{");
                 boolean stale = !java.util.Collections.disjoint(ct.choices, choices);
-                if (!ct.released && (measured || stale) && SharedWeights.idle(ct) && local(ct)) {
+                if ((measured || stale) && ct.idle() && local(ct)) {
                     close(ct);
                     it.remove();
                 }
             }
-            dropReleased();
         } finally {
             LOCK.unlock();
         }
@@ -147,7 +146,7 @@ final class PlanCache {
             return null;
         }
         for (CompiledTrace c : candidates) {
-            boolean fits = !c.closed && !c.busy && !c.starting;
+            boolean fits = !c.closed && c.idle();
             for (int i = 0; fits && i < kinds.length; i++) {
                 Storage s = slots.get(i);
                 Storage old = c.bound[i];
@@ -228,22 +227,8 @@ final class PlanCache {
         }
     }
 
-    /** Takes the plans that were closed with the plan whose weights they read out of the cache. */
-    static void dropReleased() {
-        CACHE.values().removeIf(c -> c.released);
-    }
-
-    /** Closes a plan and first the plans that read its weights, which no thread may be running ({@link SharedWeights#idle}). */
     static void close(CompiledTrace ct) {
-        if (ct.released) {
-            return;
-        }
-        ct.released = true;
         forget(ct);
-        for (CompiledTrace reader : new ArrayList<>(ct.readers)) {
-            close(reader);
-        }
-        SharedWeights.detach(ct);
         for (int i = 0; i < ct.kinds.length; i++) {
             Storage s = ct.bound[i];
             if (s == null) {
@@ -273,6 +258,8 @@ final class PlanCache {
             ct.plan.close();
         } catch (TornadoExecutionPlanException e) {
             throw new ai.beestream.jitnn.JitnnException("closing plan " + ct.name + " failed", e);
+        } finally {
+            SharedWeights.detach(ct);
         }
     }
 
@@ -306,7 +293,7 @@ final class PlanCache {
         var it = CACHE.values().iterator();
         while (it.hasNext()) {
             CompiledTrace ct = it.next();
-            if (ct != running && SharedWeights.idle(ct) && ct.readers.isEmpty() && local(ct) && (ct.intermediateBytes >= IDLE_BYTES || orphaned(ct)) && executionsTotal - ct.lastUsed > IDLE_EXECUTIONS) {
+            if (ct != running && ct.idle() && local(ct) && (ct.intermediateBytes >= IDLE_BYTES || orphaned(ct)) && executionsTotal - ct.lastUsed > IDLE_EXECUTIONS) {
                 if (VERBOSE) {
                     System.err.printf("[jitnn] closed idle plan %s (%.1f MB of intermediates)%n", ct.name, ct.intermediateBytes / 1e6);
                 }
@@ -339,13 +326,12 @@ final class PlanCache {
         var it = CACHE.values().iterator();
         while (it.hasNext()) {
             CompiledTrace ct = it.next();
-            if (!ct.released && ct != keep && SharedWeights.idle(ct) && !ct.readers.contains(keep) && local(ct)) {
+            if (ct != keep && ct.idle() && local(ct)) {
                 close(ct);
                 it.remove();
                 any = true;
             }
         }
-        dropReleased();
         return any;
     }
 
@@ -353,7 +339,7 @@ final class PlanCache {
         LOCK.lock();
         try {
             // a plan another thread is running is closed once it has finished
-            while (!CACHE.values().stream().allMatch(SharedWeights::idle)) {
+            while (!CACHE.values().stream().allMatch(CompiledTrace::idle)) {
                 WRITTEN.awaitUninterruptibly();
             }
             for (CompiledTrace ct : CACHE.values()) {
