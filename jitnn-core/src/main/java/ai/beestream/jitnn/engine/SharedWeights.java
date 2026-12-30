@@ -79,6 +79,8 @@ final class SharedWeights {
         private final List<CompiledTrace> readers = new ArrayList<>();
         /** Compilations in progress of plans that will read from it. */
         private int holds;
+        /** Plans waiting to upload new contents: no other plan starts reading meanwhile. */
+        private int waiting;
 
         private Holder(String device, List<Storage> storages) {
             this.device = device;
@@ -306,7 +308,15 @@ final class SharedWeights {
             }
             // new contents: no plan may be reading the buffer while they are uploaded
             if (h.readers.stream().anyMatch(r -> r.busy)) {
-                WRITTEN.awaitUninterruptibly();
+                h.waiting++;
+                try {
+                    WRITTEN.awaitUninterruptibly();
+                } finally {
+                    if (--h.waiting == 0) {
+                        // the plans that let this one go first continue once it runs
+                        WRITTEN.signalAll();
+                    }
+                }
                 return false;
             }
             if (!s.hostValid) {
@@ -317,6 +327,13 @@ final class SharedWeights {
             transfers[3] += s.numel;
             h.plan.transferToDevice(s.array);
             h.valid.add(s);
+        }
+        for (Holder h : ct.sharedFrom) {
+            if (h != null && h.waiting > 0) {
+                // a plan waits to upload: it goes first, or steady requests would keep it waiting
+                WRITTEN.awaitUninterruptibly();
+                return false;
+            }
         }
         return true;
     }
