@@ -21,10 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -81,6 +83,10 @@ class SharedWeightsAccelTest {
             }
             return v[0];
         }
+    }
+
+    private static float plusOne(Tensor w, int n) {
+        return Grad.inference(() -> Tensor.of(filled(n * n, 1), n, n).add(w)).toFloatArray()[0];
     }
 
     private interface Body {
@@ -281,5 +287,111 @@ class SharedWeightsAccelTest {
             assertEquals(0, plans(w)[0]);
             assertTrue(w.storage().deviceCopies == null || w.storage().deviceCopies.isEmpty(), "the device copy is freed with the last plan that reads it");
         }
+    }
+
+    /** A plan is replaced by one that carries values, while other slots start plans that read the same weights. */
+    @Test
+    void requestsGoOnWhileAPlanIsReplaced() throws Exception {
+        for (int round = 0; round < 15; round++) {
+            Tensor w = Tensor.persistent(Tensor.of(filled(N * N, 2), N, N));
+            CountDownLatch first = new CountDownLatch(1);
+            CountDownLatch served = new CountDownLatch(THREADS - 1);
+            AtomicBoolean stop = new AtomicBoolean();
+            together(t -> {
+                if (t == 0) {
+                    try {
+                        Tensor acc = Tensor.of(filled(N * N, 1), N, N).add(w);
+                        JitnnRuntime.sync();
+                        first.countDown();
+                        served.await(20, TimeUnit.SECONDS);
+                        for (int r = 0; r < 8; r++) {
+                            acc = acc.add(w);
+                            JitnnRuntime.sync();
+                        }
+                        assertEquals(19f, acc.toFloatArray()[0]);
+                    } finally {
+                        first.countDown();
+                        stop.set(true);
+                    }
+                    return;
+                }
+                first.await();
+                do {
+                    float[] y = Grad.inference(() -> Tensor.of(filled(N * N, t), N, N).matmul(w)).toFloatArray();
+                    assertEquals(t * 2f * N, y[0]);
+                    served.countDown();
+                } while (!stop.get());
+            });
+            JitnnRuntime.reset();
+        }
+    }
+
+    /** Updates of one weight go through while other slots keep reading another weight of the same holder. */
+    @Test
+    void anUpdateIsNotKeptWaitingByReadersOfOtherWeights() throws Exception {
+        // the readers do next to no work on the host, so that on a fast GPU too one of them is always running
+        int n = 2048;
+        Tensor a = Tensor.persistent(Tensor.of(filled(n * n, 1), n, n));
+        Tensor b = Tensor.persistent(Tensor.of(filled(n * n, 1), n, n));
+        // the first plan reads both, so one holder has both
+        JitnnRuntime.with(Backend.TORNADO, () -> Grad.inference(() -> Tensor.of(filled(n * n, 1), n, n).add(a).add(b)).toFloatArray());
+        CyclicBarrier warm = new CyclicBarrier(THREADS);
+        AtomicBoolean updated = new AtomicBoolean();
+        AtomicInteger gaveUp = new AtomicInteger();
+        together(t -> {
+            if (t == 0) {
+                assertEquals(2f, plusOne(a, n));
+                warm.await();
+                Thread.sleep(100);
+                for (int v = 2; v <= 6 && gaveUp.get() == 0; v++) {
+                    a.copyFrom(filled(n * n, v));
+                    assertEquals(v + 1f, plusOne(a, n));
+                }
+                updated.set(true);
+                return;
+            }
+            long end = 0;
+            while (!updated.get()) {
+                Grad.inference(() -> {
+                    Tensor x = b;
+                    for (int i = 0; i < 12; i++) {
+                        x = x.matmul(b).mul(1f / n);
+                    }
+                    return x.sum();
+                }).toFloatArray();
+                if (end == 0) {
+                    warm.await();
+                    end = System.nanoTime() + 10_000_000_000L;
+                } else if (System.nanoTime() > end) {
+                    gaveUp.incrementAndGet();
+                    return;
+                }
+            }
+        });
+        assertEquals(0, gaveUp.get(), "the update waited until the other requests stopped");
+    }
+
+    /** Two slots keep updating a weight each while the others read a third one of the same holder: all of them go on. */
+    @Test
+    void readersGoOnWhileOtherWeightsAreUpdated() throws Exception {
+        Tensor a = Tensor.persistent(Tensor.of(filled(N * N, 0), N, N));
+        Tensor b = Tensor.persistent(Tensor.of(filled(N * N, 0), N, N));
+        Tensor c = Tensor.persistent(Tensor.of(filled(N * N, 5), N, N));
+        JitnnRuntime.with(Backend.TORNADO, () -> Grad.inference(() -> Tensor.of(filled(N * N, 1), N, N).add(a).add(b).add(c)).toFloatArray());
+        CountDownLatch done = new CountDownLatch(THREADS);
+        long end = System.nanoTime() + 60_000_000_000L;
+        together(t -> {
+            Tensor w = t == 0 ? a : t == 1 ? b : c;
+            for (int r = 1; done.getCount() > 0; r++) {
+                if (t < 2) {
+                    w.copyFrom(filled(N * N, r));
+                }
+                assertEquals(t < 2 ? r + 1f : 6f, forward(w, 1));
+                if (r == 50) {
+                    done.countDown();
+                }
+                assertTrue(System.nanoTime() < end, "thread " + t + " ran " + r + " requests; " + done.getCount() + " threads did not run 50");
+            }
+        });
     }
 }
