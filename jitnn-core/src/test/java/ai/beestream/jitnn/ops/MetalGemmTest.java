@@ -44,6 +44,14 @@ class MetalGemmTest {
         assertEquals("gemm64pd", MatMul.metalGemm(512, 384, 384));
         assertEquals("simdgroup", MatMul.metalGemm(1024, 384, 384));
         assertEquals("simdgroup", MatMul.metalGemm(512, 768, 768));
+        // thin, but wide enough to fill the GPU, as a vocabulary head over 24 tokens
+        assertEquals("simdgroup", MatMul.metalGemm(24, 30528, 768));
+        assertEquals("simdgroup", MatMul.metalGemm(24, 4096, 768));
+        assertEquals("simdgroup", MatMul.metalGemm(4096, 24, 768));
+        // narrower or thinner ones, or no whole multiple of 8
+        assertEquals("16", MatMul.metalGemm(24, 2048, 768));
+        assertEquals("16", MatMul.metalGemm(16, 30528, 768));
+        assertEquals("16", MatMul.metalGemm(28, 30528, 768));
         // its 8 x 8 matrices need whole multiples of 8
         assertEquals("gemm64pd", MatMul.metalGemm(1023, 384, 384));
     }
