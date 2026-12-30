@@ -24,6 +24,7 @@ import ai.beestream.jitnn.engine.Op;
 import ai.beestream.jitnn.kernels.GridSampleKernels;
 
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+import uk.ac.manchester.tornado.api.types.arrays.IntArray;
 
 /**
  * Samples x [N, C, H, W] at a grid [N, OH, OW, 2] of (x, y) in [-1, 1] (see {@link GridSampleKernels}).
@@ -48,8 +49,8 @@ public final class GridSample implements Op {
         if (grid.dim(0) != x.dim(0) || grid.dim(3) != 2) {
             throw new IllegalArgumentException("grid sample: a grid of [" + x.dim(0) + ", height, width, 2] is needed for " + x.shape() + ", got " + grid.shape());
         }
-        if (x.numel() == 0 || grid.numel() == 0) {
-            throw new IllegalArgumentException("grid sample: empty input " + x.shape() + " or grid " + grid.shape());
+        if (x.dim(2) == 0 || x.dim(3) == 0) {
+            throw new IllegalArgumentException("grid sample: an image without pixels, " + x.shape());
         }
         int[] a = { x.dim(0), x.dim(1), x.dim(2), x.dim(3), grid.dim(1) * grid.dim(2), mode, pad, align ? 1 : 0 };
         Tensor out = Tensor.result(Shape.of(x.dim(0), x.dim(1), grid.dim(1), grid.dim(2)), DType.F32);
@@ -154,12 +155,16 @@ public final class GridSample implements Op {
         Tensor gx = null;
         Tensor gg = null;
         if (x.requiresGrad()) {
-            gx = Tensor.result(x.shape(), DType.F32);
-            Tensor.record(INPUT_GRAD, new Tensor[] { gy, grid }, new Tensor[] { gx }, node.iattr.clone(), null, true);
+            if (gy.numel() == 0) {
+                gx = Tensor.zeros(x.shape().dims()); // no point reads the image
+            } else {
+                gx = Tensor.result(x.shape(), DType.F32);
+                Tensor.record(INPUT_GRAD, new Tensor[] { gy, grid }, new Tensor[] { gx }, node.iattr.clone(), null, true);
+            }
         }
         if (grid.requiresGrad()) {
-            if (node.iattr[MODE] == GridSampleKernels.NEAREST) {
-                gg = Tensor.zeros(grid.shape().dims()); // piecewise constant in the grid
+            if (node.iattr[MODE] == GridSampleKernels.NEAREST || gy.numel() == 0) {
+                gg = Tensor.zeros(grid.shape().dims()); // piecewise constant in the grid, or no channel reads it
             } else {
                 gg = Tensor.result(grid.shape(), DType.F32);
                 Tensor.record(GRID_GRAD, new Tensor[] { gy, x, grid }, new Tensor[] { gg }, node.iattr.clone(), null, true);
@@ -168,8 +173,11 @@ public final class GridSample implements Op {
         return new Tensor[] { gx, gg };
     }
 
-    /** dx from dy and the grid. */
+    /** dx from dy and the grid: the points are sorted by cell, then each pixel gathers those that touch it. */
     static final class InputGrad implements Op {
+
+        /** Sorted runs merged by one launch: 4 launches sort 65,536 points. */
+        private static final int WAYS = 16;
 
         @Override
         public String name() {
@@ -183,8 +191,33 @@ public final class GridSample implements Op {
             FloatArray grid = e.f32(node.in(1));
             FloatArray gx = e.f32(node.out(0));
             int c = a[C], h = a[H], w = a[W], points = a[POINTS], mode = a[MODE], pad = a[PAD], align = a[ALIGN];
+            int all = a[N] * points;
+            IntArray cells = e.scratchI32(all);
+            IntArray order = e.scratchI32(all);
+            IntArray cells0 = cells;
+            IntArray order0 = order;
+            e.task(Emitter.grid1D(all), (g, id) -> g.task(id, GridSampleKernels::cells, e.context(), grid, cells0, order0, h, w, points, mode, pad, align, all));
+            if (points > 1) {
+                IntArray cellsNext = e.scratchI32(all);
+                IntArray orderNext = e.scratchI32(all);
+                for (long run = 1; run < points; run *= WAYS) {
+                    IntArray from = cells, fromOrder = order, to = cellsNext, toOrder = orderNext;
+                    int length = (int) run;
+                    int ways = Math.min(WAYS, Emitter.ceilDiv(points, length));
+                    e.task(Emitter.grid1D(all), (g, id) -> g.task(id, GridSampleKernels::merge, e.context(), from, fromOrder, to, toOrder, points, length, ways, all));
+                    cells = to;
+                    order = toOrder;
+                    cellsNext = from;
+                    orderNext = fromOrder;
+                }
+            }
+            IntArray sorted = cells, sortedOrder = order;
+            int count = (h + 1) * (w + 1) + 1;
+            int entries = a[N] * count;
+            IntArray starts = e.scratchI32(entries);
+            e.task(Emitter.grid1D(entries), (g, id) -> g.task(id, GridSampleKernels::starts, e.context(), sorted, starts, points, count, entries));
             int total = a[N] * c * h * w;
-            e.task(Emitter.grid1D(total), (g, id) -> g.task(id, GridSampleKernels::backwardInput, e.context(), gy, grid, gx, c, h, w, points, mode, pad, align, total));
+            e.task(Emitter.grid1D(total), (g, id) -> g.task(id, GridSampleKernels::backwardInput, e.context(), gy, grid, sortedOrder, starts, gx, c, h, w, points, mode, pad, align, total));
         }
 
         @Override

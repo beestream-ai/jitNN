@@ -474,6 +474,35 @@ class OpsAccelTest {
         }
     }
 
+    /**
+     * The image gradient sorts the points: sizes around its runs of 16, points that are all in one
+     * cell or in none, and a warp of a feature map (256 x 256 points, 64 channels), which a scan of
+     * every point for every pixel would need minutes for.
+     */
+    @Test
+    void gridSampleImageGradient() {
+        for (int points : new int[] { 1, 2, 15, 16, 17, 255, 256, 257, 4097 }) {
+            same("grid sample gradient, " + points + " points", () -> imageGradient(Tensor.uniform(71, -1, 1, 2, 3, 7, 5), Tensor.uniform(72, -1.3f, 1.3f, 2, 1, points, 2)), 1e-4, 1e-3);
+        }
+        same("grid sample gradient, one cell", () -> imageGradient(Tensor.uniform(73, -1, 1, 1, 2, 9, 9), Tensor.uniform(74, 0.01f, 0.02f, 1, 20, 20, 2)), 1e-4, 1e-3);
+        same("grid sample gradient, no pixel", () -> imageGradient(Tensor.uniform(75, -1, 1, 1, 2, 9, 9), Tensor.uniform(76, 5, 6, 1, 20, 20, 2)), 0, 0);
+        int size = 256;
+        float[] warp = new float[2 * size * size];
+        for (int i = 0; i < size * size; i++) {
+            float x = (2 * (i % size) + 1) / (float) size - 1;
+            float y = (2 * (i / size) + 1) / (float) size - 1;
+            warp[2 * i] = x + 0.03f * (float) Math.sin(7 * y);
+            warp[2 * i + 1] = y + 0.03f * (float) Math.cos(5 * x);
+        }
+        same("grid sample gradient, a warp", () -> imageGradient(Tensor.uniform(77, -1, 1, 1, 64, size, size), Tensor.of(warp, 1, size, size, 2)), 1e-4, 1e-3);
+    }
+
+    private static Tensor imageGradient(Tensor x, Tensor grid) {
+        x.requiresGrad(true);
+        F.gridSample(x, grid, true, F.GridPadding.ZEROS, false).square().sum().backward();
+        return x.grad();
+    }
+
     @Test
     void topkIndicesMatchReference() {
         Supplier<int[]> f = () -> Tensor.uniform(5, -1.0f, 1.0f, 3, 700).topk(10)[1].toIntArray();

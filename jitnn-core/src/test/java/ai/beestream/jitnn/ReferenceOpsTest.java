@@ -42,6 +42,23 @@ class ReferenceOpsTest {
         assertArrayEquals(new float[] { 3, 4, 5, 6, 7, 8 }, a.add(Tensor.scalar(2)).toFloatArray());
     }
 
+    /** As PyTorch: only an image without pixels is refused; no image, channel or point gives an empty result. */
+    @Test
+    void gridSampleOfNothing() {
+        for (int[] d : new int[][] { { 0, 3, 2 }, { 1, 0, 2 }, { 1, 3, 0 } }) { // images, channels, points
+            Tensor x = Tensor.zeros(d[0], d[1], 4, 5).requiresGrad(true);
+            Tensor grid = Tensor.zeros(d[0], 1, d[2], 2).requiresGrad(true);
+            Tensor y = F.gridSample(x, grid, true, F.GridPadding.ZEROS, false);
+            assertArrayEquals(new int[] { d[0], d[1], 1, d[2] }, y.shape().dims());
+            assertEquals(0, y.toFloatArray().length);
+            y.sum().backward();
+            assertArrayEquals(new float[d[0] * d[1] * 20], x.grad().toFloatArray());
+            assertArrayEquals(new float[d[0] * d[2] * 2], grid.grad().toFloatArray());
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> F.gridSample(Tensor.zeros(1, 3, 0, 5), Tensor.zeros(1, 1, 2, 2), true, F.GridPadding.ZEROS, false));
+    }
+
     @Test
     void unary() {
         Tensor x = Tensor.of(new float[] { -2, -0.5f, 0, 1, 4 }, 5);

@@ -18,11 +18,13 @@ package ai.beestream.jitnn.kernels;
 import uk.ac.manchester.tornado.api.KernelContext;
 import uk.ac.manchester.tornado.api.math.TornadoMath;
 import uk.ac.manchester.tornado.api.types.arrays.FloatArray;
+import uk.ac.manchester.tornado.api.types.arrays.IntArray;
 
 /**
  * Sampling of [N, C, H, W] images at the points of a [N, P, 2] grid of (x, y) in [-1, 1], PyTorch's
- * grid_sample semantics. The gradient of the image gathers, one thread per input element over the
- * points of its image, so it is deterministic and uses no atomics.
+ * grid_sample semantics. The gradient of the image sorts the points by the pixel they start from and
+ * then gathers, one thread per input element over the points that touch it, so it is deterministic
+ * and uses no atomics.
  */
 public final class GridSampleKernels {
 
@@ -156,20 +158,99 @@ public final class GridSampleKernels {
         return r;
     }
 
-    /** dx[n, c, iy, ix] = sum over the points p of image n of dy[n, c, p] * weight(p, iy, ix). */
-    public static void backwardInput(KernelContext kc, FloatArray gy, FloatArray grid, FloatArray gx, int c, int h, int w, int points, int mode, int pad, int align, int total) {
+    /**
+     * The cell of each point, cells[n, p], and its number, order[n, p] = p. There is a cell for every
+     * pixel a point can start from: [h + 1, w + 1], one row and one column before the image included.
+     * A point that touches no pixel gets the number of cells, past all of them.
+     */
+    public static void cells(KernelContext kc, FloatArray grid, IntArray cells, IntArray order, int h, int w, int points, int mode, int pad, int align, int total) {
+        int idx = kc.globalIdx;
+        if (idx < total) {
+            float sx = source(grid.get(2 * idx), w, pad, align);
+            float sy = source(grid.get(2 * idx + 1), h, pad, align);
+            int x0 = mode == NEAREST ? nearest(sx) : (int) TornadoMath.floor(sx);
+            int y0 = mode == NEAREST ? nearest(sy) : (int) TornadoMath.floor(sy);
+            boolean touches = (x0 >= -1) & (x0 < w) & (y0 >= -1) & (y0 < h);
+            cells.set(idx, touches ? (y0 + 1) * (w + 1) + x0 + 1 : (h + 1) * (w + 1));
+            order.set(idx, idx % points);
+        }
+    }
+
+    /** How many of the sorted keys[from .. to - 1] are below {@code key}. */
+    public static int below(IntArray keys, int from, int to, int key) {
+        int lo = from;
+        int hi = to;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (keys.get(mid) < key) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo - from;
+    }
+
+    /**
+     * One pass of a stable merge sort of each image's points by cell: every {@code ways} sorted runs of
+     * {@code run} points become one. A point finds its place by counting, with a binary search in each
+     * other run, the points that go before it, so no two threads write the same element.
+     */
+    public static void merge(KernelContext kc, IntArray cells, IntArray order, IntArray cellsOut, IntArray orderOut, int points, int run, int ways, int total) {
+        int idx = kc.globalIdx;
+        if (idx < total) {
+            int p = idx % points;
+            int image = idx - p;
+            int mine = p / run;
+            int first = mine - mine % ways;
+            int key = cells.get(idx);
+            int place = first * run + p - mine * run;
+            for (int k = 0; k < ways; k++) {
+                int r = first + k;
+                int from = r * run;
+                if ((r != mine) & (from < points)) {
+                    int to = points - from < run ? points : from + run;
+                    // equal cells keep their order: those of earlier runs go first
+                    place += below(cells, image + from, image + to, r < mine ? key + 1 : key);
+                }
+            }
+            cellsOut.set(image + place, key);
+            orderOut.set(image + place, order.get(idx));
+        }
+    }
+
+    /** starts[n, cell]: where the points of each cell begin in the sorted order; count = cells per image + 1. */
+    public static void starts(KernelContext kc, IntArray cells, IntArray starts, int points, int count, int total) {
+        int idx = kc.globalIdx;
+        if (idx < total) {
+            int n = idx / count;
+            starts.set(idx, below(cells, n * points, (n + 1) * points, idx - n * count));
+        }
+    }
+
+    /**
+     * dx[n, c, iy, ix] = sum over the points p that touch the pixel of dy[n, c, p] * weight(p, iy, ix):
+     * those of its own cell (nearest), or of the four cells around it (bilinear).
+     */
+    public static void backwardInput(KernelContext kc, FloatArray gy, FloatArray grid, IntArray order, IntArray starts, FloatArray gx, int c, int h, int w, int points, int mode, int pad, int align, int total) {
         int idx = kc.globalIdx;
         if (idx < total) {
             int ix = idx % w;
             int iy = (idx / w) % h;
             int plane = idx / (w * h);
-            int at = 2 * (plane / c) * points;
-            int from = plane * points;
+            int n = plane / c;
+            int before = mode == NEAREST ? 0 : 1;
+            int table = n * ((h + 1) * (w + 1) + 1);
             float acc = 0.0f;
-            for (int p = 0; p < points; p++) {
-                float wx = weight(source(grid.get(at + 2 * p), w, pad, align), ix, mode);
-                if (wx > 0.0f) {
-                    acc += wx * weight(source(grid.get(at + 2 * p + 1), h, pad, align), iy, mode) * gy.get(from + p);
+            for (int row = iy + 1 - before; row <= iy + 1; row++) {
+                int cell = table + row * (w + 1) + ix + 1;
+                int to = starts.get(cell + 1);
+                for (int k = starts.get(cell - before); k < to; k++) {
+                    int p = order.get(n * points + k);
+                    int at = 2 * (n * points + p);
+                    float wx = weight(source(grid.get(at), w, pad, align), ix, mode);
+                    float wy = weight(source(grid.get(at + 1), h, pad, align), iy, mode);
+                    acc += wx * wy * gy.get(plane * points + p);
                 }
             }
             gx.set(idx, acc);
