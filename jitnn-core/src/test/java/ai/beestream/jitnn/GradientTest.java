@@ -90,6 +90,24 @@ class GradientTest {
     }
 
     @Test
+    void gridSampling() {
+        float[] x = seq(24, 0.8f, 0.3f);
+        // away from the pixel centres and the border, where the interpolation has a kink
+        float[] inside = { -0.45f, -0.3f, 0.2f, 0.35f, 0.55f, -0.4f, -0.15f, 0.3f };
+        float[] outside = { -1.62f, 0.3f, 1.4f, -0.35f, 0.2f, 1.7f, -0.45f, -1.55f };
+        for (F.GridPadding pad : F.GridPadding.values()) {
+            for (boolean align : new boolean[] { false, true }) {
+                for (float[] grid : new float[][] { inside, outside }) {
+                    gradCheck("grid sample " + pad + " align " + align, t -> F.gridSample(t[0], t[1], true, pad, align).square().sum(), new float[][] { x, grid },
+                            new int[][] { { 1, 2, 3, 4 }, { 1, 2, 2, 2 } });
+                }
+                gradCheck("grid sample nearest " + pad + " align " + align, t -> F.gridSample(t[0], t[1], false, pad, align).square().sum(), new float[][] { x, inside },
+                        new int[][] { { 1, 2, 3, 4 }, { 1, 2, 2, 2 } });
+            }
+        }
+    }
+
+    @Test
     void recurrentLayers() {
         float[] x = seq(12, 0.8f, 0.1f);
         float[] h0 = seq(6, 0.5f, -0.1f);

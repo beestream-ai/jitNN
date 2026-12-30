@@ -137,6 +137,26 @@ public final class F {
         return Upsample2d.size(x, height, width, bilinear ? ResizeKernels.BILINEAR : ResizeKernels.NEAREST, alignCorners);
     }
 
+    /** What {@link #gridSample} reads outside the image. */
+    public enum GridPadding {
+        /** Zeros. */
+        ZEROS,
+        /** The nearest pixel of the border. */
+        BORDER,
+        /** The image mirrored about its border. */
+        REFLECTION
+    }
+
+    /**
+     * Samples x [N, C, H, W] at {@code grid} [N, OH, OW, 2], (x, y) positions where -1 and 1 are the
+     * edges of the image (with {@code alignCorners}, the centres of its corner pixels), to
+     * [N, C, OH, OW]: PyTorch's grid_sample, bilinear or nearest. Differentiable in x and the grid;
+     * the gradient of x costs H * W * OH * OW per channel.
+     */
+    public static Tensor gridSample(Tensor x, Tensor grid, boolean bilinear, GridPadding padding, boolean alignCorners) {
+        return ai.beestream.jitnn.ops.GridSample.apply(x, grid, bilinear ? 1 : 0, padding.ordinal(), alignCorners);
+    }
+
     /**
      * N-dimensional convolution of x [N, C, ...] (1 or 3 spatial axes; 2-D has {@link #conv2d}) with
      * weight [Cout, C, ...kernel], groups 1: the windows are unfolded into columns and multiplied by
