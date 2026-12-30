@@ -23,6 +23,7 @@ import ai.beestream.jitnn.engine.Emitter;
 import ai.beestream.jitnn.engine.Node;
 import ai.beestream.jitnn.engine.Op;
 import ai.beestream.jitnn.kernels.ConvKernels;
+import ai.beestream.jitnn.kernels.FragmentConvKernels;
 import ai.beestream.jitnn.kernels.GemmKernels;
 import ai.beestream.jitnn.kernels.LowPrecision;
 import ai.beestream.jitnn.kernels.ReduceKernels;
@@ -48,13 +49,20 @@ public final class Conv2d implements Op {
     }
 
     public static Tensor apply(Tensor x, Tensor w, Tensor bias, int stride, int pad, int dil, int groups, boolean relu) {
+        check(x, w, stride, pad, dil, groups);
+        int h = x.dim(2);
+        int wd = x.dim(3);
+        int k = w.dim(2);
+        int oh = (h + 2 * pad - dil * (k - 1) - 1) / stride + 1;
+        int ow = (wd + 2 * pad - dil * (k - 1) - 1) / stride + 1;
+        return record(x, w, bias, stride, pad, dil, groups, relu, oh, ow, halfPath(x, w, stride, pad, dil, groups));
+    }
+
+    private static void check(Tensor x, Tensor w, int stride, int pad, int dil, int groups) {
         Checks.f32(x, w);
         Checks.rank(x, 4);
         Checks.rank(w, 4);
-        int n = x.dim(0);
         int cin = x.dim(1);
-        int h = x.dim(2);
-        int wd = x.dim(3);
         int cout = w.dim(0);
         int k = w.dim(2);
         if (w.dim(3) != k) {
@@ -66,8 +74,29 @@ public final class Conv2d implements Op {
         if (stride < 1 || pad < 0 || dil < 1) {
             throw new IllegalArgumentException("conv2d: bad stride/pad/dilation " + stride + "/" + pad + "/" + dil);
         }
-        int oh = (h + 2 * pad - dil * (k - 1) - 1) / stride + 1;
-        int ow = (wd + 2 * pad - dil * (k - 1) - 1) / stride + 1;
+    }
+
+    /**
+     * An inference convolution padded by {@code pad} before each spatial axis and by as much after it
+     * as an {@code oh x ow} output needs (TensorFlow's SAME padding when it is uneven): windows that
+     * reach past the input's end read zeros there. FP32, jitNN's implicit-GEMM or depthwise kernels
+     * (the library, Winograd and pointwise paths assume even padding).
+     */
+    public static Tensor apply(Tensor x, Tensor w, Tensor bias, int stride, int pad, int dil, int groups, boolean relu, int oh, int ow) {
+        check(x, w, stride, pad, dil, groups);
+        if (x.requiresGrad() || w.requiresGrad() || bias != null && bias.requiresGrad()) {
+            throw new IllegalArgumentException("conv2d: an explicit output size is for inference only");
+        }
+        return record(x, w, bias, stride, pad, dil, groups, relu, oh, ow, false);
+    }
+
+    private static Tensor record(Tensor x, Tensor w, Tensor bias, int stride, int pad, int dil, int groups, boolean relu, int oh, int ow, boolean half) {
+        int n = x.dim(0);
+        int cin = x.dim(1);
+        int h = x.dim(2);
+        int wd = x.dim(3);
+        int cout = w.dim(0);
+        int k = w.dim(2);
         if (oh < 1 || ow < 1) {
             throw new IllegalArgumentException("conv2d: output would be empty for input " + x.shape());
         }
@@ -77,8 +106,7 @@ public final class Conv2d implements Op {
                 throw new IllegalArgumentException("conv2d: bias " + bias.shape() + " for " + cout + " channels");
             }
         }
-        // half-precision inference: FP16 out where cuDNN or MLX runs the convolution in FP16; otherwise FP32
-        boolean half = halfPath(x, w, stride, pad, dil, groups);
+        // half-precision inference: FP16 out where cuDNN, MLX or the matrix fragments run the convolution in FP16; otherwise FP32
         if (!half) {
             x = x.dtype() == DType.F16 ? x.to(DType.F32) : x;
             w = w.dtype() == DType.F16 ? w.to(DType.F32) : w;
@@ -92,12 +120,16 @@ public final class Conv2d implements Op {
 
     /**
      * Whether a convolution of x [N, Cin, H, W] by w [Cout, Cin/groups, K, K] recorded now returns FP16:
-     * in half-precision inference, when cuDNN's or MLX's FP16 convolution covers it. The caller then
+     * in half-precision inference, when cuDNN's or MLX's FP16 convolution or jitNN's on HIP's matrix
+     * fragments covers it. The caller then
      * passes the weight as FP16 ({@link ai.beestream.jitnn.F}).
      */
     public static boolean halfPath(Tensor x, Tensor w, int stride, int pad, int dil, int groups) {
         if (!ai.beestream.jitnn.Autocast.halfActivations() || x.rank() != 4 || w.rank() != 4) {
             return false;
+        }
+        if (fragments(groups)) {
+            return true;
         }
         int k = w.dim(2);
         int oh = (x.dim(2) + 2 * pad - dil * (k - 1) - 1) / stride + 1;
@@ -105,9 +137,26 @@ public final class Conv2d implements Op {
         return ai.beestream.jitnn.natives.Libs.conv2dHalfAvailable(x.dim(0), x.dim(1), x.dim(2), x.dim(3), w.dim(0), k, stride, oh, ow, groups, dil);
     }
 
+    /**
+     * Whether FP16 convolutions run on HIP's matrix fragments (WMMA, AMD RDNA3 and RDNA4;
+     * {@code -Djitnn.tensorCores=false} disables it): one group, any other attributes.
+     */
+    static boolean fragments(int groups) {
+        return groups == 1 && MatMul.tensorCores() && Emitter.matrixFragments();
+    }
+
     @Override
     public boolean acceptsHalf() {
         return true;
+    }
+
+    /**
+     * Whether a convolution's output is not the one its padding gives on both sides: padded more
+     * after each axis than before it ({@link #apply(Tensor, Tensor, Tensor, int, int, int, int, boolean, int, int)}).
+     */
+    static boolean uneven(int[] a) {
+        int span = a[DIL] * (a[K] - 1) + 1;
+        return a[OH] != (a[H] + 2 * a[PAD] - span) / a[STRIDE] + 1 || a[OW] != (a[W] + 2 * a[PAD] - span) / a[STRIDE] + 1;
     }
 
     static boolean depthwise(int[] a) {
@@ -169,6 +218,15 @@ public final class Conv2d implements Op {
      */
     static final int WEIGHT_GROUPS = JitnnConfig.current().get(JitnnConfig.CONV_WEIGHT_GROUPS);
     static final int WEIGHT_MIN_CHUNK = JitnnConfig.current().get(JitnnConfig.CONV_WEIGHT_CHUNK);
+
+    /**
+     * Fewest reduction elements per K slice of a forward convolution's split-K
+     * ({@code -Djitnn.conv.splitKChunk}). Batch-one convolutions have few 64x64 output tiles (one to
+     * a few dozen work-groups), and each work-group's time grows with the 16-wide K tiles it walks
+     * through; smaller slices give more work-groups with fewer K tiles each, at the cost of more
+     * partials for {@link ConvKernels#sumSplitK} to read.
+     */
+    static final int SPLIT_CHUNK = Math.max(16, JitnnConfig.current().get(JitnnConfig.CONV_SPLIT_K_CHUNK));
 
     /** Fewest output positions per image for a pointwise convolution to run as one GEMM per image. */
     static final int POINTWISE_MIN_PLANE = 256;
@@ -312,7 +370,8 @@ public final class Conv2d implements Op {
 
     /**
      * FP16 out: cuDNN's or MLX's FP16 convolution on FP16 operands (an FP32 input, as the first layer's image,
-     * is rounded first), or, when that is off on this device, the FP32 kernels on converted copies.
+     * is rounded first), jitNN's on HIP's matrix fragments, or, when those are off on this device, the FP32 kernels
+     * on converted copies.
      */
     private static void emitHalf(Emitter e, Node node, FloatArray bias, int epilogue) {
         int[] a = node.iattr;
@@ -326,9 +385,36 @@ public final class Conv2d implements Op {
                 return;
             }
         }
+        if (fragments(a[GROUPS])) {
+            emitFragments(e, a, half(e, node.in(0)), half(e, node.in(1)), out, bias, epilogue);
+            return;
+        }
         FloatArray of = e.scratch(outSize);
         emitF32(e, a, single(e, node.in(0)), single(e, node.in(1)), of, bias, epilogue);
         e.task(Emitter.grid1D(outSize), (g, id) -> g.task(id, LowPrecision::f32ToF16, e.context(), of, out, outSize));
+    }
+
+    /**
+     * An FP16 convolution on HIP's matrix fragments: 128 channel x 128 position tiles, or 64 x 256 when an
+     * odd number of 64s of channels would leave half of the last tile empty; split along K when the tiles
+     * alone would not fill the GPU.
+     */
+    private static void emitFragments(Emitter e, int[] a, HalfFloatArray x, HalfFloatArray w, HalfFloatArray out, FloatArray bias, int epilogue) {
+        int n = a[N], cin = a[CIN], h = a[H], wd = a[W], cout = a[COUT], oh = a[OH], ow = a[OW], k = a[K], st = a[STRIDE], pd = a[PAD], dl = a[DIL];
+        int channels = Emitter.ceilDiv(cout, FragmentConvKernels.GROUP_ROWS);
+        int rowGroups = channels % 2 == 0 || channels > 4 ? 2 : 1;
+        int tilesC = Emitter.ceilDiv(channels, rowGroups);
+        int tilesP = Emitter.ceilDiv(n * oh * ow, 256 / rowGroups);
+        int kg = cin * k * k;
+        int slices = MatMul.forwardSlicesAtLeast(tilesC * tilesP, kg, 64);
+        int total = n * cout * oh * ow;
+        FloatArray part = slices > 1 ? e.scratch(slices * total) : e.dummyF32();
+        e.task(Emitter.blocks3D(tilesC, tilesP, slices, FragmentConvKernels.GROUPS * 32),
+                (g, id) -> g.task(id, FragmentConvKernels::conv2d, e.context(), x, w, out, part, bias, n, cin, h, wd, cout, oh, ow, k, st, pd, dl, rowGroups, slices, epilogue));
+        if (slices > 1) {
+            int plane = oh * ow;
+            e.task(Emitter.grid1D(total), (g, id) -> g.task(id, FragmentConvKernels::sumSlices, e.context(), part, out, bias, slices, total, cout, plane, epilogue));
+        }
     }
 
     /** t as FP16: its own storage, or an FP16 copy of an FP32 tensor. */
@@ -362,17 +448,18 @@ public final class Conv2d implements Op {
             e.task(Emitter.grid1D(total), (g, id) -> g.task(id, ConvKernels::depthwiseForward, e.context(), x, w, out, bias, cout, h, wd, oh, ow, k, st, pd, dl, total, epilogue));
             return;
         }
-        if (ai.beestream.jitnn.natives.Libs.conv2d(e, x, w, out, a[BIAS] != 0 ? bias : null, a[N], cin, h, wd, cout, oh, ow, k, st, pd, dl, gr, epilogue)) {
+        boolean uneven = uneven(a);
+        if (!uneven && ai.beestream.jitnn.natives.Libs.conv2d(e, x, w, out, a[BIAS] != 0 ? bias : null, a[N], cin, h, wd, cout, oh, ow, k, st, pd, dl, gr, epilogue)) {
             return;
         }
-        if (pointwise(a)) {
+        if (!uneven && pointwise(a)) {
             // out[n] = W [cout, cin] x[n] [cin, OH OW], written straight into NCHW
             int plane = oh * ow;
             int ep = (a[BIAS] != 0 ? GemmKernels.ROW_BIAS : 0) | (a[RELU] != 0 ? GemmKernels.RELU : 0);
             pointwiseGemm(e, w, x, out, bias, cout, plane, cin, 0, ep, 0, cin * h * wd, a[N]);
             return;
         }
-        if (winograd(a, oh, ow)) {
+        if (!uneven && winograd(a, oh, ow)) {
             String rule = winograd4(a[N], oh, ow) ? "winograd4" : "winograd2";
             String v = ai.beestream.jitnn.engine.Autotune.choose(e, "conv3x3", a[N] + "x" + cin + "x" + h + "x" + wd + "o" + cout + "p" + pd, rule, "winograd4", "winograd2", "implicit");
             if (!v.equals("implicit")) {
@@ -384,7 +471,7 @@ public final class Conv2d implements Op {
         int tilesN = Emitter.ceilDiv(cout / gr, 64);
         int tilesM = Emitter.ceilDiv(m, 64);
         int kg = (cin / gr) * k * k;
-        int slices = MatMul.forwardSlices(tilesN * gr * tilesM, kg);
+        int slices = MatMul.forwardSlicesAtLeast(tilesN * gr * tilesM, kg, SPLIT_CHUNK);
         if (slices > 1) {
             // too few output tiles to fill the GPU: split the (ci, kh, kw) reduction, then sum with the epilogue
             int chunk = Emitter.ceilDiv(Emitter.ceilDiv(kg, slices), 16) * 16;
@@ -456,7 +543,7 @@ public final class Conv2d implements Op {
     public boolean cpu(Node node) {
         int[] a = node.iattr;
         return CpuKernels.conv2d(node.in(0), node.in(1), a[BIAS] != 0 ? node.in(2) : null, node.out(0), a[N], a[CIN], a[H], a[W], a[COUT], a[OH], a[OW], a[K], a[STRIDE], a[PAD],
-                a[DIL], a[GROUPS], a[RELU] != 0);
+                a[DIL], a[GROUPS], a[RELU] != 0, uneven(a));
     }
 
     @Override

@@ -196,7 +196,7 @@ final class AdvancedIndex {
                 }
             } else if (e instanceof NDIndexTake t) {
                 NDArray idx = t.getIndex();
-                float[] raw = JitnnNDArray.hostValues(manager.from(idx).tensor());
+                float[] raw = JitnnNDArray.hostValues(manager.from(idx));
                 int[] v = new int[raw.length];
                 for (int k = 0; k < raw.length; k++) {
                     v[k] = normalise((long) raw[k], dims[a]);
@@ -213,7 +213,7 @@ final class AdvancedIndex {
                         throw new IllegalArgumentException("boolean index of shape " + m.getShape() + " does not match " + shape + " at axis " + (a + d));
                     }
                 }
-                float[] raw = JitnnNDArray.hostValues(manager.from(m).tensor());
+                float[] raw = JitnnNDArray.hostValues(manager.from(m));
                 int count = 0;
                 for (float f : raw) {
                     count += f != 0 ? 1 : 0;

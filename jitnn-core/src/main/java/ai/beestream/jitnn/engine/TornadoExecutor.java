@@ -71,6 +71,12 @@ final class TornadoExecutor {
 
 
     static final int CACHE_SIZE = JitnnConfig.current().get(JitnnConfig.PLAN_CACHE);
+    /**
+     * Small plans kept apart from CACHE_SIZE ({@code jitnn.plan.cache.small}), and the bytes of buffers up to which a plan is small.
+     * Not final so that tests can lower them (read and changed under {@code Storage.LOCK}).
+     */
+    static int CACHE_SMALL = JitnnConfig.current().get(JitnnConfig.PLAN_CACHE_SMALL);
+    static long CACHE_SMALL_BYTES = JitnnConfig.current().get(JitnnConfig.PLAN_CACHE_SMALL_BYTES);
     static final boolean VERBOSE = JitnnConfig.current().get(JitnnConfig.VERBOSE);
     /** Host inputs at least this large that are read again become persistent device storage. */
     static final long PROMOTE_BYTES = JitnnConfig.current().get(JitnnConfig.PROMOTE_INPUT_BYTES);
@@ -78,11 +84,14 @@ final class TornadoExecutor {
     static final boolean DEBUG_KEYS = JitnnConfig.current().get(JitnnConfig.DEBUG_KEYS);
     static final boolean PROFILE = JitnnConfig.current().get(JitnnConfig.PROFILE);
     /**
-     * Tasks per TornadoVM task graph before the trace is split into a chain of graphs. A graph's
-     * high-level bytecode buffer is 8 KiB and a task takes 15 + 5 bytes per argument (jitNN
+     * Tasks per TornadoVM task graph before the trace is split into a chain of graphs, when
+     * {@code jitnn.graph.maxTasks} is set or CUDA graphs are off ({@link PlanCompiler#maxTasks}). A
+     * graph's high-level bytecode buffer is 8 KiB and a task takes 15 + 5 bytes per argument (jitNN
      * kernels take up to 19), next to the transfer declarations: 40 tasks stays inside it.
      */
     static final int MAX_TASKS = JitnnConfig.current().get(JitnnConfig.GRAPH_MAX_TASKS);
+    /** Whether {@code jitnn.graph.maxTasks} was set; if not, CUDA graphs are longer ({@link PlanCompiler#maxTasks}). */
+    static final boolean MAX_TASKS_SET = JitnnConfig.current().isSet(JitnnConfig.GRAPH_MAX_TASKS);
     /** Reuse dead intermediates' buffers within a compiled trace (default on). */
     static final boolean REUSE = JitnnConfig.current().get(JitnnConfig.REUSE_BUFFERS);
     /**
@@ -92,6 +101,8 @@ final class TornadoExecutor {
     static final String EXACT_REUSE = JitnnConfig.current().get(JitnnConfig.REUSE_BUFFERS_EXACT);
     /** On CUDA, capture each plan as a CUDA graph and replay it (default on). */
     static final boolean CUDA_GRAPH = JitnnConfig.current().get(JitnnConfig.CUDA_GRAPH);
+    /** Inputs from this size are uploaded by {@link CudaUpload} on CUDA; 0: none. */
+    static final long OVERLAP_UPLOAD_BYTES = JitnnConfig.current().get(JitnnConfig.OVERLAP_UPLOAD_BYTES);
     /**
      * Ask TornadoVM to share kernels across array sizes (default on): a new batch or sequence size
      * then reuses the kernels compiled for earlier sizes instead of compiling every one again.
@@ -104,6 +115,8 @@ final class TornadoExecutor {
      * uploaded again. The plan is compiled once more when such an input is first seen.
      */
     static final boolean CARRY = JitnnConfig.current().get(JitnnConfig.PLAN_CARRY);
+    /** Requested outputs are copied to the host within the plan's execution (PlanCompiler; default on). */
+    static final boolean RESULTS_IN_PLAN = JitnnConfig.current().get(JitnnConfig.PLAN_RESULTS);
     static volatile boolean loaded;
 
     private TornadoExecutor() {

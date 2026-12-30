@@ -28,6 +28,14 @@ import ai.beestream.jitnn.Tensor;
  */
 public final class Tsne {
 
+    /**
+     * The smallest probability of a pair, as scikit-learn's (float64's epsilon). It is added up over
+     * n^2 pairs, so it has to be far below 1 / n^2: float32's epsilon, 1.2e-7, adds 0.27 to P's
+     * total of 1 at n = 1500, and early exaggeration multiplies that by 12, which outweighs the
+     * repulsion and shrinks the map to a point.
+     */
+    private static final float FLOOR = 2.220446e-16f;
+
     private final int components;
     private final float perplexity;
     private final int iterations;
@@ -82,7 +90,7 @@ public final class Tsne {
             Ml.step();
         }
         Tensor joint = p.add(p.transpose(0, 1));
-        return joint.div(joint.sum()).maximum(Tensor.scalar(1.1920929e-7f));
+        return joint.div(joint.sum()).maximum(Tensor.scalar(FLOOR));
     }
 
     /** The embedding [n, components] of samples x [n, features], starting from their PCA projection. */
@@ -107,7 +115,7 @@ public final class Tsne {
             float momentum = early ? 0.5f : 0.8f;
             Tensor pp = early ? p.mul(12.0f) : p;
             Tensor w = Ml.sqDistances(y, y).add(1.0f).reciprocal().mul(offDiag);
-            Tensor q = w.div(w.sum()).maximum(Tensor.scalar(1.1920929e-7f));
+            Tensor q = w.div(w.sum()).maximum(Tensor.scalar(FLOOR));
             Tensor pqw = pp.sub(q).mul(w);
             Tensor grad = pqw.sum(1, true).mul(y).sub(pqw.matmul(y)).mul(4.0f);
             Tensor same = update.mul(grad).lt(zero);

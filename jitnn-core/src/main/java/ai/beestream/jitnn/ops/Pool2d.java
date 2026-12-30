@@ -47,18 +47,38 @@ public final class Pool2d implements Op {
         return apply(x, k, stride, pad, 1);
     }
 
+    /**
+     * Max pooling padded by {@code pad} before each spatial axis and by as much after it as an
+     * {@code oh x ow} output needs; every window must hold an input element. Windows see only the
+     * input's elements, as max pooling over padding of the lowest value does.
+     */
+    public static Tensor max(Tensor x, int k, int stride, int pad, int oh, int ow) {
+        Checks.f32(x);
+        Checks.rank(x, 4);
+        if (k < 1 || stride < 1 || pad < 0 || pad >= k || oh < 1 || ow < 1 || (long) (oh - 1) * stride - pad >= x.dim(2) || (long) (ow - 1) * stride - pad >= x.dim(3)) {
+            throw new IllegalArgumentException("pool2d: bad kernel/stride/pad/output " + k + "/" + stride + "/" + pad + "/" + oh + "x" + ow + " for " + x.shape());
+        }
+        return record(x, k, stride, pad, oh, ow, 0);
+    }
+
     private static Tensor apply(Tensor x, int k, int stride, int pad, int mode) {
         Checks.f32(x);
         Checks.rank(x, 4);
         if (k < 1 || stride < 1 || pad < 0 || 2 * pad > k) {
             throw new IllegalArgumentException("pool2d: bad kernel/stride/pad " + k + "/" + stride + "/" + pad);
         }
-        int n = x.dim(0);
-        int c = x.dim(1);
         int h = x.dim(2);
         int w = x.dim(3);
         int oh = (h + 2 * pad - k) / stride + 1;
         int ow = (w + 2 * pad - k) / stride + 1;
+        return record(x, k, stride, pad, oh, ow, mode);
+    }
+
+    private static Tensor record(Tensor x, int k, int stride, int pad, int oh, int ow, int mode) {
+        int n = x.dim(0);
+        int c = x.dim(1);
+        int h = x.dim(2);
+        int w = x.dim(3);
         Tensor out = Tensor.result(Shape.of(n, c, oh, ow), DType.F32);
         int[] a = { n, c, h, w, oh, ow, k, stride, pad, mode };
         if (mode == 0) {

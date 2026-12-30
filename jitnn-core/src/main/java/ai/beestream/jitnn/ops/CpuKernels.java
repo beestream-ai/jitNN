@@ -136,10 +136,11 @@ final class CpuKernels {
     /**
      * out = act(conv2d(x, w) + bias) in NCHW: per image and group, the weight rows (packed once) times
      * the input's im2col columns, packed straight from the image (a 1 x 1, stride 1 convolution reads
-     * the image as the matrix itself).
+     * the image as the matrix itself). {@code uneven}: padded more after the axes than before them, which
+     * oneDNN and BNNS, given one padding, do not take.
      */
     static boolean conv2d(Tensor x, Tensor w, Tensor bias, Tensor out, int n, int cin, int h, int wd, int cout, int oh, int ow, int r, int stride, int pad, int dil, int groups,
-            boolean relu) {
+            boolean relu, boolean uneven) {
         MemorySegment xs = f32(x);
         MemorySegment wsg = f32(w);
         MemorySegment os = f32(out);
@@ -151,7 +152,7 @@ final class CpuKernels {
         int cog = cout / groups;
         int k = cg * r * r;
         int pixels = oh * ow;
-        boolean pointwise = r == 1 && stride == 1 && pad == 0;
+        boolean pointwise = r == 1 && stride == 1 && pad == 0 && !uneven;
         int epilogue = (bs != null ? Gemm.BIAS_ROW : 0) | (relu ? Gemm.RELU : 0);
         // the BLAS library, per image: the image's im2col matrix (the image itself for a 1 x 1,
         // stride 1 convolution) times the weights, the GEMM on all the library's threads
@@ -173,13 +174,13 @@ final class CpuKernels {
         };
         Storage weight = w.storage();
         Object owner = weight.isPersistent() ? weight : null;
-        Runnable onednn = !Dnnl.available() ? null
+        Runnable onednn = uneven || !Dnnl.available() ? null
                 : () -> Dnnl.conv2d(xs, wsg, owner, weight.version(), bs, os, n, cin, h, wd, cout, oh, ow, r, stride, pad, dil, groups, relu);
         // BNNS packs the weight and the bias into its filter: both versions name the filter's contents
         long versions = weight.version() * 1_000_003L + (bias != null ? bias.storage().version() : 0);
         Object owners = owner != null && (bias == null || bias.storage().isPersistent()) ? owner : null;
-        Runnable bnns = !Bnns.available() ? null : () -> Bnns.conv2d(xs, wsg, owners, versions, bs, os, n, cin, h, wd, cout, oh, ow, r, stride, pad, dil, groups, relu);
-        Race.run("conv2d " + n + "x" + cin + "x" + h + "x" + wd + " " + cout + " r" + r + " s" + stride + " p" + pad + " d" + dil + " g" + groups + (relu ? " relu" : ""),
+        Runnable bnns = uneven || !Bnns.available() ? null : () -> Bnns.conv2d(xs, wsg, owners, versions, bs, os, n, cin, h, wd, cout, oh, ow, r, stride, pad, dil, groups, relu);
+        Race.run("conv2d " + n + "x" + cin + "x" + h + "x" + wd + " " + cout + " r" + r + " s" + stride + " p" + pad + " d" + dil + " g" + groups + (relu ? " relu" : "") + (uneven ? " uneven" : ""),
                 () -> conv2dKernel(xs, wsg, os, bs, w, n, cin, h, wd, cout, oh, ow, r, stride, pad, dil, groups, cg, cog, k, pixels, pointwise, epilogue), blas, onednn, bnns);
         return true;
     }

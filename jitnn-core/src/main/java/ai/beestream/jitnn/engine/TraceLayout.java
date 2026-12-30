@@ -35,9 +35,10 @@ import ai.beestream.jitnn.Tensor;
  * @param structure the cache key without the persistent storages' identities (plans of the same
  *                  structure can be reused for other weights)
  * @param ids       the persistent storages' identities, appended to the structure for the full key
+ * @param wanted    the storages requested on the host at this sync (fetched once the plan has run)
  */
 record TraceLayout(List<Node> nodes, List<Storage> slots, IdentityHashMap<Storage, Integer> slotOf, int[] kinds, boolean[] written, boolean[] recyclable, int[] lastUse,
-        Set<Storage> unread, String structure, String ids) {
+        Set<Storage> unread, String structure, String ids, Set<Storage> wanted) {
 
     /** Lays out {@code nodes} (the rewritten trace); {@code prefix} starts the key (device, slot, libraries, tuning). */
     static TraceLayout of(List<Node> nodes, Tensor[] wanted, String prefix) {
@@ -137,6 +138,6 @@ record TraceLayout(List<Node> nodes, List<Storage> slots, IdentityHashMap<Storag
                 unread.add(s);
             }
         }
-        return new TraceLayout(nodes, slots, slotOf, kinds, written, recyclable, lastUse, unread, key.toString(), ids.toString());
+        return new TraceLayout(nodes, slots, slotOf, kinds, written, recyclable, lastUse, unread, key.toString(), ids.toString(), wantedSet);
     }
 }

@@ -40,6 +40,14 @@ final class Devices {
     private static final ThreadLocal<String> CURRENT = ThreadLocal.withInitial(() -> SPEC);
     private static final java.util.Map<String, TornadoVMBackendType> BACKENDS = new java.util.concurrent.ConcurrentHashMap<>();
 
+    static {
+        // Native sets TornadoVM properties (tornado.mlx.async, tornado.cuda.payloadAlignment) that TornadoVM's
+        // drivers read once, when their classes load: set them before this class first touches a device. On Metal,
+        // a driver loaded first kept tornado.mlx.async off while MLX read it on: MLX did not wait, the driver did not
+        // wait for MLX, host reads saw zeros, and the MLX probe failed (an FP16 matmul as the first operation).
+        Native.requested();
+    }
+
     private Devices() {
     }
 
@@ -117,6 +125,19 @@ final class Devices {
     /** The backend type of the device plans run on. */
     static TornadoVMBackendType backend() {
         return BACKENDS.computeIfAbsent(key(), k -> device().getTornadoVMBackend());
+    }
+
+    private static final java.util.Map<String, Boolean> UPLOADS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Whether {@link CudaUpload} can upload inputs to the device plans run on. */
+    static boolean uploads() {
+        return backend() == TornadoVMBackendType.CUDA && UPLOADS.computeIfAbsent(key(), k -> {
+            try {
+                return uk.ac.manchester.tornado.runtime.library.LibraryRegistry.isSupported(CudaUpload.LIBRARY, device());
+            } catch (LinkageError e) {
+                return false;
+            }
+        });
     }
 
     private static final java.util.Map<String, Long> LOCAL_MEMORY = new java.util.concurrent.ConcurrentHashMap<>();

@@ -67,7 +67,8 @@ public final class Compact {
         Tensor[] s = scan(x, CompactKernels.NONZERO);
         int count = count(s[3]);
         if (count == 0) {
-            return Tensor.of(new int[0], 0, x.rank());
+            // an empty [0, rank] result, as maskedSelect's empty case: host data of length 0 gets a 1-element storage
+            return Tensor.result(Shape.of(0, Math.max(x.rank(), 1)), DType.I32);
         }
         return coords(x, s, count, 0);
     }

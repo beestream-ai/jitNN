@@ -74,6 +74,37 @@ class OpsAccelTest {
         return Tensor.of(seq(n, scale, offset), dims);
     }
 
+    /**
+     * Batch-one products (M = 1, B stored [N, K]) run the GEMV kernel: K below, at and above its 64
+     * threads, one to many outputs, each epilogue (none, bias, bias + ReLU, bias + GELU), and a matmul with B^T
+     * (A as a row or, transposed, as a column).
+     */
+    @Test
+    void batchOneGemv() {
+        int[][] shapes = { { 200, 278 }, { 200, 200 }, { 2, 200 }, { 1, 1 }, { 5, 63 }, { 64, 64 }, { 1000, 65 }, { 37, 1031 } };
+        for (int[] s : shapes) {
+            int n = s[0];
+            int k = s[1];
+            int seed = 400 + 3 * n + k;
+            Supplier<Tensor> x = () -> Tensor.uniform(seed, -1, 1, 1, k);
+            Supplier<Tensor> w = () -> Tensor.uniform(seed + 1, -0.1f, 0.1f, n, k);
+            Supplier<Tensor> b = () -> Tensor.uniform(seed + 2, -1, 1, n);
+            same("gemv linear 1x" + k + " -> " + n, () -> F.linear(x.get(), w.get(), b.get()), 1e-5, 2e-5);
+            same("gemv linear + ReLU 1x" + k + " -> " + n, () -> F.linearRelu(x.get(), w.get(), b.get()), 1e-5, 2e-5);
+            same("gemv linear, no bias, 1x" + k + " -> " + n, () -> F.linear(x.get(), w.get(), null), 1e-5, 2e-5);
+            // fused into the epilogue at inference (Fusion: linear + GELU)
+            same("gemv linear + GELU 1x" + k + " -> " + n, () -> Grad.inference(() -> F.linear(x.get(), w.get(), b.get()).gelu()), 1e-5, 2e-5);
+        }
+        same("gemv matmul B^T", () -> Tensor.uniform(450, -1, 1, 1, 300).matmul(Tensor.uniform(451, -1, 1, 70, 300), false, true), 1e-5, 2e-5);
+        same("gemv matmul A^T B^T", () -> Tensor.uniform(452, -1, 1, 300, 1).matmul(Tensor.uniform(453, -1, 1, 70, 300), true, true), 1e-5, 2e-5);
+        // three batch-one layers in one plan, as the airline MLP (278 -> 200 -> 200 -> 2)
+        same("gemv MLP", () -> Grad.inference(() -> {
+            Tensor h = F.linearRelu(Tensor.uniform(460, -1, 1, 1, 278), Tensor.uniform(461, -0.1f, 0.1f, 200, 278), Tensor.uniform(462, -1, 1, 200));
+            h = F.linearRelu(h, Tensor.uniform(463, -0.1f, 0.1f, 200, 200), Tensor.uniform(464, -1, 1, 200));
+            return F.linear(h, Tensor.uniform(465, -0.1f, 0.1f, 2, 200), Tensor.uniform(466, -1, 1, 2));
+        }), 1e-5, 2e-5);
+    }
+
     /** A model loaded again after the first was closed (its weights released) reuses its plans. */
     @Test
     void releasedWeightsReusePlans() {

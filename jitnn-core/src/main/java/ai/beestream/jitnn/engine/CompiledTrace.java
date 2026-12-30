@@ -46,10 +46,14 @@ final class CompiledTrace {
     /** Per slot, the storage the slot is currently bound to (persistent: fixed). */
     final Storage[] bound;
     final int tasks;
+    /** TornadoVM task graphs the plan is cut into (each its own CUDA graph launch). */
+    int graphs;
 
     /** Per slot: an intermediate whose buffer is reused inside the trace (stale after execution). */
     boolean[] recyclable;
     long intermediateBytes;
+    /** Bytes of the plan's buffers: its intermediates, its inputs and its copies of persistent storages. */
+    long heldBytes;
     /** The arrays some task of the plan reads or writes (identity): only these have device copies. */
     java.util.Set<Object> deviceArrays;
     /** TornadoExecutor's execution count at this plan's latest execution (idle eviction). */
@@ -62,6 +66,13 @@ final class CompiledTrace {
     int[] carry;
     /** Per input slot, the intermediate slot of the previous execution it was seen to read (-1: none); null when none was seen. */
     int[] seenCarry;
+    /**
+     * Per slot: an intermediate the plan copies to its host array at the end of every execution (requested
+     * when it was compiled), so it is host-valid once the plan has run; null when there is none.
+     */
+    boolean[] toHost;
+    /** Per input slot, how {@link CudaUpload} uploads it after the first execution (null: the plan does); null when there is none. */
+    CudaUpload.Target[] uploads;
 
     /** "graph.task" keys of the profiler log and the operator each task belongs to (profiling only). */
     java.util.Map<String, String> taskLabels;
