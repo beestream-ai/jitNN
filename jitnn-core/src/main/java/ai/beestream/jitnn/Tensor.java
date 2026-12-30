@@ -733,7 +733,8 @@ public final class Tensor implements AutoCloseable {
      * Overwrites a persistent tensor's contents from the host (e.g. loading weights). Other threads
      * may be running operators that read the tensor: this waits for them, and each run sees either the
      * old contents or the new. Tensors overwritten one after the other do not change together: a run
-     * in between sees the new contents of some of them only.
+     * in between sees the new contents of some of them only. Reading the tensor itself on another thread
+     * meanwhile ({@link #toFloatArray}) is not a run, and can return a mix of old and new values.
      */
     public void copyFrom(float[] values) {
         if (values.length != numel() || storage.dtype() != DType.F32) {

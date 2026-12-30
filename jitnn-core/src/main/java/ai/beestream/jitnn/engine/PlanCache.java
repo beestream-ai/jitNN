@@ -320,9 +320,13 @@ final class PlanCache {
         return !CLOSING.isEmpty() && CAPTURES.size() == 1 && CAPTURES.containsKey(Devices.key());
     }
 
-    /** Waits until the plans closed so far are freed (after an out-of-memory error, before the retry). */
+    /**
+     * Waits until the plans closed so far are freed (after an out-of-memory error, before the retry).
+     * Not while another device records, as in {@link #closingFirst}: the retry may then run out of
+     * memory again, but it reports that instead of waiting for a run that waits for this one.
+     */
     private static void awaitClosed() {
-        while (!CLOSING.isEmpty()) {
+        while (closingFirst()) {
             WRITTEN.awaitUninterruptibly();
         }
     }
