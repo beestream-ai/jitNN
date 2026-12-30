@@ -24,6 +24,7 @@ import static ai.beestream.jitnn.engine.TornadoExecutor.WRITTEN;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -52,6 +53,9 @@ import uk.ac.manchester.tornado.api.exceptions.TornadoOutOfMemoryException;
 final class SharedWeights {
 
     private static final boolean ENABLED = SLOTS > 1 && JitnnConfig.current().get(JitnnConfig.SHARE_WEIGHTS);
+
+    /** Where TornadoVM orders the work of plans that share buffers. */
+    private static final Set<TornadoVMBackendType> BACKENDS = EnumSet.of(TornadoVMBackendType.CUDA, TornadoVMBackendType.HIP, TornadoVMBackendType.OPENCL, TornadoVMBackendType.METAL);
 
     /** Weights per task of a holder's graph. */
     private static final int TASK_WEIGHTS = 64;
@@ -85,7 +89,7 @@ final class SharedWeights {
             g.transferToDevice(DataTransferMode.FIRST_EXECUTION, arrays);
             for (int from = 0; from < arrays.length; from += TASK_WEIGHTS) {
                 Object[] some = java.util.Arrays.copyOfRange(arrays, from, Math.min(from + TASK_WEIGHTS, arrays.length));
-                g.libraryTask("hold" + from / TASK_WEIGHTS, a -> CudaUpload.hold(some), some[0]);
+                g.libraryTask("hold" + from / TASK_WEIGHTS, a -> HoldTask.of(some), some[0]);
             }
             g.persistOnDevice(arrays);
             graph = g.snapshot();
@@ -144,7 +148,7 @@ final class SharedWeights {
      * {@link #compiled} must follow.
      */
     static Holder[] claim(TraceLayout layout) {
-        if (!ENABLED || Devices.backend() != TornadoVMBackendType.CUDA) {
+        if (!ENABLED || !BACKENDS.contains(Devices.backend())) {
             return null;
         }
         String device = Devices.key();

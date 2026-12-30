@@ -41,8 +41,8 @@ import ai.beestream.jitnn.Tensor;
 
 /**
  * The plans of all concurrency slots read one device copy of a weight, and always its current
- * contents. Needs {@code -Djitnn.test.extra=-Djitnn.concurrency=4} and a CUDA device; the eviction
- * test needs {@code -Djitnn.cudaGraph=false} as well.
+ * contents. Needs {@code -Djitnn.test.extra=-Djitnn.concurrency=4}; the eviction test needs
+ * {@code -Djitnn.cudaGraph=false} as well on CUDA.
  */
 class SharedWeightsAccelTest {
 
@@ -54,7 +54,7 @@ class SharedWeightsAccelTest {
     @BeforeEach
     void sharing() {
         JitnnRuntime.with(Backend.TORNADO, () -> {
-            Assumptions.assumeTrue(TornadoExecutor.SLOTS >= THREADS && Devices.backend() == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA);
+            Assumptions.assumeTrue(TornadoExecutor.SLOTS >= THREADS);
             return null;
         });
     }
@@ -217,7 +217,7 @@ class SharedWeightsAccelTest {
     @Test
     void plansOfManyWeightsAreEvictedWhileOthersRun() throws Exception {
         // closing a plan while another thread captures a CUDA graph fails the capture, with or without shared weights
-        Assumptions.assumeFalse(TornadoExecutor.CUDA_GRAPH);
+        Assumptions.assumeFalse(TornadoExecutor.CUDA_GRAPH && JitnnRuntime.with(Backend.TORNADO, Devices::backend) == uk.ac.manchester.tornado.api.enums.TornadoVMBackendType.CUDA);
         int limit = TornadoExecutor.CACHE_SMALL;
         TornadoExecutor.CACHE_SMALL = 3;
         try {

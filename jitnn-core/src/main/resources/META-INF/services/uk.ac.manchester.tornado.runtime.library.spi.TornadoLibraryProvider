@@ -1,1 +1,2 @@
 ai.beestream.jitnn.engine.CudaUpload
+ai.beestream.jitnn.engine.HoldTask

@@ -238,7 +238,7 @@ public final class JitnnConfig {
     public static final Option<Integer> CONCURRENCY = integer("jitnn.concurrency", 1, RUNTIME, "`1`", "concurrent execution slots, each with its own plans and device buffers (weights included, unless `jitnn.shareWeights` applies); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot");
 
     /** {@code jitnn.shareWeights}. */
-    public static final Option<Boolean> SHARE_WEIGHTS = bool("jitnn.shareWeights", true, RUNTIME, "`true`", "on CUDA with `jitnn.concurrency` above 1, plans that only read a weight use one device copy of it; `false` gives every slot its own");
+    public static final Option<Boolean> SHARE_WEIGHTS = bool("jitnn.shareWeights", true, RUNTIME, "`true`", "with `jitnn.concurrency` above 1, plans that only read a weight use one device copy of it; `false` gives every slot its own");
 
     /** {@code jitnn.cpu.threads}. */
     public static final Option<Integer> CPU_THREADS = integer("jitnn.cpu.threads", null, RUNTIME, "the physical cores this process may use, at most one socket's; on Apple silicon the performance cores", "threads of the `cpu` backend's parallel loops, the calling thread included");
