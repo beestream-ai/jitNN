@@ -27,6 +27,7 @@ import ai.beestream.jitnn.JitnnConfig;
 import ai.beestream.jitnn.Shape;
 import ai.beestream.jitnn.Tensor;
 import ai.beestream.jitnn.onnx.OnnxModel.Node;
+import ai.beestream.jitnn.ops.Indexing;
 
 /**
  * The ONNX operators jitNN runs, each mapped onto jitNN operations. Integer-valued shape
@@ -1152,6 +1153,21 @@ final class OnnxOps {
             System.arraycopy(ids.shape().dims(), 0, dims, ax, ids.rank());
             System.arraycopy(xd, ax + 1, dims, ax + ids.rank(), x.rank() - ax - 1);
             return one(Value.of(x.indexSelect(ax, ids.reshape(ids.numel())).reshape(dims), data.type));
+        });
+        HANDLERS.put("GatherElements", (n, in) -> {
+            Value data = in.get(0);
+            Value idx = in.get(1);
+            // integers are gathered as INT32, so that they stay exact and an integer output is INT32
+            Tensor x = data.type == OnnxModel.INT64 || data.type == OnnxModel.INT32 ? int32(data) : t(in, 0);
+            int ax = axis(n.attrInt("axis", 0), x.rank());
+            if (idx.isHost()) {
+                for (long i : idx.ints) { // computed indices cannot be checked here: the operator clamps them
+                    if (i < -x.dim(ax) || i >= x.dim(ax)) {
+                        throw new IllegalArgumentException("index " + i + " outside axis " + ax + " of " + x.shape());
+                    }
+                }
+            }
+            return one(Value.of(Indexing.gatherElements(x, ax, int32(idx)), data.type));
         });
         HANDLERS.put("GatherND", (n, in) -> {
             Tensor x = t(in, 0);
