@@ -69,6 +69,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](OPERA
 | `jitnn-llm` | optional (`-Pllm`): text generation through jitllm, `Llm` |
 | `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is the only DJL engine on the class path; [how to use it](DJL.md)) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](EXAMPLES.md)) |
+| `jitnn-native-image` | GraalVM native images of jitNN applications on TornadoVM's CUDA backend ([NATIVE_IMAGE.md](NATIVE_IMAGE.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
 | `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) ships it |
 
@@ -312,6 +313,7 @@ CONFIGURATION
 
 OPERATORS
 NATIVE
+NATIVE_IMAGE
 CPU_BACKEND
 api
 ```
