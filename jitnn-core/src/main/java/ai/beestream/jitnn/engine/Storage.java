@@ -361,6 +361,126 @@ public final class Storage {
         }
     }
 
+    /** Runs in progress that read or write this persistent storage ({@link #enter}). */
+    private final java.util.concurrent.atomic.AtomicInteger users = new java.util.concurrent.atomic.AtomicInteger();
+    /**
+     * A thread is overwriting the contents, or waiting for the runs in progress to end so that it can.
+     * Set before {@link #users} is read, as a run counts itself before it reads this: one sees the other.
+     */
+    private volatile boolean overwriting;
+
+    /** Runs the calling thread is in: one inside another does not wait for a thread that waits for the outer one. */
+    private static final ThreadLocal<int[]> DEPTH = ThreadLocal.withInitial(() -> new int[1]);
+
+    /**
+     * Begins a run of {@code nodes}: until {@link #exit}, {@link #overwrite} does not change the
+     * persistent storages they use, whose host arrays the run may read at any time. Waits for the
+     * overwrites in progress. Returns those storages.
+     */
+    static Set<Storage> enter(java.util.List<Node> nodes) {
+        Set<Storage> used = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Node n : nodes) {
+            for (ai.beestream.jitnn.Tensor t : n.inputs) {
+                if (t.storage().persistent) {
+                    used.add(t.storage());
+                }
+            }
+            for (ai.beestream.jitnn.Tensor t : n.outputs) {
+                if (t.storage().persistent) {
+                    used.add(t.storage());
+                }
+            }
+        }
+        int[] depth = DEPTH.get();
+        for (Storage s : used) {
+            s.users.incrementAndGet();
+        }
+        while (depth[0] == 0 && overwritten(used)) {
+            leave(used);
+            LOCK.lock();
+            try {
+                while (overwritten(used)) {
+                    WRITTEN.awaitUninterruptibly();
+                }
+            } finally {
+                LOCK.unlock();
+            }
+            for (Storage s : used) {
+                s.users.incrementAndGet();
+            }
+        }
+        depth[0]++;
+        return used;
+    }
+
+    /** Ends the run that {@link #enter} began. */
+    static void exit(Set<Storage> used) {
+        DEPTH.get()[0]--;
+        leave(used);
+    }
+
+    private static boolean overwritten(Set<Storage> used) {
+        for (Storage s : used) {
+            if (s.overwriting) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void leave(Set<Storage> used) {
+        boolean awaited = false;
+        for (Storage s : used) {
+            awaited |= s.users.decrementAndGet() == 0 && s.overwriting;
+        }
+        if (awaited) {
+            LOCK.lock();
+            try {
+                WRITTEN.signalAll();
+            } finally {
+                LOCK.unlock();
+            }
+        }
+    }
+
+    /**
+     * Overwrites the contents from the host: {@code write} fills the host array. Runs in progress on
+     * other threads end first and later ones wait, so each reads either the old contents or the new.
+     */
+    public void overwrite(java.util.function.Consumer<TornadoNativeArray> write) {
+        // operators recorded so far may still read or write it
+        Engine.sync();
+        boolean alone = DEPTH.get()[0] == 0;
+        if (alone) {
+            LOCK.lock();
+            try {
+                while (overwriting) {
+                    WRITTEN.awaitUninterruptibly();
+                }
+                overwriting = true;
+                while (users.get() > 0) {
+                    WRITTEN.awaitUninterruptibly();
+                }
+            } finally {
+                LOCK.unlock();
+            }
+        }
+        try {
+            write.accept(host());
+            hostWritten();
+        } finally {
+            if (alone) {
+                LOCK.lock();
+                try {
+                    overwriting = false;
+                    WRITTEN.signalAll();
+                } finally {
+                    LOCK.unlock();
+                }
+            }
+        }
+    }
+
     /** Marks the host copy as newer than every device copy (after the user wrote it). */
     public void hostWritten() {
         if (stale) {

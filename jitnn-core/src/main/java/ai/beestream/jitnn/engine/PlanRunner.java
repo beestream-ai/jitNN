@@ -212,27 +212,19 @@ final class PlanRunner {
                 }
             }
         }
-        for (int i = 0; i < slots.size(); i++) {
-            Storage s = slots.get(i);
-            if (ct.kinds[i] == CompiledTrace.PERSISTENT && !s.validOn.contains(ct) && !SharedWeights.shared(ct, i)) {
-                if (!s.hostValid) {
-                    fetch(s);
-                }
-                if (ct.executions > 0) {
-                    transfers[2]++;
-                    transfers[3] += s.numel;
-                    ct.plan.transferToDevice(s.array);
-                }
-            }
-        }
         // A fetch from this plan (another thread reading an output) finishes before the slots are
         // rebound: a fetched output is then host-valid and detached below, before this execution
         // reuses its buffer. The lock is held from here until the plan is marked busy.
-        // Shared weights are brought up to date last, so that no other plan changes them in between.
-        while (!SharedWeights.refresh(ct, slots) || ct.busy) {
-            if (ct.busy) {
-                WRITTEN.awaitUninterruptibly();
+        // Weights are brought up to date last, so that no other plan changes them in between.
+        boolean captures = ct.executions == 0 && ct.cudaGraph;
+        while (true) {
+            if (!refresh(ct, slots) || !SharedWeights.refresh(ct, slots)) {
+                continue;
             }
+            if (!ct.busy && !(captures && PlanCache.closingFirst())) {
+                break;
+            }
+            WRITTEN.awaitUninterruptibly();
         }
         for (int i = 0; i < slots.size(); i++) {
             if (ct.kinds[i] != CompiledTrace.INTERMEDIATE) {
@@ -278,6 +270,9 @@ final class PlanRunner {
             // so plans on other devices (data-parallel ranks, whose collectives wait for each
             // other) run at the same time.
             ct.busy = true;
+            if (captures) {
+                PlanCache.captureBegins();
+            }
             if (writes) {
                 for (int i = 0; i < slots.size(); i++) {
                     if (ct.written[i]) {
@@ -307,6 +302,9 @@ final class PlanRunner {
                     LOCK.lock();
                 }
                 ct.busy = false;
+                if (captures) {
+                    PlanCache.captureEnded();
+                }
                 if (writes) {
                     for (int i = 0; i < slots.size(); i++) {
                         if (slots.get(i).writer == ct) {
@@ -377,6 +375,38 @@ final class PlanRunner {
                 s.stale = ct.recyclable != null && ct.recyclable[i];
             }
         }
+    }
+
+    /**
+     * Brings the plan's own copies of weights up to date (on its first run, their host arrays, which it
+     * uploads itself). False when the lock was released to wait, so that something may have changed:
+     * call it again.
+     */
+    private static boolean refresh(CompiledTrace ct, List<Storage> slots) {
+        for (int i = 0; i < slots.size(); i++) {
+            Storage s = slots.get(i);
+            if (ct.kinds[i] != CompiledTrace.PERSISTENT || SharedWeights.shared(ct, i)) {
+                continue;
+            }
+            if (s.writer != null) {
+                awaitWritten(s, ct);
+                return false;
+            }
+            if (s.validOn.contains(ct)) {
+                continue;
+            }
+            if (!s.hostValid) {
+                fetch(s);
+                return false;
+            }
+            if (ct.executions > 0) {
+                transfers[2]++;
+                transfers[3] += s.numel;
+                ct.plan.transferToDevice(s.array);
+                s.validOn.add(ct);
+            }
+        }
+        return true;
     }
 
     static CompiledTrace idleCopy(Storage s) {

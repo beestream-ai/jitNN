@@ -24,6 +24,15 @@ final class ReferenceExecutor {
     }
 
     static void run(Node node) {
+        java.util.Set<Storage> used = Storage.enter(java.util.List.of(node));
+        try {
+            compute(node);
+        } finally {
+            Storage.exit(used);
+        }
+    }
+
+    private static void compute(Node node) {
         for (Tensor t : node.inputs) {
             Engine.ensureHost(t.storage());
         }

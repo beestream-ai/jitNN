@@ -303,6 +303,7 @@ public final class Engine {
         if (nodes.isEmpty()) {
             return;
         }
+        java.util.Set<Storage> used = Storage.enter(nodes);
         try {
             if (backend() == Backend.CPU) {
                 CpuExecutor.run(nodes, wanted);
@@ -311,6 +312,8 @@ public final class Engine {
             }
         } catch (RuntimeException e) {
             throw JitnnException.wrap("running " + nodes.size() + " operators on " + (backend() == Backend.CPU ? "the CPU backend" : Devices.name()), e);
+        } finally {
+            Storage.exit(used);
         }
         // the run finished without error: this thread computed these outputs (Storage.isSyncedHere)
         Thread self = Thread.currentThread();
