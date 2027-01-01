@@ -90,7 +90,7 @@ else
     echo "::warning::$backend: llm gate skipped, $data/llm/model.gguf not found (run scripts/ci/stage-test-data.sh on this runner)"
 fi
 
-rm -rf ./*/target/surefire-reports "ci-reports/$backend"
+rm -rf ./*/target/surefire-reports ./*/*/target/surefire-reports "ci-reports/$backend"
 # every module runs even when an earlier one has failures; the reports decide
 ./mvnw -B -ntp test -Pllm,accel-tests -Dmaven.test.failure.ignore=true \
     -Djitnn.test.device="$device" \
@@ -98,7 +98,9 @@ rm -rf ./*/target/surefire-reports "ci-reports/$backend"
     ${gates[@]+"${gates[@]}"}
 
 mkdir -p "ci-reports/$backend"
-cp ./*/target/surefire-reports/TEST-*.xml "ci-reports/$backend/" 2>/dev/null || { echo "::error::$backend: no test reports"; exit 1; }
+# jitnn-spring-ai's modules are a directory deeper
+find . -path './*/target/surefire-reports/TEST-*.xml' -not -path './target/*' -exec cp {} "ci-reports/$backend/" \;
+ls "ci-reports/$backend"/TEST-*.xml >/dev/null 2>&1 || { echo "::error::$backend: no test reports"; exit 1; }
 failed=$(grep -lE '(failures|errors)="[1-9]' "ci-reports/$backend"/TEST-*.xml || true)
 if [ -n "$failed" ]; then
     for f in $failed; do echo "::error::$backend: failures in $(basename "$f" .xml | sed 's/^TEST-//')"; done

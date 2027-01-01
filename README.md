@@ -60,6 +60,7 @@ walks through the code.
 | Several devices | collectives and data-parallel training across devices and processes, through NCCL on NVIDIA, with synchronised BatchNorm |
 | Importers | ONNX (`jitnn-onnx`), TensorFlow SavedModels and GraphDefs (`jitnn-tf`), GGUF (`jitnn-gguf`), text generation from GGUF models through jitllm (`jitnn-llm`, optional) |
 | DJL | `jitnn-djl`: a Deep Java Library engine; DJL's NDArrays, blocks, `Trainer` and `Predictor` run on jitNN |
+| Spring AI | `jitnn-spring-ai`: an `EmbeddingModel` over ONNX text encoders, with Spring Boot auto-configuration and a starter ([how to use it](jitnn-spring-ai/README.md)) |
 | Extensions | `CustomOp`: your own `KernelContext` kernel, with an optional gradient, compiled into the same plans |
 
 Every operator, with its kernels and gradient, is listed in [OPERATORS.md](docs/OPERATORS.md).
@@ -75,6 +76,7 @@ Every operator, with its kernels and gradient, is listed in [OPERATORS.md](docs/
 | `jitnn-gguf` | the GGUF reader: `GgufFile` |
 | `jitnn-llm` | optional (`-Pllm`): text generation through jitllm, `Llm` |
 | `jitnn-djl` | the DJL engine, named `jitNN` (the default engine when it is the only DJL engine on the class path; [how to use it](docs/DJL.md)) |
+| `jitnn-spring-ai` | the Spring AI integration: `JitnnEmbeddingModel`, its auto-configuration and the starter `jitnn-spring-ai-spring-boot-starter` ([how to use it](jitnn-spring-ai/README.md)) |
 | `jitnn-examples` | runnable examples after DL4J, Deep Netts, DJL, PyTorch, Keras, H2O, Tribuo and Smile ([README](jitnn-examples/README.md)) |
 | `jitnn-bom` | the bill of materials: import it to use modules of one version |
 | `jitnn-all` | every module except `jitnn-llm`, and TornadoVM with every backend (Metal, CUDA, HIP, OpenCL), in one jar, `jitnn-<version>.jar`, which runs with `java` alone on any machine. Each [release](https://github.com/beestream-ai/jitNN/releases) ships it |
