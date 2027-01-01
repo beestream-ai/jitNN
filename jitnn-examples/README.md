@@ -59,6 +59,24 @@ Results are with the default arguments.
 | `BertFillMask` | BERT's masked-word task | bert-base-uncased from Hugging Face fills in `[MASK]` | "The capital of France is [MASK]." gives paris | `java ai.beestream.jitnn.examples.BertFillMask` |
 | `Gpt2TextGeneration` | DJL TextGeneration | GPT-2 (124M) from Hugging Face continues a prompt; one compiled plan serves every token | the continued text | `java ai.beestream.jitnn.examples.Gpt2TextGeneration` |
 
+### An LLM from scratch
+
+The `llm` package builds GPT-2 from its parts, pretrains it and finetunes it, one program per chapter of Sebastian
+Raschka's [Build a Large Language Model (From Scratch)](https://github.com/rasbt/LLMs-from-scratch), with the book's
+settings. The tokenizer, attention, LayerNorm, GELU, the transformer block, LoRA, text generation and the training loop
+are written out in plain Java on jitNN's tensors, to be read; `NanoGptShakespeare` and `Gpt2TextGeneration` show the same
+with jitNN's fused attention.
+
+| Example | Chapter | What it does | Result | Command |
+|---|---|---|---|---|
+| `llm.Ch02Tokens` | 2 | trains a byte-pair tokenizer on a short story, loads GPT-2's, and cuts the story into inputs and next tokens | 5,145 GPT-2 tokens, as in the book | `java ai.beestream.jitnn.examples.llm.Ch02Tokens` |
+| `llm.Ch03Attention` | 3 | attention step by step: similarity, queries, keys and values, the causal mask, several heads | the book's attention weights | `java ai.beestream.jitnn.examples.llm.Ch03Attention` |
+| `llm.Ch04Gpt` | 4 | builds GPT-2's smallest size with random weights and lets it write | 163,009,536 parameters; noise | `java ai.beestream.jitnn.examples.llm.Ch04Gpt` |
+| `llm.Ch05Pretrain` | 5, appendix D | pretrains it on the story for 10 epochs; `schedule` adds warm-up, cosine decay and clipping | training loss 1.2, validation loss 6.4 after 10 epochs (it learns the story by heart); the training loss ends between 0.2 and 1.8 depending on the seed | `java ai.beestream.jitnn.examples.llm.Ch05Pretrain` |
+| `llm.Ch05Gpt2` | 5 | loads OpenAI's GPT-2 weights (124M to 1.5B) into the same model and continues a prompt | "Every effort moves you forward. The first step is to understand the importance of your work.", as in the book | `java ai.beestream.jitnn.examples.llm.Ch05Gpt2` |
+| `llm.Ch06SpamClassifier` | 6, appendix E | finetunes GPT-2 to tell spam from normal text messages: its last block, or with `lora` low-rank updates of every layer | 90.3% test accuracy (97% to 99% with three other seeds), 98.0% with `lora` | `java ai.beestream.jitnn.examples.llm.Ch06SpamClassifier` |
+| `llm.Ch07Instructions` | 7 | finetunes GPT-2 (medium, a 1.5 GB download, or `small`) to follow instructions, then answers new ones | `small`: validation loss 4.05 to 0.73 in 2 epochs; answers in the right form, often with wrong facts | `java ai.beestream.jitnn.examples.llm.Ch07Instructions` |
+
 ### Classical machine learning
 
 | Example | After | What it does | Result | Command |
@@ -79,6 +97,7 @@ Results are with the default arguments.
 
 The examples download, on first use: MNIST, CIFAR-10, Tiny Shakespeare (from char-rnn), Cora
 (LINQS), the IMDB reviews (fast.ai's copy of Maas et al.), MovieLens ml-latest-small (GroupLens),
-the prostate data (H2O), the red wine quality data (UCI), ResNet-50 from the ONNX model zoo, and
-GPT-2 and bert-base-uncased from Hugging Face. The iris data (UCI, CC BY 4.0, see
+the prostate data (H2O), the red wine quality data (UCI), ResNet-50 from the ONNX model zoo,
+GPT-2 and bert-base-uncased from Hugging Face, the SMS Spam Collection (UCI), and "The Verdict" and the
+instruction data from the LLMs-from-scratch repository. The iris data (UCI, CC BY 4.0, see
 [NOTICE](../NOTICE)) ships with the module.

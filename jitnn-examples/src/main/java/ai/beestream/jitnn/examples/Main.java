@@ -128,7 +128,7 @@ public final class Main {
         return classes.stream()
                 .filter(c -> c.startsWith(dir) && c.endsWith(".class") && !c.contains("$"))
                 .map(c -> c.substring(dir.length(), c.length() - ".class".length()).replace('/', '.'))
-                .filter(name -> !name.contains(".") || name.startsWith("djl."))
+                .filter(name -> !name.contains(".") || name.startsWith("djl.") || name.startsWith("llm."))
                 .filter(name -> mainOf(name) != null)
                 .sorted()
                 .toList();

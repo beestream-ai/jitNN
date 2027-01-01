@@ -46,3 +46,10 @@ third-party material listed below, under its own license.
 
    mvnw, mvnw.cmd and .mvn/wrapper/ are from the Apache Maven project
    (The Apache Software Foundation) and keep their own license headers.
+
+4. LLMs-from-scratch, under the Apache License, Version 2.0
+
+   The examples in jitnn-examples/src/main/java/ai/beestream/jitnn/examples/llm/ follow the code of
+   Sebastian Raschka, "Build a Large Language Model (From Scratch)", Manning, 2024,
+   https://github.com/rasbt/LLMs-from-scratch, rewritten in Java on jitNN.
+   Copyright (c) Sebastian Raschka.
