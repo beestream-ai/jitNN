@@ -80,7 +80,7 @@ final class PlanCache {
             CompiledTrace victim = null;
             CompiledTrace newest = null;
             for (CompiledTrace c : values()) {
-                if (victim == null && local(c) && !c.busy && small(c) == evictSmall) {
+                if (victim == null && local(c) && c.idle() && small(c) == evictSmall) {
                     victim = c;
                 }
                 newest = c;
@@ -125,7 +125,7 @@ final class PlanCache {
                 CompiledTrace ct = it.next();
                 boolean measured = ct.key.contains("AT{");
                 boolean stale = !java.util.Collections.disjoint(ct.choices, choices);
-                if ((measured || stale) && !ct.busy && local(ct)) {
+                if ((measured || stale) && ct.idle() && local(ct)) {
                     close(ct);
                     it.remove();
                 }
@@ -146,7 +146,7 @@ final class PlanCache {
             return null;
         }
         for (CompiledTrace c : candidates) {
-            boolean fits = !c.closed && !c.busy;
+            boolean fits = !c.closed && c.idle();
             for (int i = 0; fits && i < kinds.length; i++) {
                 Storage s = slots.get(i);
                 Storage old = c.bound[i];
@@ -155,7 +155,7 @@ final class PlanCache {
                 }
                 // the storage's array may be another plan's buffer: it can move only if no plan holds it
                 boolean movable = s.array == c.arrays[i] || (!s.planBound && s.validOn.isEmpty());
-                fits = old != null && old.released && movable;
+                fits = old != null && old.released && movable && SharedWeights.rebindable(c, i, s);
             }
             if (!fits) {
                 continue;
@@ -181,6 +181,7 @@ final class PlanCache {
                 }
                 s.planBound = true;
                 c.bound[i] = s;
+                SharedWeights.rebound(c, i, s);
                 rebound++;
             }
             if (VERBOSE) {
@@ -257,6 +258,8 @@ final class PlanCache {
             ct.plan.close();
         } catch (TornadoExecutionPlanException e) {
             throw new ai.beestream.jitnn.JitnnException("closing plan " + ct.name + " failed", e);
+        } finally {
+            SharedWeights.detach(ct);
         }
     }
 
@@ -290,7 +293,7 @@ final class PlanCache {
         var it = CACHE.values().iterator();
         while (it.hasNext()) {
             CompiledTrace ct = it.next();
-            if (ct != running && !ct.busy && local(ct) && (ct.intermediateBytes >= IDLE_BYTES || orphaned(ct)) && executionsTotal - ct.lastUsed > IDLE_EXECUTIONS) {
+            if (ct != running && ct.idle() && local(ct) && (ct.intermediateBytes >= IDLE_BYTES || orphaned(ct)) && executionsTotal - ct.lastUsed > IDLE_EXECUTIONS) {
                 if (VERBOSE) {
                     System.err.printf("[jitnn] closed idle plan %s (%.1f MB of intermediates)%n", ct.name, ct.intermediateBytes / 1e6);
                 }
@@ -323,7 +326,7 @@ final class PlanCache {
         var it = CACHE.values().iterator();
         while (it.hasNext()) {
             CompiledTrace ct = it.next();
-            if (ct != keep && !ct.busy && local(ct)) {
+            if (ct != keep && ct.idle() && local(ct)) {
                 close(ct);
                 it.remove();
                 any = true;
@@ -336,7 +339,7 @@ final class PlanCache {
         LOCK.lock();
         try {
             // a plan another thread is running is closed once it has finished
-            while (CACHE.values().stream().anyMatch(c -> c.busy)) {
+            while (!CACHE.values().stream().allMatch(CompiledTrace::idle)) {
                 WRITTEN.awaitUninterruptibly();
             }
             for (CompiledTrace ct : CACHE.values()) {

@@ -59,6 +59,7 @@ final class PlanRecovery {
         } catch (RuntimeException e) {
             forget(ct);
             closeQuietly(ct);
+            SharedWeights.detach(ct);
             for (Storage s : ct.bound) {
                 if (s != null) {
                     s.validOn.remove(ct);

@@ -31,6 +31,10 @@ final class CompiledTrace {
     boolean closed;
     /** Being run by a thread that released the executor's lock: not closed, evicted or reused meanwhile. */
     volatile boolean busy;
+    /** Picked by a thread that is preparing or running it, perhaps waiting with the lock released: not closed or evicted meanwhile. */
+    boolean starting;
+    /** Per slot, the holder whose device copy of a weight this plan reads (null: its own); null when there is none ({@link SharedWeights}). */
+    SharedWeights.Holder[] sharedFrom;
     /** The vendor libraries its library tasks call (none for a plan of jitNN kernels only). */
     java.util.Set<String> libraries = java.util.Set.of();
     /** Kernel tasks, library-call tasks, and the bytes its operators read and write at least ({@link TornadoExecutor#tensorBytes}). */
@@ -52,7 +56,7 @@ final class CompiledTrace {
     /** Per slot: an intermediate whose buffer is reused inside the trace (stale after execution). */
     boolean[] recyclable;
     long intermediateBytes;
-    /** Bytes of the plan's buffers: its intermediates, its inputs and its copies of persistent storages. */
+    /** Bytes of the plan's buffers: its intermediates, its inputs and the persistent storages it uses, shared or not. */
     long heldBytes;
     /** The arrays some task of the plan reads or writes (identity): only these have device copies. */
     java.util.Set<Object> deviceArrays;
@@ -96,5 +100,10 @@ final class CompiledTrace {
         this.written = written;
         this.bound = bound;
         this.tasks = tasks;
+    }
+
+    /** Whether no thread is running this plan or about to: it can be closed. */
+    boolean idle() {
+        return !busy && !starting;
     }
 }

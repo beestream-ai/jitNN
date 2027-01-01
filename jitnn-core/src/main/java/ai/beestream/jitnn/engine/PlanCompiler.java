@@ -155,11 +155,16 @@ final class PlanCompiler {
     }
 
     static CompiledTrace compile(String key, TraceLayout l, int[] carry) {
-        return compile(key, l.nodes(), l.slots(), l.slotOf(), l.kinds(), l.written(), l.recyclable(), l.lastUse(), l.unread(), carry, l.wanted());
+        return compile(key, l, carry, null);
+    }
+
+    /** With {@code sharedFrom}, the slots it names a holder for read the device copy there ({@link SharedWeights}). */
+    static CompiledTrace compile(String key, TraceLayout l, int[] carry, SharedWeights.Holder[] sharedFrom) {
+        return compile(key, l.nodes(), l.slots(), l.slotOf(), l.kinds(), l.written(), l.recyclable(), l.lastUse(), l.unread(), carry, l.wanted(), sharedFrom);
     }
 
     static CompiledTrace compile(String key, List<Node> nodes, List<Storage> slots, IdentityHashMap<Storage, Integer> slotOf, int[] kinds, boolean[] written, boolean[] recyclable,
-            int[] lastUse, Set<Storage> unread, int[] carry, Set<Storage> wanted) {
+            int[] lastUse, Set<Storage> unread, int[] carry, Set<Storage> wanted, SharedWeights.Holder[] sharedFrom) {
         long t0 = System.nanoTime();
         String name = "jitnn" + GRAPHS.incrementAndGet();
         Object[] arrays = new Object[slots.size()];
@@ -271,6 +276,16 @@ final class PlanCompiler {
             }
         }
 
+        // Weights whose device copy other plans read too, with what holds it.
+        IdentityHashMap<Object, SharedWeights.Holder> shared = new IdentityHashMap<>();
+        if (sharedFrom != null) {
+            for (int i = 0; i < slots.size(); i++) {
+                if (sharedFrom[i] != null) {
+                    shared.put(arrays[i], sharedFrom[i]);
+                }
+            }
+        }
+
         IdentityHashMap<Object, String> owner = new IdentityHashMap<>();
         List<TaskGraph> graphs = new ArrayList<>();
         boolean[] toHost = null;
@@ -287,8 +302,13 @@ final class PlanCompiler {
             List<Object> uploaded = new ArrayList<>();
             List<Object> keep = new ArrayList<>();
             java.util.Map<String, List<Object>> consumed = new LinkedHashMap<>();
+            java.util.Map<SharedWeights.Holder, Set<Object>> borrowed = new IdentityHashMap<>();
             for (int ni = ranges.get(gi)[0]; ni < ranges.get(gi)[1]; ni++) {
                 for (Object a : e.uses.get(ni)) {
+                    if (shared.containsKey(a)) {
+                        borrowed.computeIfAbsent(shared.get(a), g -> Collections.newSetFromMap(new IdentityHashMap<>())).add(a);
+                        continue;
+                    }
                     String o = owner.get(a);
                     if (o == null) {
                         owner.put(a, gname);
@@ -320,6 +340,9 @@ final class PlanCompiler {
             }
             for (var c : consumed.entrySet()) {
                 graph.consumeFromDevice(c.getKey(), c.getValue().toArray());
+            }
+            for (var b : borrowed.entrySet()) {
+                graph.consumeFromDevice(b.getKey().graph, b.getValue().toArray());
             }
             GraphFill fill = new GraphFill(CUDA_GRAPH);
             while (specIndex < e.tasks.size() && e.tasks.get(specIndex).node() < ranges.get(gi)[1]) {

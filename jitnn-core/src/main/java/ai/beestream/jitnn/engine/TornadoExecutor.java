@@ -137,7 +137,7 @@ final class TornadoExecutor {
 
     /**
      * Concurrent executions ({@code -Djitnn.concurrency}, default 1): threads are spread over this
-     * many slots, each with its own compiled plans (and device buffers, weights included), so up
+     * many slots, each with its own compiled plans and device buffers ({@link SharedWeights}: but one copy of the weights), so up
      * to this many threads run plans on the device at once. Threads of the same slot and device take
      * turns; threads on different devices (data-parallel ranks) do not wait for each other.
      */
@@ -184,16 +184,20 @@ final class TornadoExecutor {
                 layout.slots().get(i).allocate();
             }
         }
+        SharedWeights.Holder[] sharedFrom = SharedWeights.claim(layout);
+        CompiledTrace ct = null;
         int holds = LOCK.getHoldCount();
         for (int h = 0; h < holds; h++) {
             LOCK.unlock();
         }
         try {
-            return compile(k, layout, carry);
+            ct = compile(k, layout, carry, sharedFrom);
+            return ct;
         } finally {
             for (int h = 0; h < holds; h++) {
                 LOCK.lock();
             }
+            SharedWeights.compiled(sharedFrom, ct);
         }
     }
 

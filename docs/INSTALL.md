@@ -348,7 +348,8 @@ Javadoc, release and jitllm bump workflows.
 against the code. The workflow can always be run by hand (Actions > PR tests > Run workflow).
 
 The second job of a chain starts when the first ends, even if the first failed. In each job,
-`scripts/ci/accel-tests.sh <backend>` runs `./mvnw test -Paccel-tests` on the backend's device. It
+`scripts/ci/accel-tests.sh <backend>` runs `./mvnw test -Paccel-tests` on the backend's device, then
+`SharedWeightsAccelTest` with four concurrency slots. It
 takes TornadoVM from Maven Central at the pom's `tornadovm.version`: the runtime, the backend's driver
 and its library modules, copied to `target/tornadovm/<version>-<backend>` with a `tornado-argfile`
 that adds every `tornado.*` module there. It then prints the TornadoVM devices. It passes the data gates whose data it finds under `~/jitnn-data`, with a

@@ -235,7 +235,10 @@ public final class JitnnConfig {
     public static final Option<String> TORNADO_BACKENDS = choice("jitnn.tornado.backends", "auto", RUNTIME, "`auto`", new String[] { "auto", "all" }, "the TornadoVM backends jitNN loads. `auto`: those that run on this OS (Metal on macOS; CUDA and HIP elsewhere; OpenCL everywhere) and whose runtime is installed (an OpenCL driver; the NVIDIA driver and CUDA Toolkit; ROCm), so only they are listed and numbered; with none, jitNN runs on the host and says what is missing. `all`: every driver on the class path, as TornadoVM loads them. `tornado.enabled.backends` or a `tornado.<backend>.priority` set by hand always wins");
 
     /** {@code jitnn.concurrency}. */
-    public static final Option<Integer> CONCURRENCY = integer("jitnn.concurrency", 1, RUNTIME, "`1`", "concurrent execution slots, each with its own plans and device buffers (weights included); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot");
+    public static final Option<Integer> CONCURRENCY = integer("jitnn.concurrency", 1, RUNTIME, "`1`", "concurrent execution slots, each with its own plans and device buffers (weights included, unless `jitnn.shareWeights` applies); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot");
+
+    /** {@code jitnn.shareWeights}. */
+    public static final Option<Boolean> SHARE_WEIGHTS = bool("jitnn.shareWeights", true, RUNTIME, "`true`", "with `jitnn.concurrency` above 1, plans that only read a weight use one device copy of it; `false` gives every slot its own");
 
     /** {@code jitnn.concurrency.running}. */
     public static final Option<Integer> CONCURRENCY_RUNNING = integer("jitnn.concurrency.running", null, RUNTIME, "one less than `jitnn.concurrency` with 3 to 5 slots, else no limit", "with `jitnn.concurrency` above 1 on CUDA, how many plans whose inputs are uploaded in chunks (`jitnn.overlapUploadBytes`) run on a device at once; the other slots upload their next inputs meanwhile. Without it, threads that keep the GPU busy fall into step and leave it idle while they all upload. `0`: no limit");

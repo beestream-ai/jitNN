@@ -96,6 +96,11 @@ rm -rf ./*/target/surefire-reports "ci-reports/$backend"
     -Djitnn.test.device="$device" \
     -Djitnn.test.deviceMemory="${MEMORY_OVERRIDE:-12GB}" \
     ${gates[@]+"${gates[@]}"}
+# the tests of weights shared between concurrency slots need several slots, and are skipped above
+./mvnw -B -ntp test -Paccel-tests -Dmaven.test.failure.ignore=true -pl jitnn-core -Dtest=SharedWeightsAccelTest \
+    -Djitnn.test.device="$device" \
+    -Djitnn.test.deviceMemory="${MEMORY_OVERRIDE:-12GB}" \
+    -Djitnn.test.extra=-Djitnn.concurrency=4
 
 mkdir -p "ci-reports/$backend"
 cp ./*/target/surefire-reports/TEST-*.xml "ci-reports/$backend/" 2>/dev/null || { echo "::error::$backend: no test reports"; exit 1; }

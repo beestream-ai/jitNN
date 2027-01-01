@@ -17,6 +17,11 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
   (`TornadoExecutionPlan.transferToDevice`). *Inputs* are host data, copied into the plan's arrays
   on each execution; on CUDA, large ones (`jitnn.overlapUploadBytes`) go to the device in chunks after
   the first execution, without that copy (`CudaUpload`). *Intermediates* live on the device and are fetched only when read.
+- **Shared weights.** With several concurrency slots, plans that only read a persistent
+  storage `consumeFromDevice` one device copy of it (`SharedWeights`). A plan that serves no requests
+  holds that copy (its tasks, `HoldTask`, do nothing), as TornadoVM makes a reader wait for a running producer at the start of every
+  run. It is closed after the last plan that reads from it. New contents are uploaded only while none
+  of those plans is running.
 - **Plan reuse.** The plan key names each persistent storage it binds. Plans are also indexed by
   structure alone: on a key miss, a plan of the same structure whose differing persistent storages
   were all released (`Storage.release`, called when a model closes) is rebound to the trace's
@@ -61,7 +66,7 @@ Tensor ops ─▶ Node (op, inputs, outputs, int/float attributes) ─▶ Trace 
 | Path | Contents |
 |---|---|
 | `jitnn-core/.../jitnn` | the API: `Tensor`, `Shape`, `DType`, `F`, `Grad`, `Autograd`, `Autocast`, `Linalg`, `Fft`, `SparseMatrix`, `CustomOp`, `RopeScaling`, `JitnnRuntime` (backend, sync points, profiling, statistics), `JitnnConfig` (options), `Backend`, `Buckets`, `JitnnException`, `JitnnInfo` |
-| `jitnn-core/.../engine` | internal: `Engine` (behind `JitnnRuntime`), `Trace`, `Node`, `Op`, `Storage`, `Emitter`; `TornadoExecutor` and its parts (`TraceLayout`, `PlanMemo`, `PlanCache`, `PlanCompiler`, `PlanRunner`, `PlanRecovery`, `Telemetry`); `CpuExecutor`, `ReferenceExecutor`, `CompiledTrace`, `HostPool`, `Devices`, `Runtimes` (which TornadoVM backends to load), `Tuning`, `Autotune`, `Native` (library detection and fallback); `TracePass` and `LibraryProbe`, which the operators and the library bindings register through `META-INF/services` |
+| `jitnn-core/.../engine` | internal: `Engine` (behind `JitnnRuntime`), `Trace`, `Node`, `Op`, `Storage`, `Emitter`; `TornadoExecutor` and its parts (`TraceLayout`, `PlanMemo`, `PlanCache`, `PlanCompiler`, `PlanRunner`, `PlanRecovery`, `SharedWeights`, `Telemetry`); `CpuExecutor`, `ReferenceExecutor`, `CompiledTrace`, `HostPool`, `Devices`, `Runtimes` (which TornadoVM backends to load), `Tuning`, `Autotune`, `Native` (library detection and fallback); `TracePass` and `LibraryProbe`, which the operators and the library bindings register through `META-INF/services` |
 | `jitnn-core/.../ops` | internal: one class per operator: emission, host reference, gradient; `Fusion` (inference fusion), `Fp8` |
 | `jitnn-core/.../kernels` | internal: the KernelContext kernels; `jitllm/` holds kernels copied from jitllm |
 | `jitnn-core/.../cpu` | internal: the `cpu` backend (see [CPU_BACKEND.md](CPU_BACKEND.md)) |

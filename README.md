@@ -288,7 +288,7 @@ all are JVM system properties (`-D...`) unless marked as an API call.
 | `Autocast.enable(DType.F16)` or `DType.BF16` (API) | products in half precision, everything else in FP32 | training on GPUs with tensor cores; pair FP16 with loss scaling (`GradScaler`) |
 | `Autocast.enableHalf()` (API) | FP16 end to end for inference | inference on tensor cores or Apple GPUs |
 | `-Djitnn.autotune=on` | times the kernel variants of each new GEMM, convolution and row-norm shape once and keeps the fastest; decisions are saved per device in `~/.jitnn/autotune` | a model you run many times on the same GPU; later runs can use `-Djitnn.autotune=use` to apply saved decisions without measuring |
-| `-Djitnn.concurrency=N` | N slots, each with its own compiled plans and device buffers, so N threads run on the device at once | serving many requests; costs N copies of the weights in device memory |
+| `-Djitnn.concurrency=N` | N slots, each with its own compiled plans and device buffers, so N threads run on the device at once | serving many requests; costs N sets of input and intermediate buffers |
 | `-Djitnn.onnx.buckets=1,2,4,8,...` or `OnnxSession.withBuckets` | pads symbolic batch and sequence sizes to a few buckets, one compiled plan per bucket | serving inputs of varying size without compiling each shape |
 | `-Djitnn.plan.cache=N` | how many compiled plans are kept (default 16) | a workload alternating between more shapes or models than that |
 | `-Dtornado.device.memory=<N>GB` | TornadoVM's device-memory budget (TornadoVM's default is 4GB) | large models or batches |
