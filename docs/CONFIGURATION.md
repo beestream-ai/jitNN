@@ -29,6 +29,7 @@ with `-Djitnn.docs.write=true` to rewrite them).
 | `jitnn.tornado.backends` | `auto` | the TornadoVM backends jitNN loads. `auto`: those that run on this OS (Metal on macOS; CUDA and HIP elsewhere; OpenCL everywhere) and whose runtime is installed (an OpenCL driver; the NVIDIA driver and CUDA Toolkit; ROCm), so only they are listed and numbered; with none, jitNN runs on the host and says what is missing. `all`: every driver on the class path, as TornadoVM loads them. `tornado.enabled.backends` or a `tornado.<backend>.priority` set by hand always wins |
 | `jitnn.concurrency` | `1` | concurrent execution slots, each with its own plans and device buffers (weights included, unless `jitnn.shareWeights` applies); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot |
 | `jitnn.shareWeights` | `true` | with `jitnn.concurrency` above 1, plans that only read a weight use one device copy of it; `false` gives every slot its own |
+| `jitnn.concurrency.running` | one less than `jitnn.concurrency` with 3 to 5 slots, else no limit | with `jitnn.concurrency` above 1 on CUDA, how many plans whose inputs are uploaded in chunks (`jitnn.overlapUploadBytes`) run on a device at once; the other slots upload their next inputs meanwhile. Without it, threads that keep the GPU busy fall into step and leave it idle while they all upload. `0`: no limit |
 | `jitnn.cpu.threads` | the physical cores this process may use, at most one socket's; on Apple silicon the performance cores | threads of the `cpu` backend's parallel loops, the calling thread included |
 | `jitnn.cpu.spinMicros` | `200` (`0` on macOS) | how long idle `cpu` backend threads (and a waiting caller) spin before sleeping |
 | `jitnn.cpu.poolBytes` | `2147483648` (2 GiB) | host arrays the `cpu` backend keeps for reuse, unless `jitnn.hostPool.bytes` is set |
@@ -58,9 +59,11 @@ with `-Djitnn.docs.write=true` to rewrite them).
 | `jitnn.cudaGraph` | `true` | on CUDA, capture each plan as a CUDA graph and replay it |
 | `jitnn.dynamicShapes` | `true` | share kernels across array sizes (TornadoVM `withDynamicShapes()`), so a new batch or sequence size reuses compiled kernels |
 | `jitnn.graph.maxTasks` | `40`; `240` on CUDA with CUDA graphs | tasks per TornadoVM task graph; longer traces become a chain of graphs, each its own CUDA graph launch and wait (a graph holds at most 256 tasks) |
+| `jitnn.trace.flushOperators` | `10000` | after `backward()` with an earlier step still waiting, run the recorded operators once more than this many are waiting, so a training loop that never reads a value does not queue every step until its first read; the one-element results (losses) are fetched so they stay readable. `0`: never (can change at run time) |
+| `jitnn.trace.flushBytes` | `67108864` (64 MiB) | after `backward()` with an earlier step still waiting, run the recorded operators once their outputs take more than this many bytes, which bounds the memory a long loop needs at its first read. `0`: never (can change at run time) |
 | `jitnn.hostPool.bytes` | `268435456` (256 MiB) | host arrays kept for reuse: outputs that outlive their plan's next run are copied into one, returned on `Tensor.release` or collection |
 | `jitnn.parallelCopyBytes` | `2097152` (2 MiB) | host inputs at least this large are copied into a plan's buffers by up to eight threads |
-| `jitnn.overlapUploadBytes` | `4194304` (4 MiB) | on CUDA, host inputs at least this large are uploaded in chunks, each copied while the GPU fetches the one before; `0` turns this off, which can give more throughput when several threads keep the GPU busy |
+| `jitnn.overlapUploadBytes` | `4194304` (4 MiB) | on CUDA, host inputs at least this large are uploaded in chunks, each copied while the GPU fetches the one before; `0` turns this off |
 | `jitnn.reuseBuffers` | `true` | reuse dead backward-pass and inference buffers inside a compiled step |
 | `jitnn.reuseBuffers.exact` | `auto` | reuse only dead buffers of exactly the same size, so vendor-library operands need no copies: `auto` (on Metal with MLX), `true`, `false` |
 | `jitnn.verbose` | `false` | log every compiled plan (device, nodes, tasks, build time) and the vendor libraries found |
@@ -177,7 +180,11 @@ except where the table says otherwise.
 |---|---|
 | a vendor library is enabled and takes the product | cuBLAS or MLX (see [NATIVE.md](NATIVE.md)) |
 | one row (M = 1, batch-one inference) and B stored [N, K] (a linear layer's weight) | `gemv`: one work-group of 64 threads per output, which stride over K and sum in local memory; the epilogue in the same kernel |
-| Metal, M and N multiples of 8, output at least 64x64 and K at least 16 | `gemmSimdgroup`: simdgroup 8x8 matrix units, 64x64 per 128 threads; the bias/ReLU epilogue is a second kernel |
+| Metal, output smaller than 64x64 or K below 16 | `gemm`: 16x16 tiles, one output per thread |
+| Metal, M and N multiples of 8 and at least 24, output of at least 96 blocks of 64x64 (64 blocks when M or N is below 32) | `gemmSimdgroup`: simdgroup 8x8 matrix units, 64x64 per 128 threads; the bias/ReLU epilogue is a second kernel |
+| Metal, M or N below 32 | `gemm`: 16x16 tiles, one output per thread |
+| Metal, output of fewer than 32 blocks of 64x64 and K at least 128 | `gemm64SplitK`: K split into slices, summed in order with the epilogue |
+| Metal, otherwise | `gemm64pd`: 64x64 per 256 threads, padded local memory, next tile prefetched into registers |
 | output at least 64x64 but too few 64x64 tiles to fill the GPU | `gemm64SplitK`: K split into slices (up to `jitnn.splitK.groups` work-groups, at least 64 of K each), summed in order with the epilogue |
 | the device's tuning table has an entry for the shape, or for its class (ceiling log2 of M, N and K, and the transposes) | that variant |
 | output at least 64x64 and K at least 16 | `gemm64pd`: 64x64 per 256 threads, padded local memory, next tile prefetched into registers |

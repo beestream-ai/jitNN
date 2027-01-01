@@ -386,6 +386,7 @@ python3 -m venv ~/jitnn-data/torch-venv
 ~/jitnn-data/torch-venv/bin/pip install torch numpy scikit-learn==1.9.1 onnx onnxruntime gguf
 ~/jitnn-data/torch-venv/bin/python scripts/pytorch/goldens.py jitnn-core/src/test/resources/golden
 ~/jitnn-data/torch-venv/bin/python scripts/pytorch/goldens_ops2.py jitnn-core/src/test/resources/golden/ops2
+~/jitnn-data/torch-venv/bin/python scripts/pytorch/goldens_grid_sample.py jitnn-core/src/test/resources/golden/grid_sample
 ~/jitnn-data/torch-venv/bin/python scripts/sklearn/ml_goldens.py jitnn-nn/src/test/resources/ml
 ~/jitnn-data/torch-venv/bin/python scripts/onnx/onnx_goldens.py jitnn-onnx/src/test/resources/onnx
 ~/jitnn-data/torch-venv/bin/python scripts/gguf/gguf_fixture.py jitnn-gguf/src/test/resources/gguf/fixture.gguf

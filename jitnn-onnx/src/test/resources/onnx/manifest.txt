@@ -274,3 +274,18 @@ avgpool3d_rect in:x f32 82504 240 1 2 4 5 6
 avgpool3d_rect out:y f32 83464 144 1 2 4 3 6
 conv_rect in:x f32 84040 540 2 3 9 10
 conv_rect out:y f32 86200 320 2 4 8 5
+grid_sample_default in:x f32 87480 210 2 3 5 7
+grid_sample_default in:grid f32 88320 96 2 4 6 2
+grid_sample_default out:y f32 88704 144 2 3 4 6
+grid_sample_linear_align in:x f32 89280 210 2 3 5 7
+grid_sample_linear_align in:grid f32 90120 96 2 4 6 2
+grid_sample_linear_align out:y f32 90504 144 2 3 4 6
+grid_sample_border in:x f32 91080 210 2 3 5 7
+grid_sample_border in:grid f32 91920 96 2 4 6 2
+grid_sample_border out:y f32 92304 144 2 3 4 6
+grid_sample_reflection in:x f32 92880 210 2 3 5 7
+grid_sample_reflection in:grid f32 93720 96 2 4 6 2
+grid_sample_reflection out:y f32 94104 144 2 3 4 6
+grid_sample_nearest in:x f32 94680 210 2 3 5 7
+grid_sample_nearest in:grid f32 95520 96 2 4 6 2
+grid_sample_nearest out:y f32 95904 144 2 3 4 6

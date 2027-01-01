@@ -36,6 +36,14 @@ parameters) and replayed without compiling when that structure recurs, as on eve
 - **Read what you need before the next step.** A replayed plan reuses its buffers. Reading a
   tensor from an earlier step that was never read throws `IllegalStateException` ("data was
   reused"). Values already read to the host stay valid.
+- **Long loops run in batches.** A training loop that never reads a value does not hold every
+  step until its first read. After `backward()`, when an earlier step has not run yet and more
+  than `jitnn.trace.flushOperators` (10000) operators wait, or their outputs take more than
+  `jitnn.trace.flushBytes` (64 MiB), jitNN runs the steps up to the last `zeroGrad()` (an
+  optimiser's or a module's), so each batch is whole steps and replays one plan. A loop that
+  clears gradients another way can call `JitnnRuntime.markStep()` after each step; without
+  either, jitNN waits for four times those limits and runs everything. One-element results such
+  as losses are fetched then and stay readable. To time a loop, end it with a sync point.
 - **Keep the step's structure stable.** A new batch size or branch compiles a new plan.
   `-Djitnn.verbose=true` logs each compile.
 - **Close models you are done with.** Closing a `Module`, an `OnnxSession`, a `TfModel` or a DJL
@@ -113,7 +121,7 @@ grouped-query attention) and `Bert` (encoder with MLM head). Functional forms in
 
 `ConvTranspose2d(in, out, kernel, stride, padding, outputPadding, dilation, groups, bias, seed)`
 (PyTorch weight layout [in, out/groups, k, k]), `Upsample(scale, bilinear, alignCorners)`
-(`F.interpolate` resizes to a given size), `LeakyReLU(slope)`, `Sigmoid`, `Tanh`, and
+(`F.interpolate` resizes to a given size, `F.gridSample` samples at arbitrary positions), `LeakyReLU(slope)`, `Sigmoid`, `Tanh`, and
 `LSTM(input, hidden, layers, seed)` and `GRU(...)` (time-first [T, B, I]; `forward(x)` returns the
 sequence; `LSTM.forward(x, h0, c0, lengths)` and `GRU.forward(x, h0, lengths)` return an `Output`
 record with the sequence `y` and the final states `h` (and `c`), where null initial states are zeros
@@ -355,7 +363,9 @@ decisions without measuring. `JitnnRuntime.setAutotune` and `JitnnRuntime.setAut
 once. Each slot has its own plans, input and intermediate buffers, so memory grows with N; threads
 in the same slot take turns. The slots read one device copy of the weights; with
 `-Djitnn.shareWeights=false` each has its own. A plan that writes persistent tensors (parameters, optimiser
-state) runs alongside plans that do not touch them; plans that need them wait.
+state) runs alongside plans that do not touch them; plans that need them wait. On CUDA, with 3 to
+5 slots, one slot fewer runs plans with large inputs at once, so that the next input is uploaded while
+the GPU works (`-Djitnn.concurrency.running`).
 
 **Release outputs once read.** Before a plan runs again, jitNN copies its earlier outputs into host
 arrays of their own, so they stay valid. Releasing an output once read (`Tensor.release`, or

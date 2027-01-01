@@ -240,6 +240,9 @@ public final class JitnnConfig {
     /** {@code jitnn.shareWeights}. */
     public static final Option<Boolean> SHARE_WEIGHTS = bool("jitnn.shareWeights", true, RUNTIME, "`true`", "with `jitnn.concurrency` above 1, plans that only read a weight use one device copy of it; `false` gives every slot its own");
 
+    /** {@code jitnn.concurrency.running}. */
+    public static final Option<Integer> CONCURRENCY_RUNNING = integer("jitnn.concurrency.running", null, RUNTIME, "one less than `jitnn.concurrency` with 3 to 5 slots, else no limit", "with `jitnn.concurrency` above 1 on CUDA, how many plans whose inputs are uploaded in chunks (`jitnn.overlapUploadBytes`) run on a device at once; the other slots upload their next inputs meanwhile. Without it, threads that keep the GPU busy fall into step and leave it idle while they all upload. `0`: no limit");
+
     /** {@code jitnn.cpu.threads}. */
     public static final Option<Integer> CPU_THREADS = integer("jitnn.cpu.threads", null, RUNTIME, "the physical cores this process may use, at most one socket's; on Apple silicon the performance cores", "threads of the `cpu` backend's parallel loops, the calling thread included");
 
@@ -327,6 +330,12 @@ public final class JitnnConfig {
     /** {@code jitnn.graph.maxTasks}. */
     public static final Option<Integer> GRAPH_MAX_TASKS = integer("jitnn.graph.maxTasks", 40, RUNTIME, "`40`; `240` on CUDA with CUDA graphs", "tasks per TornadoVM task graph; longer traces become a chain of graphs, each its own CUDA graph launch and wait (a graph holds at most 256 tasks)");
 
+    /** {@code jitnn.trace.flushOperators}. */
+    public static final Option<Integer> TRACE_FLUSH_OPERATORS = integer("jitnn.trace.flushOperators", 10000, RUNTIME, "`10000`", "after `backward()` with an earlier step still waiting, run the recorded operators once more than this many are waiting, so a training loop that never reads a value does not queue every step until its first read; the one-element results (losses) are fetched so they stay readable. `0`: never").runtime();
+
+    /** {@code jitnn.trace.flushBytes}. */
+    public static final Option<Long> TRACE_FLUSH_BYTES = longValue("jitnn.trace.flushBytes", 64L << 20, RUNTIME, "`67108864` (64 MiB)", "after `backward()` with an earlier step still waiting, run the recorded operators once their outputs take more than this many bytes, which bounds the memory a long loop needs at its first read. `0`: never").runtime();
+
     /** {@code jitnn.hostPool.bytes}. */
     public static final Option<Long> HOST_POOL_BYTES = longValue("jitnn.hostPool.bytes", 256L << 20, RUNTIME, "`268435456` (256 MiB)", "host arrays kept for reuse: outputs that outlive their plan's next run are copied into one, returned on `Tensor.release` or collection");
 
@@ -334,7 +343,7 @@ public final class JitnnConfig {
     public static final Option<Long> PARALLEL_COPY_BYTES = longValue("jitnn.parallelCopyBytes", 2L << 20, RUNTIME, "`2097152` (2 MiB)", "host inputs at least this large are copied into a plan's buffers by up to eight threads");
 
     /** {@code jitnn.overlapUploadBytes}. */
-    public static final Option<Long> OVERLAP_UPLOAD_BYTES = longValue("jitnn.overlapUploadBytes", 4L << 20, RUNTIME, "`4194304` (4 MiB)", "on CUDA, host inputs at least this large are uploaded in chunks, each copied while the GPU fetches the one before; `0` turns this off, which can give more throughput when several threads keep the GPU busy");
+    public static final Option<Long> OVERLAP_UPLOAD_BYTES = longValue("jitnn.overlapUploadBytes", 4L << 20, RUNTIME, "`4194304` (4 MiB)", "on CUDA, host inputs at least this large are uploaded in chunks, each copied while the GPU fetches the one before; `0` turns this off");
 
     /** {@code jitnn.reuseBuffers}. */
     public static final Option<Boolean> REUSE_BUFFERS = bool("jitnn.reuseBuffers", true, RUNTIME, "`true`", "reuse dead backward-pass and inference buffers inside a compiled step");

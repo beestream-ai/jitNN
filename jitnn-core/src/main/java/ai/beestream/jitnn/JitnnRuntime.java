@@ -98,6 +98,16 @@ public final class JitnnRuntime {
         Engine.sync(wanted);
     }
 
+    /**
+     * Marks the end of a training step on this thread. {@code zeroGrad} on an optimiser or a
+     * module calls it; a loop that clears gradients another way can call it after each step. When
+     * a long loop that never reads a value is run in batches ({@code jitnn.trace.flushOperators},
+     * {@code jitnn.trace.flushBytes}), each batch then holds whole steps.
+     */
+    public static void markStep() {
+        Engine.markStep();
+    }
+
     /** Number of operators recorded and not yet run on this thread. */
     public static int pending() {
         return Engine.pending();

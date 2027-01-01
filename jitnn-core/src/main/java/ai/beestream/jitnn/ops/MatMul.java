@@ -591,10 +591,40 @@ public final class MatMul implements Op {
         }
     }
 
+    /** 64 x 64 output blocks from which Metal's simdgroup kernel is the fastest (measured on an M4 Pro). */
+    private static final int SIMDGROUP_BLOCKS = 96;
+    /** The same for an output with a side below 32, where the 16 x 16 tiles are the alternative. */
+    private static final int THIN_SIMDGROUP_BLOCKS = 64;
+    /** The smaller side of an output from which its blocks are full enough for the simdgroup kernel. */
+    private static final int SIMDGROUP_SIDE = 24;
+    /** 64 x 64 output blocks up to which splitting K beats one work-group per block on Metal. */
+    private static final int METAL_SPLIT_BLOCKS = 32;
+
+    /**
+     * The FP32 GEMM kernel for an M x N output on Metal, by its count of 64 x 64 blocks rather than
+     * its area: a 16 x 384 output has the area of a 64 x 96 one, but leaves three quarters of each
+     * of its six blocks empty. Small and thin outputs take the 16 x 16 tiles, few blocks split K,
+     * and the simdgroup matrix units pay off once there are enough blocks to fill the GPU.
+     */
+    static String metalGemm(int m, int n, int k) {
+        if ((long) m * n < 64L * 64 || k < 16) {
+            return "16";
+        }
+        int blocks = Emitter.ceilDiv(m, 64) * Emitter.ceilDiv(n, 64);
+        int side = Math.min(m, n);
+        if (blocks >= (side < 32 ? THIN_SIMDGROUP_BLOCKS : SIMDGROUP_BLOCKS) && side >= SIMDGROUP_SIDE && m % 8 == 0 && n % 8 == 0) {
+            return "simdgroup";
+        }
+        if (side < 32) {
+            return "16";
+        }
+        return blocks < METAL_SPLIT_BLOCKS && forwardSlices(m, n, k) > 1 ? "splitK" : "gemm64pd";
+    }
+
     /**
      * Adds C = op(A) op(B) (+ bias, + ReLU per {@code epilogue}, see GemmKernels) to the graph,
-     * picking the kernel for the backend and shape: simdgroup matrix units on Metal (the epilogue
-     * then runs as a separate kernel), 128x128 register blocks for large outputs, 64x64 blocks
+     * picking the kernel for the backend and shape: {@link #metalGemm} on Metal (the epilogue of its
+     * simdgroup kernel runs as a separate kernel), 128x128 register blocks for large outputs, 64x64 blocks
      * otherwise, and the 16x16 tiled kernel for small or thin products. {@code -Djitnn.gemm=}
      * {@code auto|simdgroup|128|64|16} overrides the choice.
      */
@@ -637,9 +667,11 @@ public final class MatMul implements Op {
             } else if (tuned != null) {
                 variant = tuned;
             }
+        } else if (variant.equals("auto")) {
+            variant = metalGemm(m, n, k);
         }
         boolean auto = variant.equals("auto");
-        if ((variant.equals("simdgroup") || (auto && big)) && e.isMetal() && m % 8 == 0 && n % 8 == 0) {
+        if (variant.equals("simdgroup") && e.isMetal() && m % 8 == 0 && n % 8 == 0) {
             WorkerGrid grid = Emitter.blocks1D(Emitter.ceilDiv(n, 64) * Emitter.ceilDiv(m, 64), 128);
             e.task(grid, (g, id) -> g.task(id, GemmKernels::gemmSimdgroup, e.context(), a, b, c, m, n, k, ta, tb));
             if (epilogue != 0) {

@@ -27,6 +27,7 @@ import ai.beestream.jitnn.JitnnConfig;
 import ai.beestream.jitnn.Shape;
 import ai.beestream.jitnn.Tensor;
 import ai.beestream.jitnn.onnx.OnnxModel.Node;
+import ai.beestream.jitnn.ops.Indexing;
 
 /**
  * The ONNX operators jitNN runs, each mapped onto jitNN operations. Integer-valued shape
@@ -1153,6 +1154,21 @@ final class OnnxOps {
             System.arraycopy(xd, ax + 1, dims, ax + ids.rank(), x.rank() - ax - 1);
             return one(Value.of(x.indexSelect(ax, ids.reshape(ids.numel())).reshape(dims), data.type));
         });
+        HANDLERS.put("GatherElements", (n, in) -> {
+            Value data = in.get(0);
+            Value idx = in.get(1);
+            // integers are gathered as INT32, so that they stay exact and an integer output is INT32
+            Tensor x = data.type == OnnxModel.INT64 || data.type == OnnxModel.INT32 ? int32(data) : t(in, 0);
+            int ax = axis(n.attrInt("axis", 0), x.rank());
+            if (idx.isHost()) {
+                for (long i : idx.ints) { // computed indices cannot be checked here: the operator clamps them
+                    if (i < -x.dim(ax) || i >= x.dim(ax)) {
+                        throw new IllegalArgumentException("index " + i + " outside axis " + ax + " of " + x.shape());
+                    }
+                }
+            }
+            return one(Value.of(Indexing.gatherElements(x, ax, int32(idx)), data.type));
+        });
         HANDLERS.put("GatherND", (n, in) -> {
             Tensor x = t(in, 0);
             Value idx = in.get(1);
@@ -1341,6 +1357,25 @@ final class OnnxOps {
                 return one(F.interpolate(x, h, w, true, align));
             }
             throw unsupported(n, "resize mode " + mode);
+        });
+        HANDLERS.put("GridSample", (n, in) -> {
+            Tensor x = t(in, 0);
+            if (x.rank() != 4) {
+                throw unsupported(n, "sampling a non-4-D tensor");
+            }
+            // opset 20 renamed bilinear to linear
+            String mode = n.attrString("mode", "linear");
+            boolean bilinear = mode.equals("linear") || mode.equals("bilinear");
+            if (!bilinear && !mode.equals("nearest")) {
+                throw unsupported(n, "grid sample mode " + mode);
+            }
+            F.GridPadding padding = switch (n.attrString("padding_mode", "zeros")) {
+                case "zeros" -> F.GridPadding.ZEROS;
+                case "border" -> F.GridPadding.BORDER;
+                case "reflection" -> F.GridPadding.REFLECTION;
+                default -> throw unsupported(n, "grid sample padding " + n.attrString("padding_mode", ""));
+            };
+            return one(F.gridSample(x, t(in, 1), bilinear, padding, n.attrInt("align_corners", 0) != 0));
         });
         HANDLERS.put("NonZero", (n, in) -> one(Value.of(t(in, 0).nonzero().transpose(0, 1), OnnxModel.INT64)));
     }
