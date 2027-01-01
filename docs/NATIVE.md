@@ -89,7 +89,7 @@ differences:
 |---|---|
 | FP32, FP16 and BF16 products, batched products | hipBLAS |
 | FP16 linear layers in `Autocast.enableHalf` inference | hipBLASLt with the bias and activation in its epilogue |
-| FP32 linear layers with a bias | hipBLAS, then jitNN's bias and activation kernel (TornadoVM's hipBLASLt binding has no FP32 epilogue) |
+| FP32 linear layers with a bias | hipBLASLt with the bias and ReLU in its epilogue; with GELU: hipBLAS, then jitNN's bias and activation kernel |
 | FP16 convolution forward in `Autocast.enableHalf` inference | MIOpen |
 | FP32 convolutions and their gradients | jitNN's kernels, which are faster (ResNet-50 at batch 32 on a Radeon AI PRO R9700: 26 vs 38 ms); naming `cudnn` in `jitnn.native` sends them to MIOpen |
 | FP16 attention in `Autocast.enableHalf` inference | Composable Kernel's fused attention, with `libtornado-ck` (below); without it jitNN reports `cudnn.sdpa` as not available and runs its own kernels |
@@ -139,7 +139,7 @@ Everything else runs on jitNN's kernels, mostly because TornadoVM has no binding
 | `jitnn.native.tf32` | `false` | run cuBLAS FP32 products on TF32 tensor cores; under `auto`, FP32 convolutions go to cuDNN only with this set (or with `cudnn` named in `jitnn.native`) |
 | `jitnn.native.attentionFp16` | `false` | cuDNN fused SDPA in FP32 inference (rounds q, k, v to FP16) |
 | `jitnn.native.approximateGelu` | `true` | let cuBLASLt's tanh GELU stand in for the exact GELU |
-| `jitnn.native.biasEpilogue` | `true` | add the bias and ReLU of linear layers in cuBLASLt's GEMM epilogue: FP16 ones in `Autocast.enableHalf` inference, FP32 ones on a TornadoVM 8.2.0 or newer (GELU too: see [CONFIGURATION.md](CONFIGURATION.md)); `false` runs a separate kernel |
+| `jitnn.native.biasEpilogue` | `true` | add the bias and ReLU of linear layers in cuBLASLt's GEMM epilogue: FP16 ones in `Autocast.enableHalf` inference, FP32 ones on a TornadoVM 8.2.0 or newer (ReLU only with `jitnn.native.tf32`) and on AMD GPUs (hipBLASLt) (GELU too: see [CONFIGURATION.md](CONFIGURATION.md)); `false` runs a separate kernel |
 | `jitnn.native.mlxConvMinFlops` | 2^28 | smallest convolution (multiply-adds) MLX takes, for the shapes it takes |
 | `jitnn.native.mlxCopyMinFlops` | 2^30 | smallest product (multiply-adds) MLX takes when its operands sit in larger reused arrays, through exact-size copies |
 | `jitnn.native.mlxGatherMin` | 2^26 | smallest attention (q k^T multiply-adds) in another layout (packed, or [B, T, H, d]) gathered into [B, H, T, d] for MLX |

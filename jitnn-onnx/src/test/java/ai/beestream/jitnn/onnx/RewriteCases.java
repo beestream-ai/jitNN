@@ -29,6 +29,7 @@ import java.util.Random;
 import ai.beestream.jitnn.Backend;
 import ai.beestream.jitnn.JitnnRuntime;
 import ai.beestream.jitnn.Tensor;
+import ai.beestream.jitnn.natives.Libs;
 import ai.beestream.jitnn.onnx.OnnxModel.Attribute;
 import ai.beestream.jitnn.onnx.OnnxModel.Node;
 import ai.beestream.jitnn.onnx.OnnxModel.TensorData;
@@ -118,6 +119,71 @@ final class RewriteCases {
         checkSharedScale(backend, tol);
         checkWideValues(backend, tol);
         checkFullyMaskedMean(backend, tol);
+    }
+
+    /** Gemm by a constant [K, N] weight: which forms become a linear layer, and that the output is x W * alpha + beta c either way. */
+    static void checkGemm(Backend backend, double tol) {
+        for (boolean half : new boolean[] { false, true }) {
+            double t = half ? Math.max(tol, 5e-3) : tol;
+            gemm(backend, t, half, "bias [N]", true, 1f, 1f, false, new long[] { 7 }, true);
+            gemm(backend, t, half, "no bias", true, 1f, 1f, false, null, true);
+            gemm(backend, t, half, "weight stored [N, K]", true, 1f, 1f, true, new long[] { 7 }, false);
+            gemm(backend, t, half, "alpha", true, 0.5f, 1f, false, new long[] { 7 }, false);
+            gemm(backend, t, half, "beta", true, 1f, 2f, false, new long[] { 7 }, false);
+            gemm(backend, t, half, "bias [1]", true, 1f, 1f, false, new long[] { 1 }, false);
+            gemm(backend, t, half, "bias [M, N]", true, 1f, 1f, false, new long[] { 3, 7 }, false);
+            gemm(backend, t, half, "weight from an input", false, 1f, 1f, false, new long[] { 7 }, false);
+        }
+    }
+
+    private static void gemm(Backend backend, double tol, boolean half, String name, boolean constant, float alpha, float beta, boolean transB, long[] biasDims, boolean linear) {
+        JitnnRuntime.with(backend, () -> {
+            int m = 3;
+            int k = 5;
+            int n = 7;
+            Random r = new Random(11);
+            float[] x = random(r, m * k, 1.0);
+            float[] w = random(r, k * n, 1.0);
+            float[] c = biasDims == null ? null : random(r, (int) java.util.Arrays.stream(biasDims).reduce(1, (a, b) -> a * b), 1.0);
+            long[] wd = transB ? new long[] { n, k } : new long[] { k, n };
+            Map<String, TensorData> init = new LinkedHashMap<>();
+            List<ValueInfo> ins = new ArrayList<>(List.of(new ValueInfo("x", OnnxModel.FLOAT, new long[] { m, k })));
+            Map<String, Tensor> in = new LinkedHashMap<>(Map.of("x", Tensor.of(x, m, k)));
+            if (constant) {
+                floats(init, "w", wd, w);
+            } else {
+                ins.add(new ValueInfo("w", OnnxModel.FLOAT, wd));
+                in.put("w", Tensor.of(w, (int) wd[0], (int) wd[1]));
+            }
+            if (c != null) {
+                floats(init, "c", biasDims, c);
+            }
+            List<Node> nodes = new ArrayList<>();
+            node(nodes, "Gemm", c == null ? List.of("x", "w") : List.of("x", "w", "c"), "z",
+                    Map.of("alpha", new Attribute("alpha", 1, alpha, 0, null, null, null, null, null), "beta", new Attribute("beta", 1, beta, 0, null, null, null, null, null), "transB",
+                            new Attribute("transB", 2, 0, transB ? 1 : 0, null, null, null, null, null)));
+            node(nodes, "Relu", List.of("z"), "y");
+            OnnxSession s = OnnxSession.of(OnnxModel.of(new OnnxModel.Graph("gemm", nodes, init, ins, List.of(new ValueInfo("y", OnnxModel.FLOAT, null))), Map.of("", 11L)), half);
+            List<String> ops = new ArrayList<>();
+            s.rewrittenNodes().forEach(o -> ops.add(o.opType()));
+            assertEquals(linear && (half || !Libs.keepsWeightLayout()) ? 1 : 0, count(ops, Rewrites.LINEAR), "Gemm, " + name + ": " + ops);
+            float[] y = s.run(in).get("y").toFloatArray();
+            assertEquals(m * n, y.length);
+            for (int i = 0; i < m; i++) {
+                for (int j = 0; j < n; j++) {
+                    double want = 0;
+                    for (int q = 0; q < k; q++) {
+                        want += (double) x[i * k + q] * (transB ? w[j * k + q] : w[q * n + j]);
+                    }
+                    want = alpha * want + (c == null ? 0 : beta * c[c.length == 1 ? 0 : c.length == n ? j : i * n + j]);
+                    want = Math.max(want, 0);
+                    float got = y[i * n + j];
+                    assertTrue(Math.abs(got - want) <= tol * Math.max(1, Math.abs(want)),
+                            "Gemm, " + name + (half ? ", half" : "") + " on " + backend + ": [" + i + ", " + j + "] expected " + want + " got " + got);
+                }
+            }
+            return null;
+        });
     }
 
     /** Where-masked attention with every key of every row masked: the rewritten graph returns mean(v) over the keys. */

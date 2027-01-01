@@ -1,2 +1,3 @@
 ai.beestream.jitnn.engine.CudaUpload
 ai.beestream.jitnn.engine.HoldTask
+ai.beestream.jitnn.natives.HipBlasLtFp32

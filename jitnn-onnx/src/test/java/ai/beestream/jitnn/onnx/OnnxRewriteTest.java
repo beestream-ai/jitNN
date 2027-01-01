@@ -38,6 +38,13 @@ class OnnxRewriteTest {
         RewriteCases.check(Backend.CPU, 1e-5);
     }
 
+    /** Gemm with its weight stored [K, N] runs as a linear layer, and the forms a linear layer does not cover still run. */
+    @Test
+    void gemmWithAConstantWeight() {
+        RewriteCases.checkGemm(Backend.REFERENCE, 1e-5);
+        RewriteCases.checkGemm(Backend.CPU, 1e-5);
+    }
+
     /** A half session on the non-fused attention path: a fully masked row returns mean(v), partially masked rows softmax over the kept keys. */
     @Test
     void halfFallbackAttentionAveragesVInFullyMaskedRowsOnTheReference() {

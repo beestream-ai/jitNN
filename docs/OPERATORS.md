@@ -295,7 +295,7 @@ At load, exported patterns are rewritten into jitNN's fused forms:
 
 | Pattern | Becomes |
 |---|---|
-| `MatMul` by a constant matrix (and `Add` of a constant bias) | one linear layer, the weight stored transposed |
+| `MatMul` by a constant matrix (and `Add` of a constant bias); `Gemm` by one with `transB` = 0, `alpha` and `beta` 1 and no bias or a constant bias [N] (not in FP32 on cuBLAS without `jitnn.native.tf32`, where it is faster as it is) | one linear layer, the weight stored transposed |
 | the erf form of GELU | one GELU, which the inference fusion moves into the GEMM epilogue |
 | `MatMul(q, k^T)` [-> `Add` mask] -> `Softmax` -> `MatMul(., v)`, with constant scalings and the exporter's reshapes of k | one attention operator |
 

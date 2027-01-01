@@ -17,6 +17,7 @@ package ai.beestream.jitnn.natives;
 
 import ai.beestream.jitnn.JitnnConfig;
 import ai.beestream.jitnn.engine.Emitter;
+import ai.beestream.jitnn.engine.Engine;
 import ai.beestream.jitnn.engine.Native.Lib;
 import ai.beestream.jitnn.engine.Native;
 import ai.beestream.jitnn.kernels.GemmKernels;
@@ -197,23 +198,37 @@ public final class Libs {
     }
 
     /**
-     * The FP32 product with its column bias (and ReLU, or GELU) in cuBLASLt's epilogue, when the
+     * Whether an FP32 product x W with a constant W [K, N] is best left as it is, rather than turned into a
+     * linear layer with W stored [N, K]: on cuBLAS without TF32, where ReLU does not go in the
+     * product's epilogue and products of small batches are slower with a transposed operand.
+     */
+    public static boolean keepsWeightLayout() {
+        return Engine.onCuda() && !JitnnConfig.current().get(JitnnConfig.NATIVE_TF32) && Native.use("gemm", Lib.CUBLAS);
+    }
+
+    /**
+     * The FP32 product with its column bias (and ReLU, or GELU) in cuBLASLt's epilogue (hipBLASLt's on AMD GPUs), when the
      * installed TornadoVM has it: exact GELU only with TF32 and {@code jitnn.native.approximateGelu}
      * (cuBLASLt's GELU is the tanh approximation); otherwise the bias goes in the epilogue and GELU
-     * stays a separate kernel. False when the epilogue cannot go there.
+     * stays a separate kernel. ReLU on CUDA only with TF32: cuBLASLt's FP32 product with a ReLU takes
+     * up to 1.5 times the plain one (A100), more than a separate kernel. False when the epilogue
+     * cannot go there.
      */
     private static boolean gemmBiasEpilogue(Emitter e, FloatArray a, FloatArray b, FloatArray c, FloatArray bias, int m, int n, int k, int ta, int tb, int epilogue) {
-        if (!Cuda.LT_FP32 || !BIAS_EPILOGUE || bias == null || (epilogue & GemmKernels.BIAS) == 0 || (epilogue & GemmKernels.ROW_BIAS) != 0) {
+        if (!(e.isHip() ? HipBlasLtFp32.available() : Cuda.LT_FP32) || !BIAS_EPILOGUE || bias == null || (epilogue & GemmKernels.BIAS) == 0 || (epilogue & GemmKernels.ROW_BIAS) != 0) {
             return false;
         }
         int rest = epilogue & ~GemmKernels.BIAS;
         boolean relu = rest == GemmKernels.RELU;
-        boolean tanh = rest == GemmKernels.GELU_TANH || rest == GemmKernels.GELU && Cuda.TF32 && APPROXIMATE_GELU;
+        boolean tanh = rest == GemmKernels.GELU_TANH || rest == GemmKernels.GELU && Cuda.TF32 && APPROXIMATE_GELU && !e.isHip();
         if (rest != 0 && !relu && !tanh && rest != GemmKernels.GELU) {
             return false;
         }
-        // TornadoVM's hipBLASLt binding has the FP16 epilogues only
-        if (e.isHip() || !Native.use("gemmBias", Lib.CUBLAS)) {
+        if (relu && !e.isHip() && !Cuda.TF32) {
+            return false;
+        }
+        // exact GELU needs a pass of its own, which on HIP adds the bias too
+        if (e.isHip() && rest == GemmKernels.GELU || !Native.use("gemmBias", Lib.CUBLAS)) {
             return false;
         }
         Cuda.sgemmBias(e, a, b, c, bias, m, n, k, ta, tb, relu, tanh);

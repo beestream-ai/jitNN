@@ -65,13 +65,19 @@ final class Cuda {
     /**
      * FP32 C [m, n] = op(A) op(B) + bias [n] (then ReLU with {@code relu}, tanh GELU with
      * {@code gelu}), row-major, in cuBLASLt's epilogue: on TF32 tensor cores with
-     * {@code -Djitnn.native.tf32=true}. Needs {@link #LT_FP32}.
+     * {@code -Djitnn.native.tf32=true}; on HIP in hipBLASLt's. Needs {@link #LT_FP32}, or {@link HipBlasLtFp32#available} on HIP.
      */
     static void sgemmBias(Emitter e, FloatArray a, FloatArray b, FloatArray c, FloatArray bias, int m, int n, int k, int ta, int tb, boolean relu, boolean gelu) {
         int opB = tb == 1 ? OP_T : OP_N;
         int opA = ta == 1 ? OP_T : OP_N;
         int ldb = tb == 1 ? k : n;
         int lda = ta == 1 ? m : k;
+        if (e.isHip()) {
+            e.library(Lib.CUBLAS, "gemmBias", (g, id) -> g.libraryTask(id, (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13) -> call(HipBlasLtFp32.LIBRARY,
+                    gelu ? "geluBias" : relu ? "reluBias" : "bias", new Object[] { p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13 }, 11), opB, opA, n, m, k, 1.0f, b, ldb, a, lda, 0.0f, c,
+                    n, bias));
+            return;
+        }
         String function = "ltMatmul" + (gelu ? "GeluBias" : relu ? "ReluBias" : "Bias") + (TF32 ? "TF32" : "FP32");
         e.library(Lib.CUBLAS, "gemmBias", (g, id) -> g.libraryTask(id, (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13) -> call("nvidia/cublaslt", function,
                 new Object[] { p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13 }, 11), opB, opA, n, m, k, 1.0f, b, ldb, a, lda, 0.0f, c, n, bias));

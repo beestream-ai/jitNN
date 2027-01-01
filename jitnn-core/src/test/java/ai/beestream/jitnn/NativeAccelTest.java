@@ -71,6 +71,9 @@ class NativeAccelTest {
     void linearLayers() {
         same("linear + bias", () -> F.linear(Tensor.uniform(20, -1, 1, 128, 96), Tensor.uniform(21, -0.1f, 0.1f, 64, 96), Tensor.uniform(22, -1, 1, 64)), 1e-4, 1e-4);
         same("linear + bias + ReLU", () -> F.linearRelu(Tensor.uniform(23, -1, 1, 128, 96), Tensor.uniform(24, -0.1f, 0.1f, 64, 96), Tensor.uniform(25, -1, 1, 64)), 1e-4, 1e-4);
+        // two shapes in one plan, the second layer reading the first one's output
+        same("two layers", () -> F.linear(F.linearRelu(Tensor.uniform(30, -1, 1, 1000, 72), Tensor.uniform(31, -0.1f, 0.1f, 300, 72), Tensor.uniform(32, -1, 1, 300)),
+                Tensor.uniform(33, -0.1f, 0.1f, 1, 300), Tensor.uniform(34, -1, 1, 1)), 1e-4, 1e-4);
         same("linear gradients", () -> {
             Tensor x = Tensor.uniform(26, -1, 1, 32, 48).requiresGrad(true);
             Tensor w = Tensor.uniform(27, -0.1f, 0.1f, 24, 48).requiresGrad(true);
@@ -229,6 +232,7 @@ class NativeAccelTest {
         Assumptions.assumeTrue(Native.use("gemm", Native.Lib.CUBLAS), "no matrix library on this device");
         linearLayers();
         assertTrue(Native.use("gemm", Native.Lib.CUBLAS), "a linear layer turned the library's products off (see the [jitnn] native lines)");
+        assertTrue(Native.use("gemmBias", Native.Lib.CUBLAS), "the library's products with a bias were turned off (see the [jitnn] native lines)");
     }
 
     @Test

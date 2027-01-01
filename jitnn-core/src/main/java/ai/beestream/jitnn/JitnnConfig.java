@@ -466,7 +466,7 @@ public final class JitnnConfig {
     public static final Option<Boolean> FUSE_ELEMENTWISE = bool("jitnn.fuse.elementwise", true, KERNELS, "`true`", "chains of FP32 unary and binary operators with internal intermediates run as one generated kernel; a chain also reads through a permutation (not a batched matrix transpose) and adds the bias of an FP32 linear layer whose output only it reads, unless the layer's GEMM kernel adds it (jitNN's kernels outside Metal)");
 
     /** {@code jitnn.onnx.rewrite}. */
-    public static final Option<Boolean> ONNX_REWRITE = bool("jitnn.onnx.rewrite", true, MODELS, "`true`", "`jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul by a constant (+ bias) into linear layers, the erf GELU chain into GELU, a written-out LayerNorm into one layer norm, and attention chains (an additive or a large-constant Where mask) into one attention operator");
+    public static final Option<Boolean> ONNX_REWRITE = bool("jitnn.onnx.rewrite", true, MODELS, "`true`", "`jitnn-onnx` (and `jitnn-tf`): at load, rewrite MatMul and Gemm by a constant (+ bias) into linear layers, the erf GELU chain into GELU, a written-out LayerNorm into one layer norm, and attention chains (an additive or a large-constant Where mask) into one attention operator");
 
     /** {@code jitnn.onnx.int8}. */
     public static final Option<Boolean> ONNX_INT8 = bool("jitnn.onnx.int8", true, MODELS, "`true`", "products of quantised models with a constant INT8 weight run in INT8 (tensor cores on CUDA), dequantised in the same kernel; `false` runs them in FP32");
@@ -505,7 +505,7 @@ public final class JitnnConfig {
     public static final Option<Boolean> NATIVE_APPROXIMATE_GELU = bool("jitnn.native.approximateGelu", true, NATIVE_LIBS, "`true`", "with the bias epilogue, exact GELU after an FP16 linear layer runs as cuBLASLt's tanh-approximated GELU (differences up to about 5e-4, below FP16 rounding); `false` keeps exact GELU as a separate kernel");
 
     /** {@code jitnn.native.biasEpilogue}. */
-    public static final Option<Boolean> NATIVE_BIAS_EPILOGUE = bool("jitnn.native.biasEpilogue", true, NATIVE_LIBS, "`true`", "FP16 linear layers in `Autocast.enableHalf` inference add bias (and ReLU) in cuBLASLt's GEMM epilogue, and so do FP32 ones on cuBLAS when TornadoVM has cuBLASLt's FP32 epilogues (8.2.0 or newer); with `jitnn.native.tf32=true` and `jitnn.native.approximateGelu`, also GELU; `false` runs a separate kernel");
+    public static final Option<Boolean> NATIVE_BIAS_EPILOGUE = bool("jitnn.native.biasEpilogue", true, NATIVE_LIBS, "`true`", "FP16 linear layers in `Autocast.enableHalf` inference add bias (and ReLU) in cuBLASLt's GEMM epilogue, and so do FP32 ones on AMD GPUs with hipBLASLt and on cuBLAS when TornadoVM has cuBLASLt's FP32 epilogues (8.2.0 or newer), there ReLU only with `jitnn.native.tf32=true` (faster as a separate kernel otherwise); with `jitnn.native.tf32=true` and `jitnn.native.approximateGelu`, also GELU; `false` runs a separate kernel");
 
     /** {@code jitnn.native.tf32}. */
     public static final Option<Boolean> NATIVE_TF32 = bool("jitnn.native.tf32", false, NATIVE_LIBS, "`false`", "cuBLAS FP32 products on TF32 tensor cores; when off, cuDNN FP32 convolutions too run in FP32 arithmetic (TornadoVM's strict FP32 switch for cuDNN, when the TornadoVM has it, unless `NVIDIA_TF32_OVERRIDE=0` already keeps them FP32)");

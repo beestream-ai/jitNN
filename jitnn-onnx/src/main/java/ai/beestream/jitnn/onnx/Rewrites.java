@@ -22,7 +22,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import ai.beestream.jitnn.DType;
 import ai.beestream.jitnn.Tensor;
+import ai.beestream.jitnn.natives.Libs;
 import ai.beestream.jitnn.onnx.OnnxModel.Node;
 
 /**
@@ -30,7 +32,10 @@ import ai.beestream.jitnn.onnx.OnnxModel.Node;
  * <ul>
  * <li>MatMul by a constant matrix W [K, N] (and an Add of a constant bias [N]) becomes one linear
  * layer with the weight stored transposed, [N, K], as F.linear takes it (one GEMM with the bias in
- * its epilogue, where jitNN's inference fusions can also fold an activation).
+ * its epilogue, where jitNN's inference fusions can also fold an activation). So does a Gemm by such
+ * a W (transA = transB = 0, alpha = beta = 1) with no bias or a constant bias [N]; a Gemm with
+ * transB = 1 already has its weight in that form. In FP32 on cuBLAS without TF32 a Gemm stays as it
+ * is, which is faster there ({@link Libs#keepsWeightLayout}).
  * <li>The erf form of GELU that exporters write, x * 0.5 * (1 + erf(x / sqrt 2)), becomes one GELU.
  * <li>Attention written as MatMul(q, k^T) [+ mask] -> Softmax(last axis) -> MatMul(., v) becomes
  * one call to F.scaledDotProductAttention (jitNN's fused attention), with constant scalings of q
@@ -92,14 +97,16 @@ final class Rewrites {
         Set<Node> dropped = new HashSet<>();
         Map<Node, Node> replaced = new HashMap<>();
         for (Node n : nodes) {
-            if (n.opType().equals("MatMul") && n.inputs().size() == 2) {
+            if (n.opType().equals("MatMul") && n.inputs().size() == 2 || plainGemm(n, constants) && (half || !Libs.keepsWeightLayout())) {
                 Value w = constants.get(n.input(1));
                 if (w == null || w.tensor == null || w.rank() != 2) {
                     continue;
                 }
                 String out = n.outputs().get(0);
-                String bias = null;
-                Node add = consumer.get(out);
+                // a Gemm's own bias; without one, an Add that follows is the bias, as for a MatMul
+                String own = n.input(2);
+                String bias = own.isEmpty() ? null : own;
+                Node add = bias == null ? consumer.get(out) : null;
                 if (add != null && add.opType().equals("Add")) {
                     String other = add.input(0).equals(out) ? add.input(1) : add.input(0);
                     Value b = constants.get(other);
@@ -113,9 +120,10 @@ final class Rewrites {
                     constants.put(wt, Value.of(half ? Tensor.persistentHalf(t.toFloatArray(), t.shape().dims()) : Tensor.persistent(t)));
                 }
                 List<String> ins = bias == null ? List.of(n.input(0), wt) : List.of(n.input(0), wt, bias);
-                List<String> outs = bias == null ? n.outputs() : add.outputs();
+                boolean folded = bias != null && own.isEmpty();
+                List<String> outs = folded ? add.outputs() : n.outputs();
                 replaced.put(n, new Node(n.name(), LINEAR, "", ins, outs, Map.of()));
-                if (bias != null) {
+                if (folded) {
                     dropped.add(add);
                 }
             }
@@ -142,6 +150,22 @@ final class Rewrites {
             out.add(replaced.getOrDefault(n, n));
         }
         return out;
+    }
+
+    /** A Gemm that computes x W + c for an FP32 constant W [K, N] and no c, or an FP32 constant c [N]. */
+    private static boolean plainGemm(Node n, Map<String, Value> constants) {
+        if (!n.opType().equals("Gemm") || n.attrInt("transA", 0) != 0 || n.attrInt("transB", 0) != 0 || n.attrFloat("alpha", 1.0f) != 1.0f) {
+            return false;
+        }
+        Value w = constants.get(n.input(1));
+        if (w == null || w.tensor == null || w.rank() != 2 || w.tensor.dtype() != DType.F32) {
+            return false;
+        }
+        if (n.input(2).isEmpty()) {
+            return true;
+        }
+        Value c = constants.get(n.input(2));
+        return n.attrFloat("beta", 1.0f) == 1.0f && c != null && c.tensor != null && c.tensor.dtype() == DType.F32 && c.rank() == 1 && c.dims[0] == w.dims[1];
     }
 
     private static float scalarConst(Map<String, Value> constants, String name) {
