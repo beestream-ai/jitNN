@@ -237,6 +237,9 @@ public final class JitnnConfig {
     /** {@code jitnn.concurrency}. */
     public static final Option<Integer> CONCURRENCY = integer("jitnn.concurrency", 1, RUNTIME, "`1`", "concurrent execution slots, each with its own plans and device buffers (weights included); threads are spread over them. Plans on different devices always run concurrently. `jitnn.plan.cache` applies per slot");
 
+    /** {@code jitnn.concurrency.running}. */
+    public static final Option<Integer> CONCURRENCY_RUNNING = integer("jitnn.concurrency.running", null, RUNTIME, "one less than `jitnn.concurrency` with 3 to 5 slots, else no limit", "with `jitnn.concurrency` above 1 on CUDA, how many plans whose inputs are uploaded in chunks (`jitnn.overlapUploadBytes`) run on a device at once; the other slots upload their next inputs meanwhile. Without it, threads that keep the GPU busy fall into step and leave it idle while they all upload. `0`: no limit");
+
     /** {@code jitnn.cpu.threads}. */
     public static final Option<Integer> CPU_THREADS = integer("jitnn.cpu.threads", null, RUNTIME, "the physical cores this process may use, at most one socket's; on Apple silicon the performance cores", "threads of the `cpu` backend's parallel loops, the calling thread included");
 
@@ -337,7 +340,7 @@ public final class JitnnConfig {
     public static final Option<Long> PARALLEL_COPY_BYTES = longValue("jitnn.parallelCopyBytes", 2L << 20, RUNTIME, "`2097152` (2 MiB)", "host inputs at least this large are copied into a plan's buffers by up to eight threads");
 
     /** {@code jitnn.overlapUploadBytes}. */
-    public static final Option<Long> OVERLAP_UPLOAD_BYTES = longValue("jitnn.overlapUploadBytes", 4L << 20, RUNTIME, "`4194304` (4 MiB)", "on CUDA, host inputs at least this large are uploaded in chunks, each copied while the GPU fetches the one before; `0` turns this off, which can give more throughput when several threads keep the GPU busy");
+    public static final Option<Long> OVERLAP_UPLOAD_BYTES = longValue("jitnn.overlapUploadBytes", 4L << 20, RUNTIME, "`4194304` (4 MiB)", "on CUDA, host inputs at least this large are uploaded in chunks, each copied while the GPU fetches the one before; `0` turns this off");
 
     /** {@code jitnn.reuseBuffers}. */
     public static final Option<Boolean> REUSE_BUFFERS = bool("jitnn.reuseBuffers", true, RUNTIME, "`true`", "reuse dead backward-pass and inference buffers inside a compiled step");
