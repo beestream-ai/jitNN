@@ -296,7 +296,7 @@ final class PlanRunner {
                 for (Copy c : copies) {
                     c.run(ct);
                 }
-                ct.last = ct.plan.execute();
+                ct.last = RunningPlans.execute(ct, ct.plan::execute);
             } finally {
                 for (int h = 0; h < holds; h++) {
                     LOCK.lock();

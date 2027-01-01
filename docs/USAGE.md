@@ -363,7 +363,9 @@ decisions without measuring. `JitnnRuntime.setAutotune` and `JitnnRuntime.setAut
 once. Each slot has its own plans, input and intermediate buffers, so memory grows with N; threads
 in the same slot take turns. The slots read one device copy of the weights; with
 `-Djitnn.shareWeights=false` each has its own. A plan that writes persistent tensors (parameters, optimiser
-state) runs alongside plans that do not touch them; plans that need them wait.
+state) runs alongside plans that do not touch them; plans that need them wait. On CUDA, with 3 to
+5 slots, one slot fewer runs plans with large inputs at once, so that the next input is uploaded while
+the GPU works (`-Djitnn.concurrency.running`).
 
 **Release outputs once read.** Before a plan runs again, jitNN copies its earlier outputs into host
 arrays of their own, so they stay valid. Releasing an output once read (`Tensor.release`, or
