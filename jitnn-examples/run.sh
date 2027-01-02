@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # usage: jitnn-examples/run.sh <example> [arguments...]
-#   e.g. jitnn-examples/run.sh MnistMlp 3, or jitnn-examples/run.sh djl.TrainMnistDjl
+#   e.g. jitnn-examples/run.sh MnistMlp 3, jitnn-examples/run.sh llm.Ch05Pretrain or jitnn-examples/run.sh djl.TrainMnistDjl
 # Runs one example on TornadoVM against a released jitNN jar, jitnn-<version>.jar: no build needed.
 # The jar is downloaded once into ~/.jitnn/releases and the examples are compiled against it once.
 # The jar has TornadoVM inside, with every backend: nothing else to install. For a jar without it (a
@@ -40,6 +40,7 @@ if [ $# -lt 1 ]; then
     sed -n '/^# usage:/,/^set -e/p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'
     echo "examples:"
     ls "$src"/ai/beestream/jitnn/examples/*.java "$src"/ai/beestream/jitnn/examples/djl/*.java \
+        "$src"/ai/beestream/jitnn/examples/llm/Ch*.java \
         | sed -e 's#.*/examples/##' -e 's#\.java$##' -e 's#/#.#' | grep -v '^Examples$' | sed 's/^/  /'
     exit 1
 fi
@@ -182,7 +183,7 @@ else
     api=""
     [ -z "$tvm_jars" ] || api=$(ls "$tvm_jars"/tornado-api-*.jar | head -1)
     extra=""
-    sources=$(ls "$src"/ai/beestream/jitnn/examples/*.java)
+    sources=$(ls "$src"/ai/beestream/jitnn/examples/*.java "$src"/ai/beestream/jitnn/examples/llm/*.java)
     case $example in djl.*)
         extra=$(djl_classpath)
         sources="$sources $(ls "$src"/ai/beestream/jitnn/examples/djl/*.java)" ;;
