@@ -19,14 +19,19 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.SplittableRandom;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import ai.beestream.jitnn.F;
 import ai.beestream.jitnn.Tensor;
+import ai.beestream.jitnn.io.StateDict;
+import ai.beestream.jitnn.nn.models.GPT2;
 
 /** The building blocks of the from-scratch LLM, without downloads: against jitNN's own operators and the book's printed numbers. */
 class LlmTest {
@@ -128,6 +133,43 @@ class LlmTest {
         float[] b = m.forward(Tensor.of(new int[] { 1, 2, 3, 9 }, 1, 4)).toFloatArray();
         assertArrayEquals(Arrays.copyOf(a, 150), Arrays.copyOf(b, 150), 1e-6f);
         assertTrue(!Arrays.equals(a, b));
+    }
+
+    @Test
+    void pretrainedWeightsGiveTheScoresOfTheLibrarysGpt2(@TempDir Path dir) throws Exception {
+        int vocab = 50, context = 16, dim = 24, layers = 2;
+        Files.writeString(dir.resolve("config.json"), """
+                {"model_type": "gpt2", "vocab_size": 50, "n_positions": 16, "n_embd": 24, "n_head": 4, "n_layer": 2, "layer_norm_epsilon": 1e-05}
+                """);
+        // OpenAI's layout: [in, out] matrices, with query, key and value side by side
+        SplittableRandom random = new SplittableRandom(3);
+        StateDict w = new StateDict();
+        w.put("wte.weight", weights(random, vocab, dim)).put("wpe.weight", weights(random, context, dim));
+        for (int i = 0; i < layers; i++) {
+            String h = "h." + i + ".";
+            w.put(h + "ln_1.weight", weights(random, dim)).put(h + "ln_1.bias", weights(random, dim));
+            w.put(h + "attn.c_attn.weight", weights(random, dim, 3 * dim)).put(h + "attn.c_attn.bias", weights(random, 3 * dim));
+            w.put(h + "attn.c_proj.weight", weights(random, dim, dim)).put(h + "attn.c_proj.bias", weights(random, dim));
+            w.put(h + "ln_2.weight", weights(random, dim)).put(h + "ln_2.bias", weights(random, dim));
+            w.put(h + "mlp.c_fc.weight", weights(random, dim, 4 * dim)).put(h + "mlp.c_fc.bias", weights(random, 4 * dim));
+            w.put(h + "mlp.c_proj.weight", weights(random, 4 * dim, dim)).put(h + "mlp.c_proj.bias", weights(random, dim));
+        }
+        w.put("ln_f.weight", weights(random, dim)).put("ln_f.bias", weights(random, dim));
+        w.save(dir.resolve("model.safetensors"));
+
+        int[] ids = random.ints(2 * context, 0, vocab).toArray();
+        float[] expected = GPT2.fromHuggingFace(dir).forward(Tensor.of(ids, 2, context)).toFloatArray();
+        float[] scores = GptModel.pretrained(dir).forward(Tensor.of(ids, 2, context)).toFloatArray();
+        assertEquals(2 * context * vocab, scores.length);
+        assertArrayEquals(expected, scores, 1e-4f);
+    }
+
+    private static Tensor weights(SplittableRandom random, int... shape) {
+        float[] values = new float[Arrays.stream(shape).reduce(1, (a, b) -> a * b)];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = (float) random.nextDouble(-1, 1);
+        }
+        return Tensor.of(values, shape);
     }
 
     @Test
