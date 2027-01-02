@@ -22,8 +22,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.SplittableRandom;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -32,6 +35,7 @@ import ai.beestream.jitnn.F;
 import ai.beestream.jitnn.Tensor;
 import ai.beestream.jitnn.io.StateDict;
 import ai.beestream.jitnn.nn.models.GPT2;
+import ai.beestream.jitnn.nn.text.Tokenizer;
 
 /** The building blocks of the from-scratch LLM, without downloads: against jitNN's own operators and the book's printed numbers. */
 class LlmTest {
@@ -52,6 +56,49 @@ class LlmTest {
         int[] ids = t.encode(unseen);
         assertEquals(unseen, t.decode(ids));
         assertEquals(1, Arrays.stream(ids).filter(i -> i == t.endOfText()).count());
+    }
+
+    @Test
+    void aLoadedTokenizerGivesGpt2sIds(@TempDir Path dir) throws Exception {
+        // the start of GPT-2's vocabulary: the printable bytes, the other bytes, the first merges
+        Map<String, Integer> vocab = new LinkedHashMap<>();
+        for (int b = '!'; b < 256; b++) {
+            if (b <= '~' || b >= 0xA1 && b != 0xAD) {
+                vocab.put(String.valueOf((char) b), vocab.size());
+            }
+        }
+        for (int c = 256; vocab.size() < 256; c++) {
+            vocab.put(String.valueOf((char) c), vocab.size());
+        }
+        List<List<String>> merges = List.of(List.of("\u0120", "t"), List.of("\u0120", "a"), List.of("h", "e"), List.of("i", "n"), List.of("r", "e"),
+                List.of("o", "n"), List.of("\u0120t", "he"), List.of("e", "r"));
+        merges.forEach(m -> vocab.put(String.join("", m), vocab.size()));
+        vocab.put(BpeTokenizer.END_OF_TEXT, vocab.size());
+
+        String text = "the hen, on the rein: then there" + BpeTokenizer.END_OF_TEXT + TEXT;
+        // older files write a merge as "a b", newer ones as ["a", "b"]
+        for (boolean pairs : new boolean[] { false, true }) {
+            String json = """
+                    {"added_tokens": [{"id": 264, "content": "<|endoftext|>", "special": true}],
+                     "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false},
+                     "model": {"type": "BPE", "vocab": {%s}, "merges": [%s]}}
+                    """.formatted(vocab.entrySet().stream().map(e -> quoted(e.getKey()) + ": " + e.getValue()).collect(Collectors.joining(", ")),
+                    merges.stream().map(m -> pairs ? "[" + quoted(m.get(0)) + ", " + quoted(m.get(1)) + "]" : quoted(String.join(" ", m)))
+                            .collect(Collectors.joining(", ")));
+            Files.writeString(dir.resolve("tokenizer.json"), json);
+            BpeTokenizer t = BpeTokenizer.load(dir);
+            assertEquals(265, t.vocabSize());
+            assertEquals(264, t.endOfText());
+            assertArrayEquals(new int[] { 83, 258, 262, 77, 264, 0 }, t.encode("the then<|endoftext|>!"));
+            // "h e" was learned before "e r"
+            assertArrayEquals(new int[] { 258, 81 }, t.encode("her"));
+            assertArrayEquals(Tokenizer.load(dir.resolve("tokenizer.json")).tokenize(text), t.encode(text));
+            assertEquals(text, t.decode(t.encode(text)));
+        }
+    }
+
+    private static String quoted(String s) {
+        return '"' + s.replace("\\", "\\\\").replace("\"", "\\\"") + '"';
     }
 
     @Test
