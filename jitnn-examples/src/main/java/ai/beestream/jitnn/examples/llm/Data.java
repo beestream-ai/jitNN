@@ -120,14 +120,15 @@ final class Data {
     /**
      * Instructions as next-token prediction: each text ends with one end-of-text token, which the
      * model has to learn, and is padded with more of them, which count nothing in the loss. Batches
-     * are as long as their longest text, rounded up to one of a few lengths that each compile once.
+     * are as long as their longest text, rounded up to one of a few lengths that each compile once,
+     * and never longer than {@code context}.
      */
     static Function<int[], Batch> instructionBatches(List<Instruction> instructions, BpeTokenizer tokenizer, int context) {
         int[][] encoded = instructions.stream().map(i -> tokenizer.encode(i.text())).toArray(int[][]::new);
         Buckets lengths = Buckets.multiplesOf(64, context);
         return rows -> {
             int longest = Arrays.stream(rows).map(r -> encoded[r].length).max().orElseThrow();
-            int length = lengths.size(Math.min(longest, context));
+            int length = Math.min(context, lengths.size(Math.min(longest, context)));
             int[] x = new int[rows.length * length];
             int[] y = new int[rows.length * length];
             Arrays.fill(x, tokenizer.endOfText());

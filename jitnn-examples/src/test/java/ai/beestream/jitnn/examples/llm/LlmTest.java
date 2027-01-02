@@ -90,6 +90,9 @@ class LlmTest {
         Batch cut = Data.instructionBatches(data, t, 64).apply(new int[] { 1 });
         assertEquals(64, cut.length());
         assertEquals(t.encode(data.get(1).text())[64], cut.targets()[63]);
+
+        // a context between two of the rounded lengths is still the limit
+        assertEquals(70, Data.instructionBatches(data, t, 70).apply(new int[] { 1 }).length());
     }
 
     @Test
