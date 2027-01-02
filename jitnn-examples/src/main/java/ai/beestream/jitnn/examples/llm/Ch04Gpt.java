@@ -27,7 +27,7 @@ public final class Ch04Gpt {
 
     public static void main(String[] args) throws Exception {
         String prompt = args.length > 0 ? args[0] : "Hello, I am";
-        BpeTokenizer tokenizer = BpeTokenizer.load(GptModel.download("small"));
+        BpeTokenizer tokenizer = BpeTokenizer.gpt2();
         GptConfig config = GptConfig.small(1024);
         GptModel model = new GptModel(config, 123);
         model.train(false);

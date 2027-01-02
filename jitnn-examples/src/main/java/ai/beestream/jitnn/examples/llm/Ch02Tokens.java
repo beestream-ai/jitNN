@@ -35,7 +35,7 @@ public final class Ch02Tokens {
         System.out.printf("own vocabulary: %d tokens learned from %,d characters, which become %,d tokens%n", own.vocabSize(), story.length(), storyTokens.length);
         show(own, text);
 
-        BpeTokenizer gpt2 = BpeTokenizer.load(GptModel.download("small"));
+        BpeTokenizer gpt2 = BpeTokenizer.gpt2();
         int[] tokens = gpt2.encode(story);
         System.out.printf("%nGPT-2's vocabulary: %,d tokens; the story becomes %,d%n", gpt2.vocabSize(), tokens.length);
         show(gpt2, text);

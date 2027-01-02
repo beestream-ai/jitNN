@@ -37,7 +37,7 @@ public final class Ch05Pretrain {
         int batchSize = 2;
         String prompt = "Every effort moves you";
 
-        BpeTokenizer tokenizer = BpeTokenizer.load(GptModel.download("small"));
+        BpeTokenizer tokenizer = BpeTokenizer.gpt2();
         GptConfig config = GptConfig.small(256);
         String story = Data.theVerdict();
         int split = story.length() * 9 / 10;

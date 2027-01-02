@@ -59,11 +59,14 @@ final class TextGenerator {
         return new TextGenerator(model, tokenizer, temperature, topK, new Random(seed));
     }
 
-    /** What the model adds to {@code prompt}: {@code maxTokens} tokens, or fewer if it ends the text. */
+    /**
+     * What the model adds to {@code prompt}: {@code maxTokens} tokens, or fewer if it ends the text. An
+     * empty prompt starts a new text, which for GPT-2 is what follows an end-of-text token.
+     */
     String complete(String prompt, int maxTokens) {
         boolean training = model.isTraining();
         model.train(false);
-        int[] text = tokenizer.encode(prompt);
+        int[] text = prompt.isEmpty() ? new int[] { tokenizer.endOfText() } : tokenizer.encode(prompt);
         int start = text.length;
         for (int i = 0; i < maxTokens; i++) {
             int next = pick(nextScores(text));

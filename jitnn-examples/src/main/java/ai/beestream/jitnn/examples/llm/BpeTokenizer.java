@@ -28,6 +28,7 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import ai.beestream.jitnn.examples.Examples;
 import ai.beestream.jitnn.io.Json;
 
 /**
@@ -117,6 +118,11 @@ final class BpeTokenizer {
         }
         ids.put(END_OF_TEXT, ids.size());
         return new BpeTokenizer(ids, merges);
+    }
+
+    /** GPT-2's tokenizer, downloaded from Hugging Face on first use, without the model's weights. */
+    static BpeTokenizer gpt2() throws IOException {
+        return load(Examples.huggingFace("gpt2", "tokenizer.json"));
     }
 
     /** GPT-2's vocabulary and merges, from the {@code tokenizer.json} of a Hugging Face model directory. */

@@ -154,6 +154,15 @@ class LlmTest {
     }
 
     @Test
+    void anEmptyPromptStartsANewText() {
+        BpeTokenizer t = BpeTokenizer.train(TEXT, 300);
+        GptModel m = new GptModel(tiny(t.vocabSize()), 1);
+        String fromEndOfText = TextGenerator.greedy(m, t).complete(BpeTokenizer.END_OF_TEXT, 5);
+        assertTrue(!fromEndOfText.isEmpty());
+        assertEquals(fromEndOfText, TextGenerator.greedy(m, t).complete("", 5));
+    }
+
+    @Test
     void loraStartsUnchangedAndTrainsOnlyTheUpdates() {
         GptModel m = new GptModel(tiny(50), 1);
         m.freeze();
